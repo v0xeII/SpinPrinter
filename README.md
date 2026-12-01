@@ -26,7 +26,13 @@
 
 <p align="center">
   <sub>Sponsored by</sub><br>
-  <a href="https://harzlabs.com/"><strong>HARZ Labs</strong></a>
+  <a href="https://harzlabs.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/harzlabs-logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/harzlabs-logo-light.svg">
+      <img src="assets/sponsors/harzlabs-logo-light.svg" alt="HARZ Labs" width="320">
+    </picture>
+  </a>
 </p>
 
 A volumetric 3D printer. A vial of resin turns slowly, a projector shines images onto it, and
