@@ -1,19 +1,37 @@
-# SpinPrinter
+<h1 align="center">SpinPrinter</h1>
 
-[Русский](README.ru.md) · **English**
+<p align="center">
+  An open-source printer project for tomographic volumetric 3D printing (CAL / VAM).
+</p>
+
+<p align="center">
+  <a href="README.ru.md"><img src="https://raw.githubusercontent.com/redbluecarrot/SpinSlicer/main/assets/lang-ru.svg" alt="Русский" height="36"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/v0xeII/SpinPrinter/releases/latest"><img src="https://img.shields.io/github/v/release/v0xeII/SpinPrinter?color=ff8db5&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--S3-ff8db5" alt="Raspberry Pi and ESP32-S3">
+  <a href="https://github.com/v0xeII/SpinPrinter/stargazers"><img src="https://img.shields.io/github/stars/v0xeII/SpinPrinter?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <img src="docs/demo.gif" alt="the printer at work: the printer's screen and the projector image during a print" width="900">
+</p>
+
+<p align="center">
+  <a href="docs/INSTALL.md"><b>Installation</b></a> ·
+  <a href="https://v0xeii.github.io/SpinPrinter/flasher/"><b>Flasher</b></a> ·
+  <a href="https://github.com/redbluecarrot/SpinSlicer"><b>SpinSlicer</b></a>
+</p>
+
+<p align="center">
+  <sub>Sponsored by</sub><br>
+  <a href="https://harzlabs.com/"><img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="160"></a>
+</p>
 
 A volumetric 3D printer. A vial of resin turns slowly, a projector shines images onto it, and
 the part sets inside all at once, with no layers. Models are prepared in the free slicer
 [SpinSlicer](https://github.com/redbluecarrot/SpinSlicer) and sent to the printer over Wi-Fi.
-
-![the printer at work: the printer's screen and the projector image during a print](docs/demo.gif)
-
-<p align="center"><strong>Sponsored by</strong></p>
-<p align="center">
-  <a href="https://harzlabs.com/">
-    <img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="300">
-  </a>
-</p>
 
 ## What the printer is made of
 
