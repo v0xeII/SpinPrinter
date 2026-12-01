@@ -8,9 +8,12 @@ the part sets inside all at once, with no layers. Models are prepared in the fre
 
 ![the printer at work: the printer's screen and the projector image during a print](docs/demo.gif)
 
-## Sponsors
-
-**HARZ Labs** supports the development of SpinPrinter through photopolymer resin development and material support for volumetric 3D printing (CAL).
+<p align="center"><strong>Sponsored by</strong></p>
+<p align="center">
+  <a href="https://harzlabs.com/">
+    <img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="300">
+  </a>
+</p>
 
 ## What the printer is made of
 
