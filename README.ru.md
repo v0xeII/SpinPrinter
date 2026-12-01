@@ -1,19 +1,37 @@
-# SpinPrinter
+<h1 align="center">SpinPrinter</h1>
 
-**Русский** · [English](README.md)
+<p align="center">
+  Открытый проект принтера для томографической объёмной 3D-печати (CAL / VAM).
+</p>
+
+<p align="center">
+  <a href="README.md"><img src="https://raw.githubusercontent.com/redbluecarrot/SpinSlicer/main/assets/lang-en.svg" alt="English" height="36"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/v0xeII/SpinPrinter/releases/latest"><img src="https://img.shields.io/github/v/release/v0xeII/SpinPrinter?color=ff8db5&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--S3-ff8db5" alt="Raspberry Pi and ESP32-S3">
+  <a href="https://github.com/v0xeII/SpinPrinter/stargazers"><img src="https://img.shields.io/github/stars/v0xeII/SpinPrinter?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <img src="docs/demo.ru.gif" alt="принтер в работе: экран принтера и картинка проектора во время печати" width="900">
+</p>
+
+<p align="center">
+  <a href="docs/INSTALL.ru.md"><b>Установка</b></a> ·
+  <a href="https://v0xeii.github.io/SpinPrinter/flasher/"><b>Прошивка</b></a> ·
+  <a href="https://github.com/redbluecarrot/SpinSlicer"><b>SpinSlicer</b></a>
+</p>
+
+<p align="center">
+  <sub>Sponsored by</sub><br>
+  <a href="https://harzlabs.com/"><img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="160"></a>
+</p>
 
 Принтер объёмной печати. Колба со смолой медленно вращается, проектор светит на него
 картинки, и деталь застывает внутри целиком, сразу, без слоёв. Модель готовится в бесплатном
 слайсере [SpinSlicer](https://github.com/redbluecarrot/SpinSlicer) и уходит на принтер по Wi-Fi.
-
-![принтер в работе: экран принтера и картинка проектора во время печати](docs/demo.ru.gif)
-
-<p align="center"><strong>Sponsored by</strong></p>
-<p align="center">
-  <a href="https://harzlabs.com/">
-    <img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="300">
-  </a>
-</p>
 
 ## Из чего состоит принтер
 
