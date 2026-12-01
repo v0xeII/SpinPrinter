@@ -26,7 +26,7 @@
 
 <p align="center">
   <sub>Sponsored by</sub><br>
-  <a href="https://harzlabs.com/"><img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="160"></a>
+  <a href="https://harzlabs.com/"><strong>HARZ Labs</strong></a>
 </p>
 
 Принтер объёмной печати. Колба со смолой медленно вращается, проектор светит на него
