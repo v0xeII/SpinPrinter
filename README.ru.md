@@ -8,9 +8,12 @@
 
 ![принтер в работе: экран принтера и картинка проектора во время печати](docs/demo.ru.gif)
 
-## Спонсоры
-
-**HARZ Labs** поддерживает разработку SpinPrinter, помогая с разработкой фотополимерной смолы и предоставлением материалов для объёмной 3D-печати (CAL).
+<p align="center"><strong>Sponsored by</strong></p>
+<p align="center">
+  <a href="https://harzlabs.com/">
+    <img src="https://harzlabs.com/img/preview.png" alt="HARZ Labs" width="300">
+  </a>
+</p>
 
 ## Из чего состоит принтер
 
