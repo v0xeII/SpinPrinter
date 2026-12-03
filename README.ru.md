@@ -24,17 +24,6 @@
   <a href="https://github.com/redbluecarrot/SpinSlicer"><b>SpinSlicer</b></a>
 </p>
 
-<p align="center">
-  <sub>Sponsored by</sub><br>
-  <a href="https://harzlabs.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/harzlabs-logo-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/harzlabs-logo-light.svg">
-      <img src="assets/sponsors/harzlabs-logo-light.svg" alt="HARZ Labs" width="320">
-    </picture>
-  </a>
-</p>
-
 Принтер объёмной печати. Колба со смолой медленно вращается, проектор светит на него
 картинки, и деталь застывает внутри целиком, сразу, без слоёв. Модель готовится в бесплатном
 слайсере [SpinSlicer](https://github.com/redbluecarrot/SpinSlicer) и уходит на принтер по Wi-Fi.
