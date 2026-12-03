@@ -64,13 +64,6 @@ Step by step, for Windows, Mac and Linux: **[the guide](docs/INSTALL.md)**. In s
 The printer's page in a browser: **http://spinprinter.local** (or the QR code: printer screen →
 Connect). Upload prints from a phone there and watch how the print goes.
 
-## Wiring
-
-![wiring](docs/wiring.svg)
-
-The board and the Raspberry connect with a USB cable (a data cable, not a charge-only one). The screen
-and the joystick take 3V3 from the board, never 5V.
-
 ---
 
 ## For developers
