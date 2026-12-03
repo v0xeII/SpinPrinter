@@ -64,8 +64,6 @@ Step by step, for Windows, Mac and Linux: **[the guide](docs/INSTALL.md)**. In s
 The printer's page in a browser: **http://spinprinter.local** (or the QR code: printer screen →
 Connect). Upload prints from a phone there and watch how the print goes.
 
----
-
 ## For developers
 
 Inside, the printer is a few programs:
