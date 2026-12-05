@@ -1,7 +1,7 @@
 <h1 align="center">SpinPrinter</h1>
 
 <p align="center">
-  An open-source printer project for tomographic volumetric 3D printing (CAL / VAM).
+  An open-source printer for tomographic volumetric 3D printing (CAL / VAM).
 </p>
 
 <p align="center">
@@ -24,29 +24,29 @@
   <a href="https://github.com/redbluecarrot/SpinSlicer"><b>SpinSlicer</b></a>
 </p>
 
-A volumetric 3D printer. A vial of resin turns slowly, a projector shines images onto it, and
-the part sets inside all at once, with no layers. Models are prepared in the free slicer
-[SpinSlicer](https://github.com/redbluecarrot/SpinSlicer) and sent to the printer over Wi-Fi.
+A projector exposes the resin from different angles as the vial turns. The light adds up inside
+the vial and the part cures throughout its volume in one exposure. Prepare the model in
+[SpinSlicer](https://github.com/redbluecarrot/SpinSlicer) and send it to the printer over Wi-Fi.
 
 ## What the printer is made of
 
 | part | what it does |
 |---|---|
-| **board with a screen** (ESP32-S3) | 2.4" screen and a joystick: the menu; turns the vial |
-| **Raspberry Pi** + **projector** | keeps your prints, shows the images on the vial, serves the printer's page in a browser |
+| **ESP32-S3 board** | Runs the menu on the 2.4" screen, reads the joystick and drives the motor that turns the vial. |
+| **Raspberry Pi** + **projector** | Store print jobs, expose the resin and provide the printer's web interface. |
 | **SpinSlicer** on a computer | turns a model into a `.spin` print file and sends it to the printer |
 
-Any 64-bit Raspberry Pi works: 3, 3B+, 4, 400, 5, Zero 2 W. The board's parts are fixed: an
+Supported 64-bit Raspberry Pi models include the 3, 3B+, 4, 400, 5 and Zero 2 W. The control board uses an
 ESP32-S3 Super Mini, a 2.4" ST7789 screen (240×320) and a KY-023 joystick on wires, a TMC2209
 motor driver, and a USB cable to the Raspberry.
 
 ## Getting started
 
-Step by step, for Windows, Mac and Linux: **[the guide](docs/INSTALL.md)**. In short:
+See the **[installation guide](docs/INSTALL.md)** for Windows, macOS and Linux.
 
 1. **The board.** Plug it into your computer and open the
    **[flasher page](https://v0xeii.github.io/SpinPrinter/flasher/)** in Chrome or Edge.
-   Press "Flash". That is all: the screen works right after.
+   Select "Flash the board". The screen is ready after flashing.
 2. **Raspberry Pi.** Write Raspberry Pi OS Lite to a card with Raspberry Pi Imager, power the Raspberry
    and run one command from the guide on it.
 3. **Connect** the board to the Raspberry with a USB cable and the projector to the Raspberry with HDMI, and
@@ -61,12 +61,10 @@ Step by step, for Windows, Mac and Linux: **[the guide](docs/INSTALL.md)**. In s
    **Print** → pick the part → **PRINT**.
 3. When it is done, answer "Under / Good / Over": the printer adjusts the exposure for the next one.
 
-The printer's page in a browser: **http://spinprinter.local** (or the QR code: printer screen →
-Connect). Upload prints from a phone there and watch how the print goes.
+Open **http://spinprinter.local** to upload jobs from a phone and see print progress. The printer's
+Connect screen also has a QR code for the page.
 
 ## For developers
-
-Inside, the printer is a few programs:
 
 | folder | what it is |
 |---|---|
@@ -78,12 +76,14 @@ Inside, the printer is a few programs:
 | [`docs/ecosystem.ru.md`](docs/ecosystem.ru.md) | how the slicer and the printer work together, the `.spin` format |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | how a release is made: one version, one tag on main |
 
-**Why the images never drift.** The board counts every motor step and knows the vial's angle. The
-Raspberry Pi reads the angle 20 times a second, and the projector shows the image for that angle
-on every refresh, not by time as OpenCAL does. The light goes off exactly after N turns.
+The ESP32 counts motor steps to track the vial angle. The Raspberry Pi reads it 20 times a second.
+At each refresh, the projector displays the frame for the current angle. The light switches off
+after the requested number of turns. OpenCAL selects frames by elapsed time.
 
-**The whole printer on a computer.** No Raspberry, board or projector: the real screen interface (the same
-code as the firmware), the Raspberry program and the projector in windows.
+### Run the printer on a PC
+
+The bench runs SpinPi on your computer and opens windows for the projector output and the
+printer screen. The screen uses the same code as the firmware.
 
 ```bash
 # Ubuntu / Debian
@@ -95,6 +95,7 @@ python3 dev/bench.py      # the screen and projector windows + the printer's pag
 python3 dev/selftest.py   # self-test, about 2 minutes
 ```
 
-**Tested:** the whole chain on a computer (self-test on every push); a real board with the Raspberry
-program on a PC: printing without missed frames, 0.5 ms angle jitter; SpinSlicer → printer.
-**Not yet tried on a real Raspberry:** projector output, installation, the motor.
+The self-test runs on every push. A separate bench test used a real ESP32 board with SpinPi on
+a PC. It recorded zero missed frames and 0.5 ms timing jitter. Sending jobs from SpinSlicer was
+also tested. Installation, projector output and motor control on a physical Raspberry Pi still
+need testing.
