@@ -3,112 +3,358 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0a080b">
-<title>SpinPrinter Setup</title>
+<meta name="theme-color" content="#121014">
+<title>SpinPrinter</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;600;800&display=swap" rel="stylesheet">
-<script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;650;750&display=swap" rel="stylesheet">
 <script>
-(function(){ let th=null; try{ th=localStorage.getItem("spinprinter-theme"); }catch(e){}
-  if(th!=="light"&&th!=="dark") th=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";
-  document.documentElement.dataset.theme=th; })();
+let theme;
+try { theme = localStorage.getItem("spinprinter-theme"); } catch {}
+document.documentElement.dataset.theme = ["light", "dark"].includes(theme)
+  ? theme : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 </script>
 <style>
-:root{--bg:#0a080b;--panel:#151016;--panel2:#1c151e;--line:#2a2029;--text:#f7e3ec;--dim:#a88f9b;--pink:#ff8db5;--hot:#ff4f9a;--dark:#170910;
-  --glow:rgba(255,79,154,.16);--font:"Onest",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-/* light: the colours of SpinSlicer's light theme */
-:root[data-theme="light"]{--bg:#f6f4f0;--panel:#ffffff;--panel2:#ffffff;--line:#ddd8d1;--text:#19171a;--dim:#6c686b;
-  --pink:#e5452b;--hot:#ee5c43;--dark:#ffffff;--glow:rgba(229,69,43,.07)}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);-webkit-font-smoothing:antialiased}
-body{min-height:100vh;background:radial-gradient(800px 420px at 85% -10%,var(--glow),transparent 60%),var(--bg)}
-.wrap{max-width:860px;margin:0 auto;padding:28px 16px 60px}
-header{display:flex;align-items:center;gap:14px;margin-bottom:26px}
-header h1{margin:0;font-size:26px;font-weight:800;color:var(--pink);letter-spacing:-.5px;flex:1}
-header small{display:block;color:var(--dim);font-size:13px;font-weight:600;margin-top:2px}
-.lang{background:var(--panel);border:1px solid var(--line);color:var(--dim);border-radius:99px;padding:6px 14px;cursor:pointer;font:600 13px var(--font)}
-.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:20px;padding:22px;margin-bottom:16px}
-.card h2{margin:0 0 12px;font-size:13px;letter-spacing:1.2px;text-transform:uppercase;color:var(--dim);font-weight:600}
-.step{display:flex;gap:14px;margin:12px 0;line-height:1.55}
-.step b.n{flex:none;width:28px;height:28px;border-radius:50%;background:var(--dark);border:1px solid var(--hot);color:var(--pink);display:grid;place-items:center;font-size:14px}
-p,li{color:var(--text);line-height:1.6}
-.dim{color:var(--dim);font-size:14px}
-code{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px 7px;font-size:14px;word-break:break-all}
-esp-web-install-button{display:block;margin:18px 0 6px}
-esp-web-install-button button,.btn{font:700 17px var(--font);border:0;border-radius:16px;padding:15px 28px;cursor:pointer;color:var(--dark);background:var(--pink);text-decoration:none;display:inline-block}
-esp-web-install-button button:hover,.btn:hover{background:var(--hot)}
-.warn{border-left:3px solid var(--hot);padding:8px 14px;background:var(--dark);border-radius:0 12px 12px 0;color:var(--dim);font-size:14px}
-img.wiring{width:100%;height:auto;border-radius:14px;border:1px solid var(--line)}
-a{color:var(--pink)}
-footer{color:var(--dim);font-size:13px;text-align:center;margin-top:28px}
-[data-l]{display:none} html[lang=ru] [data-l=ru], html[lang=en] [data-l=en]{display:revert}
+:root {
+  color-scheme: dark;
+  --bg: #121014;
+  --surface: #1e1a20;
+  --line: #39313a;
+  --text: #f4edf1;
+  --muted: #bfb0ba;
+  --accent: #ff8db5;
+  --on-accent: var(--bg);
+  --font: Onest, system-ui, sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f4f0;
+  --surface: #fff;
+  --line: #d9d3cd;
+  --text: #211b1e;
+  --muted: #61575e;
+  --accent: #a12550;
+  --on-accent: var(--surface);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.6 var(--font); }
+.wrap { width: min(100% - 48px, 52rem); margin-inline: auto; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 16px; }
+.brand { font-size: 1.125rem; font-weight: 750; color: var(--accent); }
+.preferences { display: flex; gap: 8px; }
+main { border-top: 1px solid var(--line); }
+h1, h2 { margin: 0; line-height: 1.15; font-weight: 750; letter-spacing: -.025em; }
+h1 { margin-block: 32px 16px; font-size: clamp(2rem, 5vw, 3rem); }
+h2 { font-size: 1.5rem; }
+p { margin: 0; max-width: 62ch; }
+.section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-block: 28px;
+  border-bottom: 1px solid var(--line);
+}
+.section:first-of-type { padding-top: 12px; }
+.section-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+.muted { color: var(--muted); font-size: .9375rem; }
+#ver { font: .875rem var(--mono); }
+a { color: var(--accent); text-underline-offset: .18em; }
+button {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 12px;
+  font: 650 .875rem/1.25 var(--font);
+  cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button:active { transform: translateY(1px); }
+:where(a, button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.flash-button {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  padding-inline: 20px;
+  font-size: 1rem;
+}
+.flash-button:hover { filter: brightness(1.08); border-color: transparent; }
+esp-web-install-button:not(:defined) { display: none; }
+.notice { padding-inline-start: 12px; border-inline-start: 2px solid var(--accent); }
+details p { margin-block: 4px 8px; }
+summary { display: list-item; width: fit-content; min-height: 44px; padding-block: 10px; cursor: pointer; color: var(--accent); font-weight: 650; }
+.steps { display: grid; gap: 12px; margin: 0; padding-inline-start: 1.5em; }
+.steps > li { padding-inline-start: 4px; }
+.steps > li::marker { color: var(--accent); font: 650 .875rem var(--mono); }
+code { font: .875em/1.5 var(--mono); overflow-wrap: anywhere; }
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.command code { min-width: 0; }
+.command button { flex-shrink: 0; }
+#copy-status:empty { display: none; }
+.wiring-layout { display: grid; gap: 20px; }
+.cable-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px minmax(0, 1fr) 108px minmax(0, 1fr);
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.device {
+  display: grid;
+  align-content: center;
+  min-height: 78px;
+  padding: 8px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.device strong { font-weight: 750; }
+.cable { position: relative; display: grid; place-items: center; color: var(--muted); font: .8125rem var(--mono); }
+.cable::before { content: ""; position: absolute; inset-inline: 0; top: 50%; border-top: 1px solid currentColor; }
+.cable > span { position: relative; max-width: 100%; padding-inline: 4px; background: var(--bg); text-align: center; }
+.cable.usb { color: var(--accent); }
+.pinouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+.pinout-group { display: grid; gap: 20px; }
+.pinout { width: 100%; border-collapse: collapse; }
+.pinout caption { text-align: left; padding-bottom: 8px; font-size: 1.125rem; font-weight: 750; }
+.pinout :is(th, td) { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.pinout thead th { color: var(--muted); font-size: .875rem; font-weight: 500; }
+.pinout :is(th, td):last-child { text-align: right; }
+.pinout tbody { font-family: var(--mono); }
+.pinout tbody th { font-weight: 500; }
+.pinout .power { background: var(--surface); color: var(--accent); }
+.wiring-note { margin-top: 8px; }
+.wiring-link { font-size: .9375rem; }
+footer { padding-block: 20px 32px; font-size: .875rem; }
+footer a { color: var(--muted); }
+[data-l] { display: none; }
+html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
+@media (max-width: 520px) {
+  .wrap { width: calc(100% - 32px); }
+  h1 { margin-block: 24px 12px; }
+  .section { padding-block: 24px; }
+}
+@media (max-width: 600px) {
+  .cable-map, .pinouts { grid-template-columns: minmax(0, 1fr); }
+  .cable { min-height: 40px; }
+  .cable::before { inset-inline: 50% auto; top: 0; bottom: 0; border-top: 0; border-left: 1px solid currentColor; }
+  .device { min-height: 56px; }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>SpinPrinter<small><span data-l="ru">прошивка платы</span><span data-l="en">flash the board</span></small></h1>
-    <button class="lang" id="theme"></button>
-    <button class="lang" id="lang">EN</button>
-  </header>
+  <div class="wrap">
+    <header>
+      <span class="brand">SpinPrinter</span>
+      <div class="preferences">
+        <button type="button" id="theme"><span data-l="ru">Тема</span><span data-l="en">Theme</span></button>
+        <button type="button" id="lang" aria-label="English">EN</button>
+      </div>
+    </header>
 
-  <section class="card">
-    <h2><span data-l="ru">1 · Прошить плату</span><span data-l="en">1 · Flash the board</span></h2>
-    <div class="step"><b class="n">1</b><div data-l="ru">Подключи плату (ESP32-S3 Super Mini) к компьютеру USB-кабелем <b>с данными</b>. Windows, Linux и Mac подходят, ставить ничего не нужно.</div>
-      <div data-l="en">Plug the board (ESP32-S3 Super Mini) into the computer with a USB cable <b>that carries data</b>. Windows, Linux and Mac all work, nothing to install.</div></div>
-    <div class="step"><b class="n">2</b><div data-l="ru">Нажми кнопку ниже и выбери порт <code>USB JTAG/serial debug unit</code> (или <code>COM…</code> на Windows).</div>
-      <div data-l="en">Press the button below and pick the port <code>USB JTAG/serial debug unit</code> (or <code>COM…</code> on Windows).</div></div>
-    <esp-web-install-button manifest="manifest.json">
-      <button slot="activate"><span data-l="ru">Прошить плату</span><span data-l="en">Flash the board</span></button>
-      <span slot="unsupported"><p class="warn"><span data-l="ru">Этот браузер не умеет работать с USB-портом. Открой страницу в Chrome или Edge на компьютере.</span><span data-l="en">This browser cannot talk to USB serial ports. Open the page in Chrome or Edge on a computer.</span></p></span>
-      <span slot="not-allowed"><p class="warn"><span data-l="ru">Нужна защищённая страница (https).</span><span data-l="en">The page must be served over https.</span></p></span>
-    </esp-web-install-button>
-    <p class="dim" id="ver"></p>
-    <p class="dim"><span data-l="ru">Прошивка одна, под экран ST7789 2.4" и джойстик KY-023 на проводах (схема ниже). Больше ничего настраивать не нужно: после прошивки экран сразу работает. При включении ручку джойстика не трогай, в этот момент запоминается её центр.</span>
-      <span data-l="en">One firmware, for the 2.4" ST7789 screen and the KY-023 joystick on wires (diagram below). Nothing else to set up: the screen works right after flashing. Leave the stick alone at power-up, it takes its centre then.</span></p>
-    <p class="warn"><span data-l="ru">Порт не появляется? Кабель «только для зарядки» — возьми другой. Не прошивается? Зажми BOOT, нажми и отпусти RESET, отпусти BOOT и попробуй снова. Настройки платы (скорость, язык, аксолотль) при прошивке сохраняются.</span>
-      <span data-l="en">No port in the list? The cable only charges: try another one. Flashing fails? Hold BOOT, press and release RESET, release BOOT and try again. The board's settings (speed, language, axolotl) are kept.</span></p>
-  </section>
+    <main>
+      <h1><span data-l="ru">Настройка принтера</span><span data-l="en">Printer setup</span></h1>
 
-  <section class="card">
-    <h2><span data-l="ru">2 · Raspberry Pi</span><span data-l="en">2 · Raspberry Pi</span></h2>
-    <div class="step"><b class="n">1</b><div data-l="ru"><a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a> → твоя Raspberry (3, 4, 5, Zero 2 W) → <b>Raspberry Pi OS Lite (64-bit)</b> → настройки: имя <code>spinslicer</code>, пользователь и пароль, твой Wi-Fi, включить SSH → записать.</div>
-      <div data-l="en"><a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a> → your Raspberry (3, 4, 5, Zero 2 W) → <b>Raspberry Pi OS Lite (64-bit)</b> → settings: hostname <code>spinslicer</code>, user and password, your Wi-Fi, enable SSH → write.</div></div>
-    <div class="step"><b class="n">2</b><div data-l="ru">Карту в Raspberry, свой блок питания (Pi 3: 5 В 2,5 А, Pi 4: 3 А, Pi 5: 5 А), подожди 3 минуты. На компьютере (Windows: PowerShell): <code>ssh имя@spinprinter.local</code></div>
-      <div data-l="en">Card into the Raspberry, its own power supply (Pi 3: 5 V 2.5 A, Pi 4: 3 A, Pi 5: 5 A), wait 3 minutes. On the computer (Windows: PowerShell): <code>ssh user@spinprinter.local</code></div></div>
-    <div class="step"><b class="n">3</b><div><span data-l="ru">На Raspberry одна команда (10–20 минут, потом Raspberry перезагрузится):</span><span data-l="en">One command on the Raspberry (10–20 minutes, then the Raspberry reboots):</span><br>
-      <code>curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.sh | sudo bash</code></div></div>
-    <p class="dim"><span data-l="ru">Есть Linux? Всё то же одной командой с компьютера: <code>sudo bash SpinPi/make_sd_card.sh</code></span><span data-l="en">On Linux the same is one command on the computer: <code>sudo bash SpinPi/make_sd_card.sh</code></span></p>
-  </section>
+      <section class="section">
+        <div class="section-header">
+          <h2><span data-l="ru">Прошивка платы</span><span data-l="en">Flash the board</span></h2>
+          <span class="muted" id="ver" hidden></span>
+        </div>
+        <p data-l="ru">Подключи ESP32-S3 Super Mini к компьютеру кабелем USB с передачей данных. В Chrome или Edge нажми «Прошить плату» и выбери порт <code>USB JTAG/serial debug unit</code> (в Windows он может называться <code>COM…</code>).</p>
+        <p data-l="en">Connect the ESP32-S3 Super Mini to your computer with a USB data cable. In Chrome or Edge, select “Flash the board” and choose <code>USB JTAG/serial debug unit</code>. On Windows, it may appear as <code>COM…</code>.</p>
+        <esp-web-install-button manifest="manifest.json">
+          <button type="button" slot="activate" class="flash-button"><span data-l="ru">Прошить плату</span><span data-l="en">Flash the board</span></button>
+          <p slot="unsupported" class="notice"><span data-l="ru">Для прошивки открой страницу в Chrome или Edge на компьютере.</span><span data-l="en">To flash the board, open this page in Chrome or Edge on a computer.</span></p>
+          <p slot="not-allowed" class="notice"><span data-l="ru">Для доступа к USB нужна страница по HTTPS или на localhost.</span><span data-l="en">USB access requires HTTPS or localhost.</span></p>
+        </esp-web-install-button>
+        <p id="flash-status" class="muted" role="status"><span data-l="ru">Загружается инструмент прошивки…</span><span data-l="en">Loading the flasher…</span></p>
+        <details>
+          <summary><span data-l="ru">Порт не появился или прошивка не началась</span><span data-l="en">Port missing or flashing failed</span></summary>
+          <p data-l="ru">Попробуй другой USB-кабель. Если порт виден, но прошивка не запускается, зажми BOOT, нажми и отпусти RESET, отпусти BOOT и попробуй снова. Настройки платы сохранятся.</p>
+          <p data-l="en">Try another USB cable. If the port appears but flashing fails, hold BOOT, press and release RESET, then release BOOT and try again. The board keeps its settings.</p>
+        </details>
+      </section>
 
-  <section class="card">
-    <h2><span data-l="ru">3 · Как соединить</span><span data-l="en">3 · Wiring</span></h2>
-    <p data-l="ru">Плата и Raspberry: <b>USB-кабель</b> с данными. Экран и джойстик: питание <b>3V3, не 5V</b>.</p>
-    <p data-l="en">Board and Raspberry: a <b>USB cable</b> that carries data. Screen and joystick: power from <b>3V3, not 5V</b>.</p>
-    <img class="wiring" data-l="en" src="wiring.svg" alt="SpinPrinter wiring">
-    <img class="wiring" data-l="ru" src="wiring.ru.svg" alt="Схема подключения SpinPrinter">
-  </section>
+      <section class="section">
+        <h2>Raspberry Pi</h2>
+        <ol class="steps">
+          <li>
+            <p data-l="ru">В <a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a> выбери свою модель Pi и Raspberry Pi OS Lite (64-bit). Задай имя <code>spinprinter</code>, имя пользователя, пароль и Wi-Fi. Включи SSH и запиши карту.</p>
+            <p data-l="en">In <a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a>, choose your Pi model and Raspberry Pi OS Lite (64-bit). Set the hostname to <code>spinprinter</code>, enter a username, password and Wi-Fi details, then enable SSH and write the card.</p>
+          </li>
+          <li>
+            <p data-l="ru">Вставь карту в Pi, подключи питание и подожди примерно три минуты. Открой терминал на компьютере и введи <code>ssh имя@spinprinter.local</code>, подставив своё имя пользователя.</p>
+            <p data-l="en">Put the card in the Pi, connect its power supply and wait about three minutes. Open a terminal on your computer and run <code>ssh user@spinprinter.local</code> with your username.</p>
+            <p class="muted"><span data-l="ru">Если адрес не открывается, подставь IP-адрес Raspberry Pi из списка устройств роутера.</span><span data-l="en">If the hostname does not resolve, use the Raspberry Pi’s IP address from your router’s device list.</span></p>
+          </li>
+          <li>
+            <p data-l="ru">Выполни команду на Raspberry Pi. Установка займёт 10–20 минут, затем Pi перезагрузится.</p>
+            <p data-l="en">Run this command on the Raspberry Pi. Setup takes 10–20 minutes, then the Pi reboots.</p>
+            <div class="command">
+              <code id="install-command">curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.sh | sudo bash</code>
+              <button type="button" id="copy-command"><span data-l="ru">Копировать</span><span data-l="en">Copy</span></button>
+            </div>
+            <p id="copy-status" class="muted" role="status"></p>
+          </li>
+        </ol>
+        <p class="muted"><span data-l="ru">С компьютера на Linux можно подготовить карту скриптом <code>sudo bash SpinPi/make_sd_card.sh</code> из папки репозитория.</span><span data-l="en">On Linux, you can prepare the card by running <code>sudo bash SpinPi/make_sd_card.sh</code> from the repository folder.</span></p>
+      </section>
 
-  <footer><a href="https://github.com/v0xeII/SpinPrinter">github.com/v0xeII/SpinPrinter</a></footer>
-</div>
-<script>
-const root = document.documentElement;
-let lang = (navigator.language || "ru").startsWith("ru") ? "ru" : "en";
-try { lang = localStorage.getItem("spinprinter-lang") || lang; } catch (e) {}
-function apply() {
-  root.lang = lang; document.getElementById("lang").textContent = lang === "ru" ? "EN" : "RU";
-  const light = root.dataset.theme === "light";
-  document.getElementById("theme").textContent = light ? (lang === "ru" ? "Тёмная" : "Dark") : (lang === "ru" ? "Светлая" : "Light");
-  document.querySelector('meta[name="theme-color"]').content = light ? "#f6f4f0" : "#0a080b";
-}
-document.getElementById("theme").onclick = () => {
-  root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
-  try { localStorage.setItem("spinprinter-theme", root.dataset.theme); } catch (e) {}
-  apply();
-};
-document.getElementById("lang").onclick = () => { lang = lang === "ru" ? "en" : "ru"; try { localStorage.setItem("spinprinter-lang", lang); } catch (e) {} apply(); };
-apply();
-fetch("manifest.json").then(r => r.json()).then(m => { document.getElementById("ver").textContent = "v" + m.version; }).catch(() => {});
-</script>
+      <section class="section" id="wiring">
+        <h2><span data-l="ru">Подключение</span><span data-l="en">Wiring</span></h2>
+        <div class="wiring-layout">
+          <ul class="cable-map" role="list">
+            <li class="device"><strong><span data-l="ru">Проектор</span><span data-l="en">Projector</span></strong></li>
+            <li class="cable"><span>HDMI</span></li>
+            <li class="device">
+              <strong>Raspberry Pi</strong>
+              <span class="muted"><span data-l="ru">5 В · 2,5–5 А</span><span data-l="en">5 V · 2.5–5 A</span></span>
+            </li>
+            <li class="cable usb"><span><span data-l="ru">USB с данными</span><span data-l="en">USB data cable</span></span></li>
+            <li class="device"><strong>ESP32-S3</strong><span class="muted">Super Mini · USB-C</span></li>
+          </ul>
+          <p class="muted" data-l="ru">У Pi 4 и Pi 5 разъём micro-HDMI. USB-кабель одновременно питает плату ESP32 и передаёт данные.</p>
+          <p class="muted" data-l="en">Pi 4 and Pi 5 use micro-HDMI. The USB cable powers the ESP32 and carries data.</p>
+          <div class="pinouts">
+            <div>
+              <table class="pinout">
+                <caption><span data-l="ru">Экран ST7789</span><span data-l="en">ST7789 screen</span></caption>
+                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">SCL</th><td>GPIO 43</td></tr>
+                  <tr><th scope="row">SDA</th><td>GPIO 44</td></tr>
+                  <tr><th scope="row">RES</th><td>GPIO 1</td></tr>
+                  <tr><th scope="row">DC</th><td>GPIO 2</td></tr>
+                  <tr><th scope="row">CS</th><td>GPIO 3</td></tr>
+                  <tr><th scope="row">BLK</th><td>GPIO 4</td></tr>
+                  <tr class="power"><th scope="row">VCC</th><td>3V3</td></tr>
+                  <tr><th scope="row">GND</th><td>GND</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="pinout-group">
+              <table class="pinout">
+                <caption><span data-l="ru">Джойстик KY-023</span><span data-l="en">KY-023 joystick</span></caption>
+                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">VRx</th><td>GPIO 13</td></tr>
+                  <tr><th scope="row">VRy</th><td>GPIO 11</td></tr>
+                  <tr><th scope="row">SW</th><td>GPIO 12</td></tr>
+                  <tr class="power"><th scope="row">+5V</th><td>3V3</td></tr>
+                  <tr><th scope="row">GND</th><td>GND</td></tr>
+                </tbody>
+              </table>
+              <div>
+                <table class="pinout">
+                  <caption><span data-l="ru">Драйвер TMC2209</span><span data-l="en">TMC2209 driver</span></caption>
+                  <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                  <tbody>
+                    <tr><th scope="row">STEP</th><td>GPIO 5</td></tr>
+                    <tr><th scope="row">DIR</th><td>GPIO 6</td></tr>
+                    <tr><th scope="row">EN</th><td>GPIO 7</td></tr>
+                    <tr><th scope="row">GND</th><td>GND</td></tr>
+                  </tbody>
+                </table>
+                <p class="muted wiring-note"><span data-l="ru">Мотор NEMA17. На VM — отдельный блок 12–24 В.</span><span data-l="en">NEMA17 motor. VM uses a separate 12–24 V supply.</span></p>
+              </div>
+            </div>
+          </div>
+          <p class="notice" data-l="ru">Подключай при выключенном питании. Экран и джойстик получают 3,3 В от вывода <code>3V3</code>. При включении оставь джойстик в центре.</p>
+          <p class="notice" data-l="en">Turn off power before wiring. Power the screen and joystick from the <code>3V3</code> pin. Leave the joystick centred at power-on.</p>
+          <a class="wiring-link" data-l="ru" href="wiring.ru.svg">Схема для печати (SVG)</a>
+          <a class="wiring-link" data-l="en" href="wiring.svg">Printable diagram (SVG)</a>
+        </div>
+      </section>
+    </main>
+
+    <footer><a href="https://github.com/v0xeII/SpinPrinter">SpinPrinter <span data-l="ru">на GitHub</span><span data-l="en">on GitHub</span></a></footer>
+  </div>
+
+  <script>
+  const root = document.documentElement;
+  const themeButton = document.querySelector("#theme");
+  const langButton = document.querySelector("#lang");
+  const copyStatus = document.querySelector("#copy-status");
+  let lang = navigator.language.startsWith("ru") ? "ru" : "en";
+  try {
+    const saved = localStorage.getItem("spinprinter-lang");
+    if (["ru", "en"].includes(saved)) lang = saved;
+  } catch {}
+
+  function applyPreferences() {
+    root.lang = lang;
+    const light = root.dataset.theme === "light";
+    themeButton.textContent = light ? (lang === "ru" ? "Тёмная" : "Dark") : (lang === "ru" ? "Светлая" : "Light");
+    langButton.textContent = lang === "ru" ? "EN" : "RU";
+    langButton.setAttribute("aria-label", lang === "ru" ? "English" : "Русский");
+    langButton.lang = lang === "ru" ? "en" : "ru";
+    document.querySelector('meta[name="theme-color"]').content = light ? "#f6f4f0" : "#121014";
+  }
+
+  themeButton.addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+    try { localStorage.setItem("spinprinter-theme", root.dataset.theme); } catch {}
+    applyPreferences();
+  });
+  langButton.addEventListener("click", () => {
+    lang = lang === "ru" ? "en" : "ru";
+    try { localStorage.setItem("spinprinter-lang", lang); } catch {}
+    copyStatus.textContent = "";
+    applyPreferences();
+  });
+  applyPreferences();
+
+  document.querySelector("#copy-command").addEventListener("click", async () => {
+    const command = document.querySelector("#install-command");
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      copyStatus.textContent = lang === "ru" ? "Команда скопирована." : "Command copied.";
+    } catch {
+      const selection = window.getSelection();
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      copyStatus.textContent = lang === "ru" ? "Скопируй выделенную команду вручную." : "Copy the selected command manually.";
+    }
+  });
+
+  fetch("manifest.json")
+    .then(response => response.ok ? response.json() : null)
+    .then(manifest => {
+      if (!manifest?.version) return;
+      const version = document.querySelector("#ver");
+      version.textContent = "v" + manifest.version;
+      version.hidden = false;
+    })
+    .catch(() => {});
+
+  const flashStatus = document.querySelector("#flash-status");
+  import("https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module")
+    .then(() => customElements.whenDefined("esp-web-install-button"))
+    .then(() => flashStatus.hidden = true)
+    .catch(() => {
+      flashStatus.classList.add("notice");
+      flashStatus.querySelector('[data-l="ru"]').textContent = "Не удалось загрузить инструмент прошивки. Проверь интернет и обнови страницу.";
+      flashStatus.querySelector('[data-l="en"]').textContent = "The flasher could not load. Check your internet connection and reload the page.";
+    });
+  </script>
 </body>
 </html>

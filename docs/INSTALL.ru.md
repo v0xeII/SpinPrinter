@@ -43,7 +43,7 @@
 1. Поставь [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
 2. Устройство: **твоя модель Raspberry Pi**. ОС: **Raspberry Pi OS (other) → Raspberry Pi OS Lite (64-bit)**. Карта: твоя microSD.
 3. «Изменить настройки»:
-   - имя хоста: `spinslicer`
+   - имя хоста: `spinprinter`
    - имя пользователя и пароль (запомни их)
    - Wi-Fi: имя сети, пароль, страна RU
    - «Службы»: включить SSH (по паролю)

@@ -1,95 +1,146 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860" font-family="Onest, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
-  <defs>
-    <radialGradient id="glow" cx="85%" cy="0%" r="70%">
-      <stop offset="0" stop-color="#ff4f9a" stop-opacity=".18"/>
-      <stop offset="1" stop-color="#ff4f9a" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="board" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1c151e"/>
-      <stop offset="1" stop-color="#151016"/>
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="860" fill="#0a080b"/>
-  <rect width="1200" height="860" fill="url(#glow)"/>
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ru" viewBox="0 0 800 1068" width="800" height="1068" font-family="'Segoe UI', Arial, sans-serif" font-size="20" role="img" aria-labelledby="title description">
+  <title id="title">Схема подключения SpinPrinter</title>
+  <desc id="description">Проектор подключается по HDMI, плата ESP32-S3 Super Mini по USB. Ниже указаны контакты экрана, джойстика и драйвера мотора.</desc>
+  <style>
+    text { fill: #242526; }
+    .title { font-size: 41px; font-weight: 700; }
+    .heading { font-size: 29px; font-weight: 700; }
+    .device { font-size: 24px; font-weight: 700; }
+    .caption { font-size: 17px; fill: #585752; }
+    .column { font-size: 17px; font-weight: 600; fill: #585752; }
+    .pin { font-family: Consolas, "Liberation Mono", monospace; font-size: 22px; }
+    .centre { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .box { fill: #fffefa; stroke: #b7b4ab; stroke-width: 1.5; }
+    .rule { fill: none; stroke: #cfcbc2; stroke-width: 1; }
+    .cable { fill: none; stroke: #52544f; stroke-width: 2; }
+    .usb { stroke: #8d3451; }
+    .port { fill: #fbfaf6; stroke: #52544f; stroke-width: 2; }
+    .usb-label { fill: #772943; }
+    .power-row, .power-note { fill: #f2e7df; }
+    .power { fill: #823e32; font-weight: 700; }
+  </style>
 
-  <text x="40" y="52" font-size="30" font-weight="800" fill="#ff8db5">SpinPrinter</text>
-  <text x="232" y="52" font-size="20" font-weight="600" fill="#a88f9b">подключение</text>
+  <rect width="800" height="1068" fill="#fbfaf6"/>
+  <text x="40" y="71" class="title">Схема подключения SpinPrinter</text>
+  <path d="M40 95H760" class="rule"/>
 
-  <!-- ============ Raspberry Pi ============ -->
-  <rect x="40" y="130" width="440" height="300" rx="18" fill="url(#board)" stroke="#2a2029" stroke-width="2"/>
-  <text x="70" y="250" font-size="24" font-weight="800" fill="#f7e3ec">Raspberry Pi</text>
-  <text x="70" y="276" font-size="15" fill="#a88f9b">Pi 3 · 4 · 5 · Zero 2 W</text>
-  <rect x="28" y="236" width="14" height="70" rx="3" fill="#2a2029"/>
-  <text x="18" y="330" font-size="13" fill="#a88f9b">SD</text>
-  <g fill="#2a2029" stroke="#4a3b44">
-    <rect x="470" y="160" width="26" height="46" rx="4"/>
-    <rect x="470" y="220" width="26" height="46" rx="4"/>
-    <rect x="470" y="290" width="26" height="46" rx="4"/>
-    <rect x="470" y="350" width="26" height="62" rx="4"/>
-  </g>
-  <text x="446" y="152" font-size="13" fill="#a88f9b" text-anchor="end">USB</text>
-  <rect x="96" y="420" width="34" height="18" rx="4" fill="#2a2029" stroke="#4a3b44"/>
-  <rect x="300" y="420" width="62" height="20" rx="4" fill="#2a2029" stroke="#4a3b44"/>
-  <text x="113" y="466" font-size="14" fill="#f7e3ec" text-anchor="middle">питание</text>
-  <text x="113" y="484" font-size="13" fill="#a88f9b" text-anchor="middle">5 В, 2,5–5 А по модели</text>
-  <text x="331" y="466" font-size="14" fill="#f7e3ec" text-anchor="middle">HDMI</text>
-  <text x="331" y="484" font-size="13" fill="#a88f9b" text-anchor="middle">→ проектор (micro-HDMI у Pi 4/5)</text>
-
-  <!-- ============ the USB cable ============ -->
-  <path d="M496 183 H620 C 700 183, 700 600, 790 600 H880 V574" fill="none" stroke="#ff8db5" stroke-width="5" stroke-linecap="round"/>
-  <rect x="486" y="360" width="200" height="64" rx="14" fill="#0a080b" stroke="#2a2029"/>
-  <text x="586" y="384" font-size="15" font-weight="700" fill="#ff8db5" text-anchor="middle">USB-кабель</text>
-  <text x="586" y="402" font-size="12" fill="#a88f9b" text-anchor="middle">USB-A ↔ USB-C, с данными</text>
-  <text x="586" y="417" font-size="12" fill="#a88f9b" text-anchor="middle">и питание, и связь для платы</text>
-
-  <!-- ============ ESP32-S3 Super Mini ============ -->
-  <rect x="768" y="140" width="250" height="420" rx="16" fill="url(#board)" stroke="#ff4f9a" stroke-opacity=".55" stroke-width="2"/>
-  <rect x="855" y="548" width="50" height="22" rx="8" fill="#2a2029" stroke="#4a3b44"/>
-  <text x="880" y="540" font-size="13" fill="#a88f9b" text-anchor="middle">USB-C</text>
-  <text x="893" y="172" font-size="18" font-weight="800" fill="#f7e3ec" text-anchor="middle">ESP32-S3 Super Mini</text>
-  <text x="893" y="192" font-size="12" fill="#a88f9b" text-anchor="middle">пины — номера GPIO</text>
-  <g font-size="14" fill="#f7e3ec">
-    <text x="1004" y="236" text-anchor="end">43 · 44 · 1 · 2 · 3 · 4</text>
-    <text x="1004" y="254" text-anchor="end" fill="#a88f9b" font-size="12">экран</text>
-    <text x="1004" y="300" text-anchor="end">13 · 11 · 12</text>
-    <text x="1004" y="318" text-anchor="end" fill="#a88f9b" font-size="12">джойстик</text>
-    <text x="1004" y="364" text-anchor="end">5 · 6 · 7</text>
-    <text x="1004" y="382" text-anchor="end" fill="#a88f9b" font-size="12">драйвер мотора</text>
-    <text x="1004" y="428" text-anchor="end">3V3 · GND</text>
-    <text x="1004" y="446" text-anchor="end" fill="#a88f9b" font-size="12">питание экрана и джойстика</text>
-  </g>
-  <g stroke="#4a3b44" stroke-width="2" fill="none">
-    <path d="M1018 242 H1060 V640"/>
-    <path d="M1018 306 H1086 V700"/>
-    <path d="M1018 370 H1112 V760"/>
-  </g>
-
-  <!-- ============ what is wired to the board ============ -->
+  <!-- External cables. Each line terminates at the two devices it connects. -->
   <g>
-    <rect x="490" y="620" width="550" height="56" rx="12" fill="#151016" stroke="#2a2029"/>
-    <text x="510" y="644" font-size="15" font-weight="700" fill="#ff8db5">Экран ST7789 2.4″ 240×320</text>
-    <text x="510" y="664" font-size="13" fill="#f7e3ec">SCL→43  SDA→44  RES→1  DC→2  CS→3  BLK→4  VCC→3V3 (не 5V!)  GND→GND</text>
-    <circle cx="1060" cy="648" r="5" fill="#4a3b44"/>
+    <rect x="40" y="130" width="168" height="86" rx="6" class="box"/>
+    <rect x="304" y="130" width="192" height="86" rx="6" class="box"/>
+    <rect x="604" y="130" width="156" height="86" rx="6" class="box"/>
 
-    <rect x="490" y="684" width="576" height="56" rx="12" fill="#151016" stroke="#2a2029"/>
-    <text x="510" y="708" font-size="15" font-weight="700" fill="#ff8db5">Джойстик KY-023</text>
-    <text x="510" y="728" font-size="13" fill="#f7e3ec">VRx→13  VRy→11  SW→12  +5V→3V3 (не 5V!)  GND→GND</text>
-    <circle cx="1086" cy="712" r="5" fill="#4a3b44"/>
+    <path d="M208 174H304" class="cable"/>
+    <path d="M496 174H604" class="cable usb"/>
+    <g class="port">
+      <circle cx="208" cy="174" r="4"/>
+      <circle cx="304" cy="174" r="4"/>
+      <circle cx="496" cy="174" r="4" class="port usb"/>
+      <circle cx="604" cy="174" r="4" class="port usb"/>
+    </g>
 
-    <rect x="490" y="748" width="602" height="56" rx="12" fill="#151016" stroke="#2a2029"/>
-    <text x="510" y="772" font-size="15" font-weight="700" fill="#ff8db5">TMC2209 + NEMA17</text>
-    <text x="510" y="792" font-size="13" fill="#f7e3ec">STEP→5  DIR→6  EN→7  общий GND;  VM: свой блок 12–24 В</text>
-    <circle cx="1112" cy="776" r="5" fill="#4a3b44"/>
+    <text class="centre device" x="124" y="181">Проектор</text>
+    <text class="centre device" x="400" y="169">Raspberry Pi</text>
+    <text class="centre caption" x="400" y="195">5 В · 2,5–5 А</text>
+    <text class="centre device" x="682" y="169">ESP32-S3</text>
+    <text class="centre caption" x="682" y="195">Super Mini</text>
+    <text class="centre column" x="256" y="160">HDMI</text>
+    <text class="centre column usb-label" x="550" y="160">USB</text>
+    <text class="centre caption usb-label" x="550" y="199">с данными</text>
+
+    <text class="caption" x="40" y="254">Pi 4 и Pi 5 используют micro-HDMI</text>
+    <text class="caption end" x="760" y="254">USB-C питает ESP32 и передаёт данные</text>
   </g>
 
-  <!-- ============ notes ============ -->
-  <g font-size="14">
-    <text x="40" y="560" font-weight="700" fill="#ff8db5">Плата и Raspberry: один USB-кабель.</text>
-    <text x="40" y="586" fill="#a88f9b">Кабель «только для зарядки» порта не даст: возьми другой.</text>
-    <text x="40" y="630" fill="#f7e3ec">Экран и джойстик: 3V3, никогда не 5V.</text>
-    <text x="40" y="674" fill="#a88f9b">При включении ручку джойстика не трогать:</text>
-    <text x="40" y="696" fill="#a88f9b">в этот момент запоминается центр.</text>
-    <text x="40" y="740" fill="#a88f9b">Подключай при выключенном питании.</text>
-    <text x="40" y="832" fill="#6b5560" font-size="12">Super Mini: сверь номера пинов с надписями на своей плате</text>
+  <path d="M40 282H760" class="rule"/>
+  <text class="heading" x="40" y="326">Контакты платы ESP32-S3</text>
+  <text class="caption" x="40" y="355">Номера в таблице относятся к GPIO платы. Сверь их с маркировкой.</text>
+
+  <g>
+    <text class="device" x="40" y="405">Экран ST7789</text>
+    <text class="caption" x="40" y="432">2,4″ · 240 × 320</text>
+    <text class="column" x="40" y="457">На модуле</text>
+    <text class="column end" x="376" y="457">На ESP32-S3</text>
+    <path d="M40 468H376" class="rule"/>
+    <text x="40" y="493" class="pin">SCL</text>
+    <text x="376" y="493" class="pin end">43</text>
+    <path d="M40 504H376" class="rule"/>
+    <text x="40" y="529" class="pin">SDA</text>
+    <text x="376" y="529" class="pin end">44</text>
+    <path d="M40 540H376" class="rule"/>
+    <text x="40" y="565" class="pin">RES</text>
+    <text x="376" y="565" class="pin end">1</text>
+    <path d="M40 576H376" class="rule"/>
+    <text x="40" y="601" class="pin">DC</text>
+    <text x="376" y="601" class="pin end">2</text>
+    <path d="M40 612H376" class="rule"/>
+    <text x="40" y="637" class="pin">CS</text>
+    <text x="376" y="637" class="pin end">3</text>
+    <path d="M40 648H376" class="rule"/>
+    <text x="40" y="673" class="pin">BLK</text>
+    <text x="376" y="673" class="pin end">4</text>
+    <rect x="32" y="685" width="352" height="35" class="power-row"/>
+    <path d="M40 684H376" class="rule"/>
+    <text x="40" y="709" class="pin power">VCC</text>
+    <text x="376" y="709" class="pin end power">3V3</text>
+    <path d="M40 720H376" class="rule"/>
+    <text x="40" y="745" class="pin">GND</text>
+    <text x="376" y="745" class="pin end">GND</text>
+    <path d="M40 756H376" class="rule"/>
   </g>
+
+  <g>
+    <text class="device" x="424" y="405">Джойстик KY-023</text>
+    <text class="column" x="424" y="457">На модуле</text>
+    <text class="column end" x="760" y="457">На ESP32-S3</text>
+    <path d="M424 468H760" class="rule"/>
+    <text x="424" y="493" class="pin">VRx</text>
+    <text x="760" y="493" class="pin end">13</text>
+    <path d="M424 504H760" class="rule"/>
+    <text x="424" y="529" class="pin">VRy</text>
+    <text x="760" y="529" class="pin end">11</text>
+    <path d="M424 540H760" class="rule"/>
+    <text x="424" y="565" class="pin">SW</text>
+    <text x="760" y="565" class="pin end">12</text>
+    <rect x="416" y="577" width="352" height="35" class="power-row"/>
+    <path d="M424 576H760" class="rule"/>
+    <text x="424" y="601" class="pin power">+5V</text>
+    <text x="760" y="601" class="pin end power">3V3</text>
+    <path d="M424 612H760" class="rule"/>
+    <text x="424" y="637" class="pin">GND</text>
+    <text x="760" y="637" class="pin end">GND</text>
+    <path d="M424 648H760" class="rule"/>
+  </g>
+
+  <g>
+    <text class="device" x="424" y="695">Драйвер TMC2209</text>
+    <text class="column" x="424" y="729">На модуле</text>
+    <text class="column end" x="760" y="729">На ESP32-S3</text>
+    <path d="M424 740H760" class="rule"/>
+    <text x="424" y="765" class="pin">STEP</text>
+    <text x="760" y="765" class="pin end">5</text>
+    <path d="M424 776H760" class="rule"/>
+    <text x="424" y="801" class="pin">DIR</text>
+    <text x="760" y="801" class="pin end">6</text>
+    <path d="M424 812H760" class="rule"/>
+    <text x="424" y="837" class="pin">EN</text>
+    <text x="760" y="837" class="pin end">7</text>
+    <path d="M424 848H760" class="rule"/>
+    <text x="424" y="873" class="pin">GND</text>
+    <text x="760" y="873" class="pin end">GND</text>
+    <path d="M424 884H760" class="rule"/>
+    <text class="caption" x="424" y="918">NEMA17 · VM от отдельного БП 12–24 В</text>
+  </g>
+
+  <g>
+    <rect class="power-note" x="32" y="794" width="352" height="128" rx="6"/>
+    <text x="48" y="826" class="power">Экран и джойстик · 3,3 В</text>
+    <text class="caption" x="48" y="863">Подключай VCC и +5V к выводу 3V3.</text>
+    <text class="caption" x="48" y="891">Не подавай на модули 5 В.</text>
+  </g>
+
+  <path d="M40 962H760" class="rule"/>
+  <text x="40" y="1000" class="caption">Подключай провода при отключённом питании.</text>
+  <text x="40" y="1028" class="caption">При включении оставь джойстик в центре.</text>
 </svg>
