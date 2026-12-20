@@ -34,23 +34,16 @@
 #define TFT_INVERT 1     // цвета «негатив»: 0
 #define TFT_BGR 0        // красный и синий перепутаны: 1
 
-// ---------- Джойстик KY-023 ----------
-//  джойстик  ->  ESP32-S3
-//  GND       ->  GND
-//  +5V       ->  3V3   (не 5V! иначе на входы ESP придёт больше 3,3 В)
-//  VRx       ->  13    (аналоговый вход, ADC2)
-//  VRy       ->  11    (аналоговый вход, ADC2)
-//  SW        ->  12    (нажатие на ручку)
-// Вверх / вниз = по списку, вправо или нажать = OK, влево или долго нажать = назад.
-// Центр запоминается при включении: в этот момент ручку не трогать.
-// 11 и 13 — входы ADC2: работают, пока на плате нет Wi-Fi (его тут нет). Если собираешь
-// новую плату, свободные 8, 9, 10 — входы ADC1, они надёжнее.
-#define PIN_JOY_X   13
-#define PIN_JOY_Y   11
-#define PIN_JOY_SW  12
-#define JOY_SWAP_XY  0  // 1, если вверх/вниз срабатывает при наклоне вбок
-#define JOY_INVERT_Y 0  // 1, если вверх и вниз перепутаны
-#define JOY_INVERT_X 0  // 1, если OK и назад перепутаны
+// Rotary encoder, 3.3 V, common GND. Keep existing NVS and SpinPi pin slots.
+#define PIN_JOY_X 13  // CLK / A
+#define PIN_JOY_Y 11  // DT / B
+#define PIN_JOY_SW 12 // push to GND
+#define ENC_EDGES 4   // transitions per detent (2 or 4)
+#define ENC_REVERSE 0 // 1 to reverse rotation
+// Reserved fields in the existing board signature.
+#define JOY_SWAP_XY 0
+#define JOY_INVERT_Y 0
+#define JOY_INVERT_X 0
 
 // ---------- Шаговый мотор (TMC2209 в режиме STEP/DIR) ----------
 #define PIN_STEP 5

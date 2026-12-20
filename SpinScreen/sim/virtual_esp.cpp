@@ -460,9 +460,18 @@ int main(int argc, char** argv) {
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) return 0;
+        if (e.type == SDL_MOUSEWHEEL) {
+          int steps = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+          for (int i = 0; i < abs(steps); ++i) press(steps > 0 ? K_UP : K_DOWN);
+        }
+        if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_MIDDLE) okDown = mono();
+        if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_MIDDLE && okDown > 0) {
+          press(mono() - okDown >= 0.8 ? K_BACK : K_OK);
+          okDown = -1;
+        }
         if (e.type == SDL_KEYDOWN && !e.key.repeat) {
           switch (e.key.keysym.sym) {
-            // the arrows are the joystick: ↑ ↓ through the list, → = OK, ← = back
+            // keyboard shortcuts: ↑ ↓ through the list, → = OK, ← = back
             case SDLK_UP: press(K_UP); break;
             case SDLK_DOWN: press(K_DOWN); break;
             case SDLK_RIGHT: case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: press(K_OK); break;
@@ -472,17 +481,17 @@ int main(int argc, char** argv) {
             default: break;
           }
         }
-        if (panel && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)) {
+        if (panel && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) && e.button.button != SDL_BUTTON_MIDDLE) {
           for (auto& b : btn) {
             float dx = e.button.x - b.x, dy = e.button.y - b.y;
             if (dx * dx + dy * dy > (b.r + 6) * (b.r + 6)) continue;
             if (b.k != K_OK) { if (e.type == SDL_MOUSEBUTTONDOWN) press(b.k); }
             else if (e.type == SDL_MOUSEBUTTONDOWN) okDown = mono();
-            else if (okDown > 0) { press(mono() - okDown > 0.6 ? K_BACK : K_OK); okDown = -1; }
+            else if (okDown > 0) { press(mono() - okDown >= 0.8 ? K_BACK : K_OK); okDown = -1; }
           }
         }
       }
-      if (okDown > 0 && mono() - okDown > 0.6) { press(K_BACK); okDown = -1; }
+      if (okDown > 0 && mono() - okDown >= 0.8) { press(K_BACK); okDown = -1; }
     }
 #endif
     ui_frame(c, ms, 0);

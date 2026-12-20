@@ -94,7 +94,7 @@ static const Str ITEM_NAME[] = {
 };
 enum PageId { PG_MAIN, PG_SETTINGS, PG_MOTOR, PG_DISPLAY, PG_PROJ, PG_SYSTEM, PG_SOUND, PG_FILES };
 static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS};
-// Settings is a short list of groups; every group is its own page (back = tilt left / long press)
+// Settings is a short list of groups; every group is its own page (back = long press)
 // the wizard first: it walks through all the rest
 static const ItemId SETTINGS_ITEMS[] = {I_G_WIZARD, I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
 // rotation and the motor's own settings are one page: the everyday rows first
@@ -332,7 +332,7 @@ static int capFps = 60;  // what the board manages: 60, or 30 if a frame takes l
 
 static const char* T(Str s) { return STR[S.lang][s]; }
 
-// the hints about the controls are in lang.h: the joystick (↑↓, → = OK, ← = back)
+// the hints about the controls are in lang.h: turn, click, hold
 #define HT T
 static bool piOk() { return everRx && (now - lastRx) * 1000.f < PI_TIMEOUT_MS; }
 // a Raspberry that has been there a while without one SYS line runs an older SpinPi
@@ -845,7 +845,7 @@ static void wizKey(Key k) {
     if (wizStep == WZ_HELLO) endWizard();  // ← on the first step: skip it all (Settings has it again)
     else wizEnter(wizStep - 1);
   } else {
-    int d = k == K_UP ? 1 : -1;
+    int d = k == K_DOWN ? 1 : -1;
     bool pi = piOk();
     switch (wizStep) {
       case WZ_HELLO: S.lang = 1 - S.lang; hop(); break;
@@ -866,7 +866,7 @@ static void wizKey(Key k) {
         hop();
         break;
       case WZ_TURN:
-        if (k == K_UP) { oneTurn(); hop(); }
+        if (k == K_DOWN) { oneTurn(); hop(); }
         else hop(-2);
         break;
       case WZ_SPEED: changeValue(I_SPEED, d); break;
@@ -996,7 +996,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
 void ui_key(Key k, uint32_t nowMs) {
   now = (nowMs - bootMs) / 1000.f;
   bool wasSleepy = (now - lastInput) > 60;
-  fast = (k == lastKey && now - lastKeyT < 0.17f) ? fast + 1 : 0;
+  fast = (k == lastKey && now - lastKeyT < 0.10f) ? fast + 1 : 0;
   lastKey = k;
   lastKeyT = now;
   lastInput = now;
@@ -1017,8 +1017,8 @@ void ui_key(Key k, uint32_t nowMs) {
     return;
   }
   if (editing) {
-    if (k == K_UP) changeValue(editItem, +1);
-    else if (k == K_DOWN) changeValue(editItem, -1);
+    if (k == K_DOWN) changeValue(editItem, +1);
+    else if (k == K_UP) changeValue(editItem, -1);
     else { endEdit(); hop(); }
     return;
   }

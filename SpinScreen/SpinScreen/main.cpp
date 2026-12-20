@@ -179,7 +179,7 @@ static void handleLine(const char* buf) {
     motor_zero();
     sendLine("ZEROED");
     return;
-  } else if (!strcmp(buf, "JOY")) {  // joystick state, for wiring checks
+  } else if (!strcmp(buf, "ENC") || !strcmp(buf, "JOY")) {  // encoder state, for wiring checks
     char out[200];
     input_debug(out, sizeof out);
     sendLine(out);
@@ -283,8 +283,8 @@ void setup() {
   // the serial task runs either way: without a screen the Pi still hears why
   xTaskCreatePinnedToCore(serialTask, "serial", 6144, nullptr, 5, nullptr, 0);
   // through the serial task: it is the only one that writes to the port
-  hSend(haveScreen ? "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 joystick"
-                   : "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 joystick noscreen");
+  hSend(haveScreen ? "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder"
+                   : "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder noscreen");
 }
 
 void loop() {
