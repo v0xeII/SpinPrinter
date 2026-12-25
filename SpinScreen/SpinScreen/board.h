@@ -20,17 +20,18 @@ struct Board {
 };
 
 static inline Board board_compiled() {
-  return Board{PIN_TFT_SCL, PIN_TFT_SDA, PIN_TFT_RES, PIN_TFT_DC, PIN_TFT_CS, PIN_TFT_BLK,
+  return Board{PIN_TFT_SCL, PIN_TFT_SDA, PIN_TFT_RES, PIN_TFT_DC, PIN_TFT_CS,
+               (uint8_t)(PIN_TFT_BLK < 0 ? 255 : PIN_TFT_BLK),
                TFT_ROTATION, TFT_SPI_MHZ, TFT_SPI_MODE, TFT_INVERT, TFT_BGR,
                PIN_JOY_X, PIN_JOY_Y, PIN_JOY_SW, JOY_SWAP_XY, JOY_INVERT_Y, JOY_INVERT_X,
-               PIN_STEP, PIN_DIR, PIN_EN};
+               PIN_STEP, PIN_DIR, (uint8_t)(PIN_EN < 0 ? 255 : PIN_EN)};
 }
 
 // "43,44,1,..." in the order of PIN_SIG in ui.cpp (the Raspberry compares the two)
 static inline void board_sig(const Board& b, char* out, size_t n) {
   snprintf(out, n, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", b.tftScl, b.tftSda, b.tftRes,
-           b.tftDc, b.tftCs, b.tftBlk, b.rotation, b.spiMhz, b.spiMode, b.invert, b.bgr, b.joyX, b.joyY, b.joySw,
-           b.swapXY, b.invY, b.invX, b.step, b.dir, b.en);
+           b.tftDc, b.tftCs, b.tftBlk == 255 ? -1 : b.tftBlk, b.rotation, b.spiMhz, b.spiMode, b.invert, b.bgr,
+           b.joyX, b.joyY, b.joySw, b.swapXY, b.invY, b.invX, b.step, b.dir, b.en == 255 ? -1 : b.en);
 }
 
 #ifdef SPIN_RELEASE

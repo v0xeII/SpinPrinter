@@ -12,4 +12,4 @@ uint16_t* display_buffer();  // draw the next frame here
 // Returns the number of bytes sent (for the stats on the About screen).
 uint32_t display_push();
 bool display_double_buffered();
-void display_backlight(int pct);
+bool display_backlight(int pct);  // false if PWM setup or duty update failed

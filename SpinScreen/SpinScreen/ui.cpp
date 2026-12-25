@@ -94,14 +94,16 @@ static const Str ITEM_NAME[] = {
 };
 enum PageId { PG_MAIN, PG_SETTINGS, PG_MOTOR, PG_DISPLAY, PG_PROJ, PG_SYSTEM, PG_SOUND, PG_FILES };
 static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS};
-// Settings is a short list of groups; every group is its own page (back = long press)
-// the wizard first: it walks through all the rest
-static const ItemId SETTINGS_ITEMS[] = {I_G_WIZARD, I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
+// Settings is a short list of groups; every group is its own page
+static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
 // rotation and the motor's own settings are one page: the everyday rows first
 static const ItemId MOTOR_ITEMS[] = {I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO};
-static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_BRIGHT, I_LANG, I_SLEEP, I_AXO_SHOW, I_AXO_COLOR};
-// the buzzer first: without a pin there is nothing to hear
-static const ItemId SOUND_ITEMS[] = {I_BUZZ, I_SOUND, I_CLICKS};
+#if defined(CONFIG_IDF_TARGET_ESP32C3) && (PIN_TFT_BLK < 0)
+static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG};
+#else
+static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG, I_BRIGHT, I_SLEEP};
+#endif
+static const ItemId SOUND_ITEMS[] = {I_SOUND, I_CLICKS};
 static const ItemId PROJ_ITEMS[] = {I_P_BLACK, I_P_WHITE, I_P_GRID, I_P_FOCUS, I_P_CIRCLE, I_P_CENTER, I_P_VIAL};
 // System shows what the printer is at once (short rows, skipped by the pill), then the buttons.
 // "Update firmware" is there only while the Raspberry offers one (FW line).
@@ -685,7 +687,7 @@ static int indexOf(const int* a, int n, int v) {
   return 0;
 }
 static float stepRpm(float v, int dir) {
-  static const float STEP[] = {0.01f, 0.05f, 0.25f, 1.0f};
+  static const float STEP[] = {0.5f, 1.0f, 2.0f, 5.0f};
   float st = STEP[fast < 4 ? 0 : (fast < 12 ? 1 : (fast < 24 ? 2 : 3))];
   float r = roundf((v + st * dir) / st) * st;
   return roundf(clampf(r, RPM_MIN, RPM_MAX) * 100.f) / 100.f;
@@ -822,10 +824,6 @@ static void wizEnter(int st) {
   else if (motorOn) setMotor(false);
   if (st == WZ_TURN) oneTurn();
 }
-static void startWizard() {
-  go(SC_WIZ);
-  wizEnter(WZ_HELLO);
-}
 static void endWizard() {
   if (motorOn) setMotor(false);
   if (projLit) { H.send("EV PATTERN black"); projLit = false; }
@@ -876,8 +874,7 @@ static void wizKey(Key k) {
   }
 }
 static void afterBoot() {
-  if (!S.wizard) startWizard();
-  else go(SC_MENU);
+  go(SC_MENU);
 }
 
 static void activate() {
@@ -926,7 +923,7 @@ static void activate() {
       S.clicks = !S.clicks;
       H.save(S);
       break;
-    case I_G_WIZARD: startWizard(); break;
+    case I_G_WIZARD: break;
     case I_SLEEP: {
       int i = (indexOf(SLEEP_OPTS, 5, S.sleepMin) + 1) % 5;
       S.sleepMin = SLEEP_OPTS[i];
@@ -946,12 +943,8 @@ static void activate() {
         say(T(S_UPD_ASK), 60);  // stays until the answer
       }
       break;
-    case I_AXO_SHOW: S.home = (S.home + 1) % HOME_COUNT; H.save(S); say(T(S_SAVED), 1.2f); break;
+    case I_AXO_SHOW:
     case I_AXO_COLOR:
-      S.axoColor = (S.axoColor + 1) % MORPH_COUNT;
-      S.home = HOME_AXO;  // picking a colour brings him back
-      H.save(S);
-      mood(MOOD_HAPPY, 0.8f);
       break;
     case I_P_BLACK: H.send("EV PATTERN black"); projLit = true; break;
     case I_P_WHITE: H.send("EV PATTERN white"); projLit = true; break;
@@ -984,6 +977,7 @@ static void startPrint() {
 void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
   H = hal;
   S = s;
+  S.home = HOME_CARD;
   bootMs = nowMs;
   now = last = 0;
   spS.snap(1.2f);
@@ -996,7 +990,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
 void ui_key(Key k, uint32_t nowMs) {
   now = (nowMs - bootMs) / 1000.f;
   bool wasSleepy = (now - lastInput) > 60;
-  fast = (k == lastKey && now - lastKeyT < 0.10f) ? fast + 1 : 0;
+  fast = (k == lastKey && now - lastKeyT < 0.18f) ? fast + 1 : 0;
   lastKey = k;
   lastKeyT = now;
   lastInput = now;
@@ -1106,6 +1100,22 @@ void ui_line(const char* line, uint32_t nowMs) {
   if (!strncmp(line, "MSG ", 4) || !strncmp(line, "ASK ", 4) || !strncmp(line, "STATE ", 6) ||
       !strncmp(line, "FWUP", 4) || !strncmp(line, "UPD ", 4))
     lastInput = now;
+#if defined(SPIN_MOTOR_DIAG) && !defined(SPIN_RELEASE)
+  // Bench only. One explicit request per boot, using the normal motor path.
+  // Bound the move on the ESP32 even if the host disconnects mid-test.
+  if (!strcmp(line, "MOTORTEST 45")) {
+    static bool used = false;
+    if (used || (screen != SC_MENU && screen != SC_CONNECT) || motorOn || turnPending ||
+        H.motorRpm() != 0 || S.stepsRev != 200 || S.micro != 8 || S.gear != 1.f || S.accel < 6.f || S.accel > 8.f) {
+      H.send("ERR MOTORTEST busy or incompatible settings");
+      return;
+    }
+    used = true;
+    H.motorMove(45, 4.f);
+    H.send("MOTORTEST 200 steps");
+    return;
+  }
+#endif
   if (!strcmp(line, "PING")) {
     H.send("PONG SpinScreen " FW_VERSION);
   } else if (!strcmp(line, "PINS")) {  // the wiring in use; "nvs" = the board keeps it (board.h)
@@ -1460,33 +1470,70 @@ static const char* topTitle() {
 static int headerRight = 0;  // where the speed / Raspberry chip begin in the top bar (toasts stop there)
 
 static void drawTopBar(Canvas& c) {
-  bool ok = piOk();
-  const char* pt = ok ? T(S_PI_OK) : T(S_PI_NO);
+  const uint16_t OK_COL = hex(0x38D97A);
+  bool pi = piOk();
+  bool hdmi = pi && sysHdmi == 1;
   float rpm = H.motorRpm();
   bool spin = rpm > 0.005f || motorOn;
   char r[16];
   fmt2(r, sizeof r, rpm);
-  int w = Canvas::textWidth(F_SM, pt) + 24;
-  drawLogo(c, 15, 13.5f, 15, 1, 0);
+
+  // Large, bold right-aligned status icons (~15-16 px tall) directly on the top bar
+  int rx = L.W - 8;
+
+  // 1. Raspberry Pi board icon (16x13 body + 3 top GPIO pins = 15 px tall)
+  {
+    int px = rx - 16, py = 7;
+    uint16_t col = pi ? OK_COL : FAINT;
+    c.fillRect(px + 3, py - 2, 2, 2, col);
+    c.fillRect(px + 7, py - 2, 2, 2, col);
+    c.fillRect(px + 11, py - 2, 2, 2, col);
+    c.strokeRoundRect((float)px, (float)py, 16, 13, 3, 2, col);
+    c.fillRect(px + 4, py + 4, 5, 5, col);
+    c.fillRect(px + 11, py + 7, 2, 2, col);
+    rx = px - 9;
+  }
+
+  // 2. Projector icon (18x12 body + feet = 14 px tall, bold bezel & lens)
+  {
+    int px = rx - 18, py = 6;
+    uint16_t col = hdmi ? OK_COL : FAINT;
+    c.strokeRoundRect((float)px, (float)py, 18, 12, 3, 2, col);
+    c.fillCircle(px + 12.f, py + 6.f, 3.0f, col);
+    c.fillRect(px + 3, py + 4, 4, 2, col);
+    c.fillRect(px + 3, py + 7, 4, 2, col);
+    c.fillRect(px + 3, py + 12, 3, 2, col);
+    c.fillRect(px + 12, py + 12, 3, 2, col);
+    rx = px - 9;
+  }
+
+  // 3. Motor rotor icon (14x14, r=6.5, 2 px stroke; PINK + live RPM when spinning)
+  if (spin) {
+    int rw = Canvas::textWidth(F_SM, r);
+    int tx = rx - rw;
+    c.text(F_SM, tx, 18, r, LIGHT);
+    float cx = (float)(tx - 11), cy = 13.f;
+    float a = angleNow() * 0.0174533f;
+    c.ring(cx, cy, 6.2f, 2.0f, PINK);
+    c.fillCircle(cx + cosf(a) * 6.2f, cy + sinf(a) * 6.2f, 2.3f, PINK);
+    rx = tx - 21;
+  } else {
+    int px = rx - 14, py = 6;
+    c.strokeRoundRect((float)px, (float)py, 14, 14, 7, 2, FAINT);
+    c.fillRect(px + 5, py + 5, 4, 4, FAINT);
+    rx = px - 8;
+  }
+
+  headerRight = rx;
   const char* title = topTitle();
+  if (!title[0] && screen == SC_MENU && pv.page == PG_MAIN) title = "SpinPrinter";
   if (title[0]) {
     char tt[64];
-    int room = L.W - 8 - w - 28 - (spin ? Canvas::textWidth(F_SM, r) + 34 : 8);
-    fitText(F_SM, title, tt, sizeof tt, room);
-    c.text(F_SM, 28, 18, tt, LIGHT);
-  }
-  int x = L.W - 8 - w;
-  c.fillRoundRect(x, 5, w, 17, 8.5f, PANEL);
-  c.fillCircle(x + 10, 13.5f, 3.2f, ok ? PINK : FAINT, ok ? 0.6f + 0.4f * sinf(now * 3) : 1);
-  c.text(F_SM, x + 17, 18, pt, ok ? LIGHT : DIM);
-  headerRight = x;
-  if (spin) {
-    int mx = x - 12 - Canvas::textWidth(F_SM, r);
-    headerRight = mx - 16;
-    c.text(F_SM, mx, 18, r, LIGHT);
-    float a = angleNow() * 0.0174533f;
-    c.ring(mx - 10, 13, 5, 1.6f, FAINT);
-    c.fillCircle(mx - 10 + cosf(a) * 5, 13 + sinf(a) * 5, 1.9f, PINK);
+    int room = headerRight - 8;
+    if (room > 16) {
+      fitText(F_SM, title, tt, sizeof tt, room);
+      c.text(F_SM, 8, 18, tt, LIGHT);
+    }
   }
 }
 
@@ -1627,7 +1674,8 @@ static void editTarget(float& x, float& y, float& w, float& h) {
 static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active) {
   float e = active ? clampf(edit.v, 0, 1.15f) : 0;
   float listA = alpha * clampf(1 - e * 1.6f, 0, 1);
-  c.clip((int)LIST_X - 6, (int)LIST_CLIP, L.W, L.H);
+  int clipB = (p.page == PG_MOTOR) ? L.H - 30 : L.H;
+  c.clip((int)LIST_X - 6, (int)LIST_CLIP, L.W, clipB);
   int skip = (p.page == PG_MAIN && S.home == HOME_CARD) ? 1 : 0;  // "Печать" is the card
   float listTop = LIST_TOP;
   if (skip) {  // the rest of the main page goes under the card
@@ -1868,37 +1916,30 @@ static void drawShape(Canvas& c, float cx, float cy, uint16_t col, float a) {
   }
 }
 
-// the main page's last line: is the printer ready, and if not, the first thing that is missing
-static void drawReady(Canvas& c, float dx, float a) {
+// Compact full-width live motor status bar at the bottom of PG_MOTOR (real RPM + real revolutions).
+static void drawMotorBar(Canvas& c, float dx, float a) {
   if (a < 0.01f) return;
-  char b[64], fb[64];
-  uint16_t col = PINK;
-  bool pi = piOk();
-  if (!pi) { snprintf(b, sizeof b, "%s", T(S_NO_RASP)); col = DIM; }
-  else if (oldSpinPi()) snprintf(b, sizeof b, "%s", T(S_OLD_SPINPI));
-  else if (sysHdmi == 0) { snprintf(b, sizeof b, "%s", T(S_NO_PROJ)); col = DIM; }
-  else if (updState == UPD_AVAIL) snprintf(b, sizeof b, T(S_UPD_HAVE), updVer);
-  else snprintf(b, sizeof b, "%s", T(S_READY));
-  bool good = pi && !oldSpinPi() && sysHdmi != 0;
-  int x = (int)(LIST_X + ROW_PAD + dx), r = (int)(LIST_X + LIST_W - ROW_PAD + dx), y = L.H - 12;
-  float pulse = good ? 1 : 0.55f + 0.45f * sinf(now * 3);
-  c.fillCircle(x + 3, y - 4, 3, good ? PINK : (pi ? HOT : FAINT), a * pulse);
-  // where there is room: the two links as dots on the right
-  int dotsW = 0;
-  if (LIST_W > 250) {
-    const char* names[2] = {T(S_PI), T(S_PROJECTOR)};
-    bool on[2] = {pi, pi && sysHdmi == 1};
-    int rx = r;
-    for (int i = 1; i >= 0; i--) {
-      int tw = Canvas::textWidth(F_SM, names[i]);
-      c.text(F_SM, rx - tw, y, names[i], on[i] ? DIM : FAINT, a);
-      c.fillCircle(rx - tw - 7, y - 4, 2.5f, on[i] ? PINK : FAINT, a);
-      rx -= tw + 18;
-    }
-    dotsW = r - rx;
-  }
-  fitText(F_SM, b, fb, sizeof fb, r - x - 12 - dotsW);
-  c.text(F_SM, x + 12, y, fb, col, a);
+  float x = LIST_X + dx, y = L.H - 28.f, w = LIST_W, h = 24.f;
+  c.fillRoundRect(x, y, w, h, 8, PANEL, a);
+  c.strokeRoundRect(x, y, w, h, 8, 1.f, LINE, a);
+  float rpm = H.motorRpm();
+  bool spin = rpm > 0.005f || motorOn;
+  c.fillCircle(x + 11, y + 12, 3, spin ? PINK : FAINT, a);
+  char rs[16], left[40];
+  fmt2(rs, sizeof rs, rpm);
+  snprintf(left, sizeof left, "%s %s", rs, T(S_RPM));
+  c.text(F_SM, (int)(x + 20), (int)(y + 16), left, spin ? LIGHT : DIM, a);
+  double angDeg = H.motorAngle();
+  double revs = angDeg / 360.0;
+  int deg = ((int)lround(angDeg) % 360 + 360) % 360;
+  int barW = 54, barH = 6;
+  int bx = (int)(x + w) - 10 - barW, by = (int)y + 9;
+  c.fillRoundRect((float)bx, (float)by, (float)barW, (float)barH, 3, BG, a);
+  int fillW = (barW * deg) / 360;
+  if (fillW > 0) c.fillRoundRect((float)bx, (float)by, (float)(fillW < 4 ? 4 : fillW), (float)barH, 3, PINK, a);
+  char revStr[24];
+  snprintf(revStr, sizeof revStr, "%.1f %s", revs, S.lang == 0 ? "об" : "rev");
+  c.textRight(F_SM, bx - 6, (int)(y + 16), revStr, spin ? LIGHT : DIM, a);
 }
 
 static void drawPrint(Canvas& c, float dx, float ca) {
@@ -2398,7 +2439,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   if (pv.sel >= pageCount(pv)) pv.sel = pageCount(pv) - 1;
 
   // list geometry (animated between "beside Spinny" and "without him")
-  bool dial = (screen == SC_MENU && pv.page == PG_MOTOR) || screen == SC_PRINT || (screen == SC_CONNECT && qrOk);
+  bool dial = screen == SC_PRINT || (screen == SC_CONNECT && qrOk);
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
   bool axoOn = S.home == HOME_AXO;
@@ -2417,6 +2458,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   LIST_TOP = L.ltop[0] + (L.ltop[1] - L.ltop[0]) * w;
   LIST_CLIP = L.lclip[0] + (L.lclip[1] - L.lclip[0]) * w;
   VISIBLE = w > 0.5f ? L.vis[1] : L.vis[0];
+  if (screen == SC_MENU && pv.page == PG_MOTOR && VISIBLE > 1) VISIBLE--;
 
   float top = rowPos(pv, pv.sel);
   float edge = rowEdge(pv, pv.sel), selH = rowHt(pv, pv.sel);
@@ -2483,7 +2525,9 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   c.clear(BG);
   float ce = easeOut((now - enterT) / 0.4f);
   float dx = (1 - ce) * 26, ca = ce;
+#ifndef CONFIG_IDF_TARGET_ESP32C3
   if (sa > 0.01f) c.glow(B.x, B.y, 60 * spS.v, HOT, 0.10f * sa);
+#endif
 
   // Spinny first: menus, cards and text are drawn over him
   if (B.food && sa > 0.01f) {  // the pellet
@@ -2509,7 +2553,9 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
       float sz = 84.f;
       float cy = (L.H - 34) / 2.f;
       int ty = L.H - 24, sy = L.H - 6;
+#ifndef CONFIG_IDF_TARGET_ESP32C3
       c.glow(L.W / 2.f, cy, sz * 0.9f, HOT, 0.10f * pop * fade);
+#endif
       drawLogo(c, L.W / 2.f, cy, sz * (0.7f + 0.3f * pop), pop * fade, (easeOut(now / 1.8f) - 1) * 6.2832f);
       float a = easeOut((now - 0.9f) / 0.6f) * fade;
       char tl[64];
@@ -2521,7 +2567,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
     case SC_MENU:
       if (homeArt.v > 0.08f) drawHomeCard(c, homeArt.v * ca, cardSel.v);
       drawMenu(c, dx, ca);
-      if (pv.page == PG_MAIN) drawReady(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1));
+      if (pv.page == PG_MOTOR && edit.v < 0.5f)
+        drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
       if (pv.page == PG_FILES && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
         char mb[64], mf[64];
         snprintf(mb, sizeof mb, T(S_MORE_FILES), nTotal - nFiles);
@@ -2537,8 +2584,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
     case SC_WIZ: drawWiz(c, dx, ca); break;
     case SC_ERR: drawErr(c, dx, ca); break;
   }
-  // (on the stacked layouts the edit card covers the dial's band: the dial goes while it is open)
-  if (screen == SC_MENU && da > 0.01f) drawDial(c, L.artCx, L.artCy, L.dialR, da);
 
   drawConfirm(c);
   drawFlashing(c);

@@ -4,6 +4,7 @@
 // counted: the Raspberry Pi can ask for the precise vial angle and keep the video in sync.
 #ifdef ARDUINO
 #include "motor.h"
+#include "step_clock.h"
 
 #include <Arduino.h>
 
@@ -25,11 +26,18 @@ static volatile uint64_t halfFP = 0;  // half step period in ticks, 16.16 fixed 
 // atomic on this core, so every read and write outside the interrupt takes the lock.
 static volatile int64_t steps = 0;
 static volatile int dirSign = 1;
-static uint32_t fracAcc = 0;
+static StepClock stepClock;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static bool level = false;
+#ifdef SPIN_SHORT_STEP
+// Extra falling edge between two ordinary timer slices. Keep the logical
+// phase intact so shortening STEP never changes the rising edge frequency.
+static uint64_t resumeAt = 0;
+static constexpr uint32_t PULSE_TICKS = TICK_HZ / 40000;  // 25 us
+#endif
 static volatile bool moving = false, hitTarget = false;  // motor_move(): stop exactly on a step count
-static volatile int64_t moveTarget = 0;
+// Remaining physical pulses are independent of ZERO/SETANGLE and direction.
+static volatile int64_t moveLeft = 0;
 
 static MotorConfig C;
 static volatile float target = 0, current = 0;
@@ -50,38 +58,54 @@ static inline void enPin(int lvl) {
 // could be read half old, half new (a wild step period for one step). Both sides take the lock.
 static void setHalf(uint64_t h) {
   portENTER_CRITICAL(&mux);
-  halfFP = h;
+  // The final edge can arrive while ramp() is computing a new period.
+  halfFP = hitTarget ? 0 : h;
   portEXIT_CRITICAL(&mux);
 }
 
 static bool IRAM_ATTR onAlarm(gptimer_handle_t t, const gptimer_alarm_event_data_t* e, void*) {
+  gptimer_alarm_config_t a = {};
+#ifdef SPIN_SHORT_STEP
+  if (resumeAt) {
+    stepPin(false);
+    a.alarm_count = resumeAt;
+    resumeAt = 0;
+    // Never replay missed edges in a tight burst after a late interrupt.
+    if (a.alarm_count < e->count_value + PULSE_TICKS)
+      a.alarm_count = e->count_value + PULSE_TICKS;
+    gptimer_set_alarm_action(t, &a);
+    return false;
+  }
+#endif
   portENTER_CRITICAL_ISR(&mux);
   uint64_t h = halfFP;
   portEXIT_CRITICAL_ISR(&mux);
-  uint64_t next;
+  uint32_t ticks;
+  bool edge = stepClock.advance(h, ticks);
   if (h == 0) {
     if (level) { stepPin(false); level = false; }
-    next = e->alarm_value + 2000;  // idle: look again in 200 µs
-  } else {
+  } else if (edge) {
     level = !level;
     stepPin(level);
     if (level) {
       portENTER_CRITICAL_ISR(&mux);
       steps += dirSign;
-      bool hit = moving && steps == moveTarget;
-      if (hit) halfFP = 0;  // integer-only work here: no floating point inside an interrupt
-      portEXIT_CRITICAL_ISR(&mux);
-      if (hit) {
+      if (moving && --moveLeft == 0) {
+        halfFP = 0;
         moving = false;
         hitTarget = true;
       }
+      portEXIT_CRITICAL_ISR(&mux);
     }
-    uint64_t sum = (uint64_t)fracAcc + (h & 0xFFFF);
-    fracAcc = sum & 0xFFFF;
-    next = e->alarm_value + (h >> 16) + (sum >> 16);
   }
-  gptimer_alarm_config_t a = {};
-  a.alarm_count = next;
+  a.alarm_count = e->alarm_value + ticks;
+#ifdef SPIN_SHORT_STEP
+  if (a.alarm_count <= e->count_value) a.alarm_count = e->count_value + ticks;
+  if (edge && level && a.alarm_count >= e->count_value + 2 * PULSE_TICKS) {
+    resumeAt = a.alarm_count;
+    a.alarm_count = e->count_value + PULSE_TICKS;
+  }
+#endif
   gptimer_set_alarm_action(t, &a);
   return false;
 }
@@ -110,11 +134,23 @@ static void ramp(void*) {
   }
   bool wantDir = C.dirInvert;
   float tgt = wantOn ? effTarget() : 0;
+#ifdef SPIN_SHORT_STEP
+  // Give the driver 25 ms to energize before starting the speed ramp.
+  // A stop during this interval cancels the pending start.
+  static unsigned enabledTicks = 0;
+  if (!wantOn && current == 0) enabledTicks = 0;
+  if (wantOn && current == 0 && wantDir == dirState && enabledTicks < 5) {
+    enPin(LOW);
+    ++enabledTicks;
+    setHalf(0);
+    return;
+  }
+#endif
   if (moving) {  // brake in time to land on the target step
     portENTER_CRITICAL(&mux);
-    int64_t left = moveTarget - steps;
+    int64_t left = moveLeft;
     portEXIT_CRITICAL(&mux);
-    float remaining = (float)(left < 0 ? -left : left);
+    float remaining = (float)left;
     float aSteps = C.accel / 60.f * microPerVialRev();
     float vMax = sqrtf(2.f * aSteps * remaining) / microPerVialRev() * 60.f;
     if (vMax < 0.3f) vMax = 0.3f;
@@ -148,8 +184,13 @@ void motor_init(const MotorConfig& cfg, int step, int dir, int en) {
   pinStep = step;
   pinDir = dir;
   pinEn = en;
+#ifdef GPIO_OUT1_W1TS_REG
   stepSet = step < 32 ? GPIO_OUT_W1TS_REG : GPIO_OUT1_W1TS_REG;
   stepClr = step < 32 ? GPIO_OUT_W1TC_REG : GPIO_OUT1_W1TC_REG;
+#else
+  stepSet = GPIO_OUT_W1TS_REG;
+  stepClr = GPIO_OUT_W1TC_REG;
+#endif
   stepMask = 1u << (step & 31);
   if (pinEn >= 0) pinMode(pinEn, OUTPUT);
   enPin(HIGH);
@@ -191,9 +232,12 @@ void motor_config(const MotorConfig& cfg) {
 }
 
 void motor_set(bool on, float rpm) {
+  portENTER_CRITICAL(&mux);
   moving = false;
-  wantOn = on;
+  hitTarget = false;
   target = rpm;
+  wantOn = on;
+  portEXIT_CRITICAL(&mux);
 }
 
 void motor_move(double deg, float rpm) {
@@ -202,12 +246,12 @@ void motor_move(double deg, float rpm) {
   // hit again, and the motor would turn on for good
   if (n == 0) return;
   portENTER_CRITICAL(&mux);
-  moveTarget = steps + (C.dirInvert ? -1 : 1) * n;  // the direction the motor will turn
-  portEXIT_CRITICAL(&mux);
+  moveLeft = n;
   moving = true;
   hitTarget = false;
   target = rpm;
   wantOn = true;
+  portEXIT_CRITICAL(&mux);
 }
 bool motor_moving() { return moving; }
 float motor_rpm() { return current; }

@@ -120,10 +120,32 @@ class Canvas {
     p = mix565(p, c, a);
   }
 
+  inline void fillSpan(int x0, int x1, int y, uint16_t c, uint32_t a) {
+    if (y < cy0 || y >= cy1 || a == 0) return;
+    if (x0 < cx0) x0 = cx0;
+    if (x1 > cx1) x1 = cx1;
+    if (x0 >= x1) return;
+    uint16_t* row = buf + y * W;
+    if (a >= 256) {
+      for (int x = x0; x < x1; x++) row[x] = c;
+    } else {
+      for (int x = x0; x < x1; x++) row[x] = mix565(row[x], c, a);
+    }
+  }
+
   void fillRect(int x, int y, int w, int h, uint16_t c, float alpha = 1) {
     int x0 = x < cx0 ? cx0 : x, y0 = y < cy0 ? cy0 : y;
     int x1 = x + w > cx1 ? cx1 : x + w, y1 = y + h > cy1 ? cy1 : y + h;
+    if (x0 >= x1 || y0 >= y1) return;
     uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256);
+    if (a == 0) return;
+    if (a >= 256) {
+      for (int yy = y0; yy < y1; yy++) {
+        uint16_t* row = buf + yy * W;
+        for (int xx = x0; xx < x1; xx++) row[xx] = c;
+      }
+      return;
+    }
     for (int yy = y0; yy < y1; yy++)
       for (int xx = x0; xx < x1; xx++) buf[yy * W + xx] = mix565(buf[yy * W + xx], c, a);
   }
@@ -194,6 +216,39 @@ class Canvas {
   }
 
   void fillCircle(float cx, float cy, float r, uint16_t c, float alpha = 1) {
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    if (!xf) {
+      uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
+      if (a == 0 || r <= 0) return;
+      int icx = (int)cx, icy = (int)cy, ir = (int)(r + 0.5f);
+      if (ir <= 0) { blend(icx, icy, c, a); return; }
+      int r2Out = ir * ir, r2In = (ir - 1) * (ir - 1);
+      int span2 = r2Out - r2In;
+      int dxOut = ir, dxIn = ir - 1;
+      for (int dy = 0; dy <= ir; dy++) {
+        int dy2 = dy * dy;
+        while (dxOut > 0 && dxOut * dxOut + dy2 > r2Out) dxOut--;
+        while (dxIn >= 0 && dxIn * dxIn + dy2 > r2In) dxIn--;
+        if (dxIn >= 0) {
+          fillSpan(icx - dxIn, icx + dxIn + 1, icy + dy, c, a);
+          if (dy > 0) fillSpan(icx - dxIn, icx + dxIn + 1, icy - dy, c, a);
+        }
+        for (int dx = dxIn + 1; dx <= dxOut; dx++) {
+          int d2 = dx * dx + dy2;
+          if (d2 > r2Out) break;
+          uint32_t pa = (a * (uint32_t)((r2Out - d2) * 256 / span2)) >> 8;
+          if (!pa) continue;
+          blend(icx + dx, icy + dy, c, pa);
+          if (dx > 0) blend(icx - dx, icy + dy, c, pa);
+          if (dy > 0) {
+            blend(icx + dx, icy - dy, c, pa);
+            if (dx > 0) blend(icx - dx, icy - dy, c, pa);
+          }
+        }
+      }
+      return;
+    }
+#endif
     shape(cx - r, cy - r, cx + r, cy + r, c, alpha, [=](float x, float y) {
       return fsqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - r;
     });
@@ -218,6 +273,47 @@ class Canvas {
   }
   void fillRoundRect(float x, float y, float w, float h, float r, uint16_t c, float alpha = 1) {
     if (w <= 0 || h <= 0) return;
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    if (!xf) {
+      uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
+      if (a == 0) return;
+      int ix = (int)(x + 0.5f), iy = (int)(y + 0.5f), iw = (int)(w + 0.5f), ih = (int)(h + 0.5f);
+      if (iw <= 0 || ih <= 0) return;
+      int ir = (int)(r + 0.5f);
+      if (ir > iw / 2) ir = iw / 2;
+      if (ir > ih / 2) ir = ih / 2;
+      if (ir < 0) ir = 0;
+      for (int yy = iy + ir; yy < iy + ih - ir; yy++) fillSpan(ix, ix + iw, yy, c, a);
+      if (ir == 0) return;
+      int r2Out = ir * ir, r2In = (ir - 1) * (ir - 1);
+      int span2 = r2Out - r2In;
+      int dxOut = ir, dxIn = ir - 1;
+      for (int k = 0; k < ir; k++) {
+        int dy = k + 1, dy2 = dy * dy;
+        while (dxOut > 0 && dxOut * dxOut + dy2 > r2Out) dxOut--;
+        while (dxIn >= 0 && dxIn * dxIn + dy2 > r2In) dxIn--;
+        int yTop = iy + ir - 1 - k, yBot = iy + ih - ir + k;
+        int inInset = ir - (dxIn < 0 ? 0 : dxIn);
+        if (dxIn >= 0) {
+          fillSpan(ix + inInset, ix + iw - inInset, yTop, c, a);
+          fillSpan(ix + inInset, ix + iw - inInset, yBot, c, a);
+        }
+        int dxStart = dxIn < 0 ? 0 : dxIn + 1;
+        for (int dx = dxStart; dx <= dxOut; dx++) {
+          int d2 = dx * dx + dy2;
+          if (d2 > r2Out) break;
+          uint32_t pa = (a * (uint32_t)((r2Out - d2) * 256 / span2)) >> 8;
+          if (!pa) continue;
+          int inset = ir - dx;
+          blend(ix + inset, yTop, c, pa);
+          blend(ix + iw - 1 - inset, yTop, c, pa);
+          blend(ix + inset, yBot, c, pa);
+          blend(ix + iw - 1 - inset, yBot, c, pa);
+        }
+      }
+      return;
+    }
+#endif
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     float hx = w / 2, hy = h / 2, mx = x + hx, my = y + hy;
@@ -228,6 +324,72 @@ class Canvas {
     });
   }
   void strokeRoundRect(float x, float y, float w, float h, float r, float th, uint16_t c, float alpha = 1) {
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    if (!xf) {
+      uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
+      if (a == 0 || w <= 0 || h <= 0 || th <= 0) return;
+      int ix = (int)(x + 0.5f), iy = (int)(y + 0.5f), iw = (int)(w + 0.5f), ih = (int)(h + 0.5f);
+      int t = (int)(th + 0.5f);
+      if (t < 1) t = 1;
+      if (iw <= 0 || ih <= 0) return;
+      int ir = (int)(r + 0.5f);
+      if (ir > iw / 2) ir = iw / 2;
+      if (ir > ih / 2) ir = ih / 2;
+      if (ir < 0) ir = 0;
+      if (ir == 0) {
+        for (int yy = iy; yy < iy + t && yy < iy + ih; yy++) fillSpan(ix, ix + iw, yy, c, a);
+        for (int yy = iy + ih - t; yy < iy + ih; yy++) if (yy >= iy + t) fillSpan(ix, ix + iw, yy, c, a);
+        for (int yy = iy + t; yy < iy + ih - t; yy++) {
+          fillSpan(ix, ix + t, yy, c, a);
+          fillSpan(ix + iw - t, ix + iw, yy, c, a);
+        }
+        return;
+      }
+      for (int yy = iy + ir; yy < iy + ih - ir; yy++) {
+        fillSpan(ix, ix + t, yy, c, a);
+        fillSpan(ix + iw - t, ix + iw, yy, c, a);
+      }
+      int r2Out = ir * ir, r2OutIn = (ir - 1) * (ir - 1);
+      int span2 = r2Out - r2OutIn;
+      int dxOut = ir, dxOutIn = ir - 1;
+      int irIn = ir > t ? ir - t : 0;
+      int rIn2 = irIn * irIn, dxIn = irIn;
+      for (int k = 0; k < ir; k++) {
+        int dy = k + 1, dy2 = dy * dy;
+        while (dxOut > 0 && dxOut * dxOut + dy2 > r2Out) dxOut--;
+        while (dxOutIn >= 0 && dxOutIn * dxOutIn + dy2 > r2OutIn) dxOutIn--;
+        int solidInset = ir - (dxOutIn < 0 ? 0 : dxOutIn);
+        int yTop = iy + ir - 1 - k, yBot = iy + ih - ir + k;
+        if (dy >= irIn) {
+          if (dxOutIn >= 0) {
+            fillSpan(ix + solidInset, ix + iw - solidInset, yTop, c, a);
+            fillSpan(ix + solidInset, ix + iw - solidInset, yBot, c, a);
+          }
+        } else {
+          while (dxIn > 0 && dxIn * dxIn + dy2 > rIn2) dxIn--;
+          int inInset = ir - dxIn;
+          if (inInset < solidInset + t) inInset = solidInset + t;
+          fillSpan(ix + solidInset, ix + inInset, yTop, c, a);
+          fillSpan(ix + iw - inInset, ix + iw - solidInset, yTop, c, a);
+          fillSpan(ix + solidInset, ix + inInset, yBot, c, a);
+          fillSpan(ix + iw - inInset, ix + iw - solidInset, yBot, c, a);
+        }
+        int dxStart = dxOutIn < 0 ? 0 : dxOutIn + 1;
+        for (int dx = dxStart; dx <= dxOut; dx++) {
+          int d2 = dx * dx + dy2;
+          if (d2 > r2Out) break;
+          uint32_t pa = (a * (uint32_t)((r2Out - d2) * 256 / span2)) >> 8;
+          if (!pa) continue;
+          int inset = ir - dx;
+          blend(ix + inset, yTop, c, pa);
+          blend(ix + iw - 1 - inset, yTop, c, pa);
+          blend(ix + inset, yBot, c, pa);
+          blend(ix + iw - 1 - inset, yBot, c, pa);
+        }
+      }
+      return;
+    }
+#endif
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     float hx = w / 2, hy = h / 2, mx = x + hx, my = y + hy;
@@ -522,18 +684,37 @@ class Canvas {
   // y = baseline. returns pen x after the text
   int text(const Font& f, int x, int y, const char* s, uint16_t c, float alpha = 1) {
     uint32_t A = (uint32_t)(clampf(alpha, 0, 1) * 256);
+    if (!A) {
+      while (*s) {
+        const Glyph* g = find(f, nextCp(s));
+        if (!g) g = find(f, '?');
+        if (g) x += g->adv;
+      }
+      return x;
+    }
+    const bool opaque = A >= 256;
+    const uint32_t fSpread = (c | ((uint32_t)c << 16)) & 0x07E0F81Fu;
+    uint8_t a5lut[16];
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    // Crisp S-curve for 4-bit glyph alpha on TN ILI9341: suppresses faint halo (v<=2),
+    // boosts mid-to-high strokes (v>=11), and snaps core (v>=13) to full opacity.
+    static constexpr uint8_t CRISP_A[16] = {0, 0, 1, 3, 6, 9, 13, 17, 21, 24, 27, 29, 31, 32, 32, 32};
+    for (int i = 0; i < 16; i++) a5lut[i] = (uint8_t)((CRISP_A[i] * A + 128) >> 8);
+#else
+    uint32_t k = 17 * A;
+    for (int i = 0; i < 16; i++) a5lut[i] = (uint8_t)((i * k) >> 11);
+#endif
     while (*s) {
       const Glyph* g = find(f, nextCp(s));
       if (!g) g = find(f, '?');
       if (!g) continue;
-      if (A && g->w) {
+      if (g->w) {
         const uint8_t* p = f.bmp + g->off;
         int rowBytes = (g->w + 1) >> 1;
         int gx = x + g->xo, gy = y + g->yo;
         // clip the glyph box once, then plain loops (glyph pixels are most of the UI's work)
         int xs = gx < cx0 ? cx0 - gx : 0, xe = gx + g->w > cx1 ? cx1 - gx : g->w;
         int ys = gy < cy0 ? cy0 - gy : 0, ye = gy + g->h > cy1 ? cy1 - gy : g->h;
-        uint32_t k = 17 * A;
         for (int yy = ys; yy < ye; yy++) {
           const uint8_t* row = p + yy * rowBytes;
           uint16_t* dst = buf + (gy + yy) * W + gx;
@@ -541,7 +722,16 @@ class Canvas {
             uint8_t b = row[xx >> 1];
             if (!b) { xx |= 1; continue; }  // two empty pixels
             uint32_t v = (xx & 1) ? (b & 15) : (b >> 4);
-            if (v) dst[xx] = mix565(dst[xx], c, (v * k) >> 8);
+            if (!v) continue;
+            uint32_t a5 = a5lut[v];
+            if (opaque && (v == 15 || a5 >= 32)) {
+              dst[xx] = c;
+            } else if (a5) {
+              uint16_t bg = dst[xx];
+              uint32_t bs = (bg | ((uint32_t)bg << 16)) & 0x07E0F81Fu;
+              uint32_t r = ((fSpread * a5 + bs * (32 - a5)) >> 5) & 0x07E0F81Fu;
+              dst[xx] = (uint16_t)(r | (r >> 16));
+            }
           }
         }
       }

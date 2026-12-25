@@ -2,6 +2,11 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_timer.h>
+#include "soc/soc_caps.h"
+#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
+#include "driver/gpio.h"
+#include "driver/pulse_cnt.h"
+#endif
 
 #include "board.h"
 #include "buzzer.h"
@@ -16,7 +21,11 @@
 // UART0, on GPIO 43 / 44: the screen's SCL / SDA. The screen and the link would both be dead with no
 // word why, so such a build stops here instead.
 #if !ARDUINO_USB_CDC_ON_BOOT
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+#error "Arduino IDE: Tools -> USB CDC On Boot -> Enabled (arduino-cli: --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio)"
+#else
 #error "Arduino IDE: Tools -> USB CDC On Boot -> Enabled (arduino-cli: --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc)"
+#endif
 #endif
 
 // the UI runs in loop(); give it room (default is 8 KB)
@@ -26,6 +35,7 @@ static Preferences prefs;
 static bool haveScreen = false;
 static Board board;
 static char boardSig[96];  // the wiring in use, for the PINS answer
+static char tftBoot[128];  // readable even if USB connected after the startup log
 
 // which wiring to use (see board.h): your own build sets it, a release keeps what the board saved
 static Board loadBoard() {
@@ -38,12 +48,18 @@ static Board loadBoard() {
   return mine;
 }
 
-// GPIOs a buzzer may go on: 1..18 and 21 (on the Super Mini: 1..13), not in the wiring.
-// Never 0, 3, 45, 46 (they decide how the chip starts), 19 / 20 (USB), 26..37 (flash, PSRAM).
 static uint32_t buzzerPins(const Board& b) {
   uint32_t m = 0;
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  // ESP32-C3 SuperMini exposed GPIOs excluding strapping (2, 8, 9), flash (11..17), and USB (18, 19).
+  const uint8_t ok[] = {0, 1, 3, 4, 5, 6, 7, 10, 20, 21};
+  for (uint8_t p : ok) m |= 1u << p;
+#else
+  // GPIOs a buzzer may go on: 1..18 and 21 (on the Super Mini: 1..13), not in the wiring.
+  // Never 0, 3, 45, 46 (they decide how the chip starts), 19 / 20 (USB), 26..37 (flash, PSRAM).
   for (int p = 1; p <= 21; p++)
     if (p != 3 && p != 19 && p != 20) m |= 1u << p;
+#endif
   const uint8_t used[] = {b.tftScl, b.tftSda, b.tftRes, b.tftDc, b.tftCs, b.tftBlk, b.joyX, b.joyY, b.joySw,
                           b.step, b.dir, b.en};
   for (uint8_t p : used)
@@ -116,7 +132,8 @@ static QueueHandle_t txq;
 struct Line;
 static void hSend(const char* line);
 static void hSpin(bool on, float rpm) { motor_set(on, rpm); }
-static void hBright(int pct) { display_backlight(pct); }
+static bool backlightOk = false;
+static void hBright(int pct) { backlightOk = display_backlight(pct); }
 // Settings go to flash only while the motor stands still. A flash write stops the chip's cache,
 // and with it the step interrupt (it is not in IRAM in the Arduino core): a turning vial jerked.
 // A change made while it turns is kept here and written as soon as it stops.
@@ -163,8 +180,70 @@ static void hSend(const char* line) {
   if (txq) xQueueSend(txq, &l, 0);
 }
 
+#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
+// Read the GPIO pads independently of the motion planner. No shaft feedback.
+static pcnt_unit_handle_t stepCounter;
+static esp_err_t probeStatus;
+static esp_err_t startMotorProbe() {
+  pcnt_unit_config_t unit = {};
+  unit.low_limit = -30000;
+  unit.high_limit = 30000;
+  unit.flags.accum_count = 1;
+  esp_err_t err = pcnt_new_unit(&unit, &stepCounter);
+  if (err != ESP_OK) return err;
+  pcnt_chan_config_t input = {};
+  input.edge_gpio_num = board.step;
+  input.level_gpio_num = -1;
+  pcnt_channel_handle_t channel;
+  // IDF 5.5 preserves the output already configured by motor_init.
+  err = pcnt_new_channel(stepCounter, &input, &channel);
+  if (err != ESP_OK) return err;
+  err = pcnt_channel_set_edge_action(channel, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD);
+  if (err != ESP_OK) return err;
+  err = pcnt_unit_add_watch_point(stepCounter, unit.high_limit);
+  if (err != ESP_OK) return err;
+  err = pcnt_unit_enable(stepCounter);
+  if (err != ESP_OK) return err;
+  err = pcnt_unit_clear_count(stepCounter);
+  if (err != ESP_OK) return err;
+  err = gpio_input_enable((gpio_num_t)board.en);
+  if (err != ESP_OK) return err;
+  err = gpio_input_enable((gpio_num_t)board.dir);
+  if (err != ESP_OK) return err;
+  return pcnt_unit_start(stepCounter);
+}
+
+static void reportMotorProbe() {
+  int edges = 0;
+  esp_err_t err = probeStatus;
+  if (err == ESP_OK) err = pcnt_unit_get_count(stepCounter, &edges);
+  char out[128];
+  if (err != ESP_OK) {
+    snprintf(out, sizeof out, "ERR MOTORIO %s", esp_err_to_name(err));
+  } else {
+    snprintf(out, sizeof out, "MOTORIO us=%lld edges=%d en=%d dir=%d",
+             (long long)esp_timer_get_time(), edges, gpio_get_level((gpio_num_t)board.en),
+             gpio_get_level((gpio_num_t)board.dir));
+#ifdef SPIN_SHORT_STEP
+    strlcat(out, " short_step=1", sizeof out);
+#endif
+  }
+  sendLine(out);
+}
+#endif
+
 // a whole line from the Pi: answer the time-critical ones here, queue the rest for the UI
 static void handleLine(const char* buf) {
+#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
+  if (!strcmp(buf, "MOTORIO")) {
+    reportMotorProbe();
+    return;
+  }
+#endif
+  if (!strcmp(buf, "TFT")) {
+    sendLine(tftBoot);
+    return;
+  }
   if (!haveScreen) {  // no UI to hand the rest to: say why
     if (!strcmp(buf, "PING")) sendLine("PONG SpinScreen " FW_VERSION);  // (SpinPi reads the version as the last word)
     else sendLine("ERR no screen: check the screen's wires (config.h)");
@@ -232,16 +311,23 @@ void setup() {
   s.lang = prefs.getUChar("lang", 0);
   s.bright = prefs.getUChar("bright", 80);
   s.micro = prefs.getUShort("micro", MOTOR_MICROSTEPS);
+#if defined(SPIN_MS_PINS_OFF) && !defined(SPIN_RELEASE)
+  // Local build for a standalone TMC2209 with MS1/MS2 low. Apply once,
+  // then keep any subsequent changes made in the motor menu.
+  if (!prefs.getBool("msOffApplied", false)) {
+    s.micro = 8;
+    if (prefs.putUShort("micro", s.micro) == sizeof(uint16_t)) prefs.putBool("msOffApplied", true);
+  }
+#endif
   s.stepsRev = prefs.getUShort("steps", MOTOR_STEPS_PER_REV);
   s.accel = prefs.getFloat("accel", MOTOR_ACCEL_RPM_S);
   s.dirInv = prefs.getUChar("dir", 0);
   s.gear = prefs.getFloat("gear", MOTOR_GEAR);
-  s.home = prefs.getUChar("home", HOME_CARD);  // a new key: every board starts with the card, Spinny is opt-in
-  if (s.home >= HOME_COUNT) s.home = HOME_CARD;
+  s.home = HOME_CARD;  // Axolotl/Spinny disabled: always use Card home
   s.axoColor = prefs.getUChar("axoColor", 0);
   s.sleepMin = prefs.getUChar("sleep", 5);
-  // a board that already has settings has been set up: the wizard is for new printers only
-  s.wizard = prefs.getUChar("wizard", prefs.isKey("rpm") ? 1 : 0);
+  // setup wizard disabled: always boot straight to the main menu
+  s.wizard = 1;
   s.theme = prefs.getUChar("theme", 0);
   s.sound = prefs.getUChar("sound", SOUND_QUIET);
   s.clicks = prefs.getUChar("clicks", 0);
@@ -271,7 +357,10 @@ void setup() {
   s.buzzPin = (buzz < 32 && (freePins & (1u << buzz))) ? buzz : -1;
   buzzer_init();
   buzzer_pin(s.buzzPin);
-  motor_init(toMotor(s), board.step, board.dir, board.en);
+  motor_init(toMotor(s), board.step, board.dir, board.en == 255 ? -1 : board.en);
+#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
+  probeStatus = startMotorProbe();
+#endif
   input_init(board);
   lines = xQueueCreate(48, sizeof(Line));
   txq = xQueueCreate(24, sizeof(Line));
@@ -280,11 +369,21 @@ void setup() {
     UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, boardSig, buzzer_play, buzzer_pin, freePins};
     ui_init(hal, s, millis());
   }
-  // the serial task runs either way: without a screen the Pi still hears why
-  xTaskCreatePinnedToCore(serialTask, "serial", 6144, nullptr, 5, nullptr, 0);
-  // through the serial task: it is the only one that writes to the port
+  // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.
+  snprintf(tftBoot, sizeof tftBoot, "TFT boot SCL=%u SDA=%u RES=%u DC=%u CS=%u BLK=%d SPI=%uMHz mode=%u brightness=%u%% PWM=%s",
+           board.tftScl, board.tftSda, board.tftRes, board.tftDc, board.tftCs,
+           board.tftBlk == 255 ? -1 : board.tftBlk,
+           board.spiMhz, board.spiMode, s.bright, !haveScreen ? "off" : backlightOk ? "ok" : "failed");
+#ifdef TFT_ILI9341
+  hSend(haveScreen ? "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder"
+                   : "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder noscreen");
+#else
   hSend(haveScreen ? "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder"
                    : "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder noscreen");
+#endif
+  hSend(tftBoot);
+  // the serial task runs either way: without a screen the Pi still hears why
+  xTaskCreatePinnedToCore(serialTask, "serial", 6144, nullptr, 5, nullptr, 0);
 }
 
 void loop() {
@@ -330,6 +429,11 @@ void loop() {
     delayMicroseconds(left);
     t = nextUs;
   }
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  else {
+    taskYIELD();  // single-core C3: let serialTask run without burning a 1 ms tick
+  }
+#endif
   int fps = wantFps < capFps ? wantFps : capFps;
   uint32_t period = 1000000u / fps;
   uint64_t frameT = nextUs;
@@ -345,7 +449,12 @@ void loop() {
   workMs += ((t2 - t0) / 1000.f - workMs) * 0.05f;
   // 60 needs the work done in 16.7 ms. The way back to 60 is close enough that a page slide
   // (a short burst of heavy frames) does not leave a 320x240 screen stuck at 30 for good.
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  if (capFps == 60 && workMs > 18.f) capFps = 30;
+  else if (capFps == 30 && workMs < 15.f) capFps = 60;
+#else
   if (capFps == 60 && workMs > 16.f) capFps = 30;
   else if (capFps == 30 && workMs < 14.f) capFps = 60;
+#endif
   ui_stats((t2 - t0) / 1000.f, bytes / 1024.f, (t1 - t0) / 1000.f, capFps);
 }

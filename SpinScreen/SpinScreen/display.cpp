@@ -18,13 +18,24 @@
 
 static int W = 320, H = 240;
 static int pinDC = -1, pinBLK = -1;
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+static const int CHUNK_PX = 2048;  // pixels per DMA transaction (4 KB)
+#else
 static const int CHUNK_PX = 4096;  // pixels per DMA transaction (8 KB)
+#endif
 static spi_device_handle_t dev;
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+alignas(4) static uint16_t fbStatic[320 * 240];
+#endif
 static uint16_t* fbs[2] = {nullptr, nullptr};
 // Staging: a ring of chunks the pixels are copied into (byte-swapped) on their way to the DMA.
 // As many as RAM allows (up to 80 KB), so a whole frame's changes usually fit: display_push()
 // then returns at once and the next frame is drawn while the last one is still going out.
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+static const int MAX_RING = 12;
+#else
 static const int MAX_RING = 10;
+#endif
 static uint16_t* ring[MAX_RING];
 static uint32_t ringSeq[MAX_RING];  // the transaction that last used each chunk
 static int nRing = 0, ringNext = 0;
@@ -101,15 +112,20 @@ static void window(int x, int y, int w, int h) {
   queueTx(&RAMWR, 1, 0);  // memory write
 }
 
+#ifdef TFT_ILI9341
+// ILI9341 orientation (MADCTL) per rotation 0..3; odd = landscape. MV swaps the axes, MX / MY mirror.
+static const uint8_t MAD_PANEL[4] = {0x40, 0x20, 0x80, 0xE0};
+#else
 // ST7789 orientation (MADCTL) per rotation 0..3; odd = landscape. MV swaps the axes, MX / MY mirror.
-static const uint8_t MAD_ST7789[4] = {0x00, 0x60, 0xC0, 0xA0};
+static const uint8_t MAD_PANEL[4] = {0x00, 0x60, 0xC0, 0xA0};
+#endif
 
 bool display_init(const Board& b) {
   int rot = b.rotation & 3;
   W = (rot & 1) ? 320 : 240;
   H = (rot & 1) ? 240 : 320;
   pinDC = b.tftDc;
-  pinBLK = b.tftBlk;
+  pinBLK = b.tftBlk == 255 ? -1 : b.tftBlk;
   pinMode(b.tftDc, OUTPUT);
   pinMode(b.tftRes, OUTPUT);
   digitalWrite(b.tftRes, HIGH);
@@ -119,6 +135,13 @@ bool display_init(const Board& b) {
   digitalWrite(b.tftRes, HIGH);
   delay(120);
 
+  auto fail = [](const char* step, esp_err_t err = ESP_OK) {
+    Serial.printf("ERR display_init: %s (err=%d free=%u largest=%u)\n", step, (int)err,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return false;
+  };
+
   spi_bus_config_t bus = {};
   bus.mosi_io_num = b.tftSda;
   bus.miso_io_num = -1;
@@ -126,7 +149,8 @@ bool display_init(const Board& b) {
   bus.quadwp_io_num = -1;
   bus.quadhd_io_num = -1;
   bus.max_transfer_sz = CHUNK_PX * 2;
-  if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
+  esp_err_t err = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+  if (err != ESP_OK) return fail("spi_bus_initialize", err);
 
   spi_device_interface_config_t dc = {};
   dc.clock_speed_hz = b.spiMhz * 1000000;
@@ -134,39 +158,71 @@ bool display_init(const Board& b) {
   dc.spics_io_num = b.tftCs;
   dc.queue_size = sizeof(trs) / sizeof(trs[0]);
   dc.pre_cb = preCb;
-  if (spi_bus_add_device(SPI2_HOST, &dc, &dev) != ESP_OK) return false;
+  err = spi_bus_add_device(SPI2_HOST, &dc, &dev);
+  if (err != ESP_OK) return fail("spi_bus_add_device", err);
 
   uint8_t colmod = 0x55;  // 16-bit colour
-  uint8_t madctl = MAD_ST7789[rot] | (b.bgr ? 0x08 : 0x00);
+  uint8_t madctl = MAD_PANEL[rot] | (b.bgr ? 0x08 : 0x00);
   cmd(0x01);  // software reset
   delay(150);
+#ifdef TFT_ILI9341
+  // ILI9341 power, VCOM, frame rate and display function. Write-only SPI.
+  static const uint8_t init[][7] = {  // command, length, up to 5 data bytes
+    {0xCF, 3, 0x00, 0xC1, 0x30}, {0xED, 4, 0x64, 0x03, 0x12, 0x81},
+    {0xE8, 3, 0x85, 0x00, 0x78}, {0xCB, 5, 0x39, 0x2C, 0x00, 0x34, 0x02},
+    {0xF7, 1, 0x20}, {0xEA, 2, 0, 0}, {0xC0, 1, 0x23}, {0xC1, 1, 0x10},
+    {0xC5, 2, 0x3E, 0x28}, {0xC7, 1, 0x86}, {0xB1, 2, 0, 0x18},
+    {0xB6, 3, 0x08, 0x82, 0x27}, {0xF2, 1, 0}, {0x26, 1, 1}
+  };
+  for (const auto& r : init) cmdData(r[0], r + 2, r[1]);
+  cmdData(0x36, &madctl, 1);
+  cmdData(0x3A, &colmod, 1);
+  cmd(b.invert ? 0x21 : 0x20);
+  cmd(0x11);  // sleep out
+  delay(150);
+  cmd(0x13);  // normal display mode
+#else
   cmd(0x11);  // sleep out
   delay(120);
   cmdData(0x3A, &colmod, 1);
   cmdData(0x36, &madctl, 1);
   cmd(b.invert ? 0x21 : 0x20);
   cmd(0x13);  // normal display mode
+#endif
 
-  tileHash = (uint32_t*)heap_caps_calloc(dirtyTileCount(W, H), 4, MALLOC_CAP_INTERNAL);
-  if (!tileHash) return false;
-  // the small buffers first, so a big panel's framebuffers can never starve them;
-  // the second framebuffer only if enough RAM stays free for the rest of the firmware
-  // (two 320x240 buffers are 300 KB)
+  // Allocate the large primary framebuffer first (before small allocations fragment the heap).
+  // fbs[] is never passed directly to SPI DMA (sendRect copies & byte-swaps into ring[]), so
+  // MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL is sufficient.
   size_t sz = W * H * 2;
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  if ((size_t)W * H > sizeof(fbStatic) / sizeof(fbStatic[0])) return fail("fbStatic");
+  fbs[0] = fbStatic;
+#else
+  fbs[0] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!fbs[0]) return fail("fbs[0]");
+#endif
+  tileHash = (uint32_t*)heap_caps_calloc(dirtyTileCount(W, H), 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!tileHash) return fail("tileHash");
   for (nRing = 0; nRing < 2; nRing++) {
     ring[nRing] = (uint16_t*)heap_caps_malloc(CHUNK_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!ring[nRing]) return false;
+    if (!ring[nRing]) return fail("ring");
     ringSeq[nRing] = 0;
   }
-  fbs[0] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-  fbs[1] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+#ifndef CONFIG_IDF_TARGET_ESP32C3
+  // Second framebuffer only on chips with enough RAM (two 320x240 buffers are 300 KB).
+  fbs[1] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (fbs[1] && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 48 * 1024) {
     heap_caps_free(fbs[1]);
     fbs[1] = nullptr;
   }
-  if (!fbs[0]) return false;
+#endif
   // more staging chunks while RAM stays comfortable for the rest of the firmware
-  while (nRing < MAX_RING && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 56 * 1024) {
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  const size_t ringReserve = 24 * 1024;
+#else
+  const size_t ringReserve = 56 * 1024;
+#endif
+  while (nRing < MAX_RING && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > ringReserve) {
     ring[nRing] = (uint16_t*)heap_caps_malloc(CHUNK_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!ring[nRing]) break;
     ringSeq[nRing++] = 0;
@@ -238,7 +294,13 @@ uint32_t display_push() {
   static int healY = 0;
   int px = 0;
   for (int i = 0; i < n; i++) px += rects[i].w * rects[i].h;
-  if (!first && n < MAXRECTS && px < 8000) {
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+  static uint8_t healTick = 0;
+  bool doHeal = (++healTick & 7) == 0;
+#else
+  bool doHeal = true;
+#endif
+  if (doHeal && !first && n < MAXRECTS && px < 8000) {
     int hh = H - healY < DIRTY_BAND ? H - healY : DIRTY_BAND;
     rects[n++] = {0, healY, W, hh};
     healY = healY + DIRTY_BAND >= H ? 0 : healY + DIRTY_BAND;
@@ -253,16 +315,17 @@ uint32_t display_push() {
   return bytes;
 }
 
-void display_backlight(int pct) {
+bool display_backlight(int pct) {
+  if (pinBLK < 0) return true;  // LED wired directly to 3V3
   static bool attached = false;
   if (!attached) {
-    ledcAttachChannel(pinBLK, 20000, 8, 0);
+    if (!ledcAttachChannel(pinBLK, 20000, 8, 0)) return false;
     attached = true;
   }
   float u = pct / 100.f;
   int duty = (int)(u * u * 255);
   if (pct <= 0) duty = 0;  // asleep: really dark
   else if (duty < 6) duty = 6;
-  ledcWrite(pinBLK, duty);
+  return ledcWrite(pinBLK, duty);
 }
 #endif
