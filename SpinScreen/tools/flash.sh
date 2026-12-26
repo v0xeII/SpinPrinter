@@ -1,5 +1,5 @@
 #!/bin/bash
-# Прошить ESP32-S3 одной командой (Arduino IDE открывать не нужно):
+# Прошить ESP32-C3 SuperMini одной командой (Arduino IDE открывать не нужно):
 #     bash SpinScreen/tools/flash.sh
 # Плата подключена к компьютеру USB-кабелем. Берёт arduino-cli из Arduino IDE (обычной или flatpak).
 set -euo pipefail
@@ -9,7 +9,7 @@ CLI="$(command -v arduino-cli || true)"
 [ -n "$CLI" ] || { echo "Нет arduino-cli: поставь Arduino IDE 2 и в нём ядро esp32 (Boards Manager)"; exit 1; }
 CFG=()
 [ -f "$HOME/.arduinoIDE/arduino-cli.yaml" ] && CFG=(--config-file "$HOME/.arduinoIDE/arduino-cli.yaml")
-FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc"
+FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,FlashFreq=80,FlashSize=4M,PartitionScheme=default"
 PORT="${1:-$(ls /dev/serial/by-id/*Espressif* /dev/ttyACM* 2>/dev/null | head -1 || true)}"
 [ -n "$PORT" ] || { echo "Плата не найдена. Подключи ESP32 USB-кабелем (с данными, не только зарядка)."; exit 1; }
 echo "== собираю прошивку"

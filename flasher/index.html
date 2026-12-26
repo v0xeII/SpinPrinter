@@ -175,8 +175,8 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
           <h2><span data-l="ru">Прошивка платы</span><span data-l="en">Flash the board</span></h2>
           <span class="muted" id="ver" hidden></span>
         </div>
-        <p data-l="ru">Подключи ESP32-S3 Super Mini к компьютеру кабелем USB с передачей данных. В Chrome или Edge нажми «Прошить плату» и выбери порт <code>USB JTAG/serial debug unit</code> (в Windows он может называться <code>COM…</code>).</p>
-        <p data-l="en">Connect the ESP32-S3 Super Mini to your computer with a USB data cable. In Chrome or Edge, select “Flash the board” and choose <code>USB JTAG/serial debug unit</code>. On Windows, it may appear as <code>COM…</code>.</p>
+        <p data-l="ru">Подключи ESP32-C3 SuperMini к компьютеру кабелем USB с передачей данных. В Chrome или Edge нажми «Прошить плату» и выбери порт <code>USB JTAG/serial debug unit</code> (в Windows он может называться <code>COM…</code>).</p>
+        <p data-l="en">Connect the ESP32-C3 SuperMini to your computer with a USB data cable. In Chrome or Edge, select “Flash the board” and choose <code>USB JTAG/serial debug unit</code>. On Windows, it may appear as <code>COM…</code>.</p>
         <esp-web-install-button manifest="manifest.json">
           <button type="button" slot="activate" class="flash-button"><span data-l="ru">Прошить плату</span><span data-l="en">Flash the board</span></button>
           <p slot="unsupported" class="notice"><span data-l="ru">Для прошивки открой страницу в Chrome или Edge на компьютере.</span><span data-l="en">To flash the board, open this page in Chrome or Edge on a computer.</span></p>
@@ -226,22 +226,22 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
               <span class="muted"><span data-l="ru">5 В · 2,5–5 А</span><span data-l="en">5 V · 2.5–5 A</span></span>
             </li>
             <li class="cable usb"><span><span data-l="ru">USB с данными</span><span data-l="en">USB data cable</span></span></li>
-            <li class="device"><strong>ESP32-S3</strong><span class="muted">Super Mini · USB-C</span></li>
+            <li class="device"><strong>ESP32-C3</strong><span class="muted">SuperMini · USB-C</span></li>
           </ul>
           <p class="muted" data-l="ru">У Pi 4 и Pi 5 разъём micro-HDMI. USB-кабель одновременно питает плату ESP32 и передаёт данные.</p>
           <p class="muted" data-l="en">Pi 4 and Pi 5 use micro-HDMI. The USB cable powers the ESP32 and carries data.</p>
           <div class="pinouts">
             <div>
               <table class="pinout">
-                <caption><span data-l="ru">Экран ST7789</span><span data-l="en">ST7789 screen</span></caption>
-                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                <caption><span data-l="ru">Экран ILI9341 2.8"</span><span data-l="en">ILI9341 2.8" screen</span></caption>
+                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">SCL</th><td>GPIO 43</td></tr>
-                  <tr><th scope="row">SDA</th><td>GPIO 44</td></tr>
-                  <tr><th scope="row">RES</th><td>GPIO 1</td></tr>
-                  <tr><th scope="row">DC</th><td>GPIO 2</td></tr>
-                  <tr><th scope="row">CS</th><td>GPIO 3</td></tr>
-                  <tr><th scope="row">BLK</th><td>GPIO 4</td></tr>
+                  <tr><th scope="row">SCK</th><td>GPIO 5</td></tr>
+                  <tr><th scope="row">SDI (MOSI)</th><td>GPIO 6</td></tr>
+                  <tr><th scope="row">RESET</th><td>GPIO 7</td></tr>
+                  <tr><th scope="row">DC</th><td>GPIO 8</td></tr>
+                  <tr><th scope="row">CS</th><td>GPIO 9</td></tr>
+                  <tr class="power"><th scope="row">LED</th><td>3V3</td></tr>
                   <tr class="power"><th scope="row">VCC</th><td>3V3</td></tr>
                   <tr><th scope="row">GND</th><td>GND</td></tr>
                 </tbody>
@@ -250,11 +250,11 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
             <div class="pinout-group">
               <table class="pinout">
                 <caption><span data-l="ru">Энкодер (5 пинов)</span><span data-l="en">Rotary encoder (5-pin)</span></caption>
-                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">CLK</th><td>GPIO 13</td></tr>
-                  <tr><th scope="row">DT</th><td>GPIO 11</td></tr>
-                  <tr><th scope="row">SW</th><td>GPIO 12</td></tr>
+                  <tr><th scope="row">CLK</th><td>GPIO 0</td></tr>
+                  <tr><th scope="row">DT</th><td>GPIO 1</td></tr>
+                  <tr><th scope="row">SW</th><td>GPIO 3</td></tr>
                   <tr class="power"><th scope="row">VCC</th><td>3V3</td></tr>
                   <tr><th scope="row">GND</th><td>GND</td></tr>
                 </tbody>
@@ -262,15 +262,15 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
               <div>
                 <table class="pinout">
                   <caption><span data-l="ru">Драйвер TMC2209</span><span data-l="en">TMC2209 driver</span></caption>
-                  <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
+                  <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                   <tbody>
-                    <tr><th scope="row">STEP</th><td>GPIO 5</td></tr>
-                    <tr><th scope="row">DIR</th><td>GPIO 6</td></tr>
-                    <tr><th scope="row">EN</th><td>GPIO 7</td></tr>
+                    <tr><th scope="row">STEP</th><td>GPIO 4</td></tr>
+                    <tr><th scope="row">DIR</th><td>GPIO 10</td></tr>
+                    <tr><th scope="row">EN</th><td>GPIO 21</td></tr>
                     <tr><th scope="row">GND</th><td>GND</td></tr>
                   </tbody>
                 </table>
-                <p class="muted wiring-note"><span data-l="ru">Мотор NEMA17. На VM — отдельный блок 12–24 В.</span><span data-l="en">NEMA17 motor. VM uses a separate 12–24 V supply.</span></p>
+                <p class="muted wiring-note"><span data-l="ru">Мотор NEMA17. На VM — отдельный блок 12–24 В. Пищалка (необязательно): GPIO 20 и GND.</span><span data-l="en">NEMA17 motor. VM uses a separate 12–24 V supply. Optional buzzer: GPIO 20 and GND.</span></p>
               </div>
             </div>
           </div>

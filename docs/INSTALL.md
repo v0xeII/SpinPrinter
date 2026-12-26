@@ -3,8 +3,8 @@
 [Русский](INSTALL.ru.md) · **English**
 
 You need: a Raspberry Pi (3, 3B+, 4, 5 or Zero 2 W, see below) with its own power supply, an
-8–32 GB microSD card, an ESP32-S3 Super Mini board with a 2.4" ST7789 screen (or an ESP32-C3 SuperMini
-with a 2.8" ILI9341 screen) and a 5-pin rotary encoder, a USB cable
+8–32 GB microSD card, an ESP32-C3 SuperMini board with a 2.8" ILI9341 screen (`LED → 3V3`)
+and a 5-pin rotary encoder, a USB cable
 that carries data, a projector with HDMI. And a computer with Windows, Mac or Linux.
 
 ## Which Raspberry Pi
@@ -75,10 +75,10 @@ installs the printer software by itself on the first start: 10–20 minutes, kee
 ![wiring](wiring.svg)
 
 - **Board ↔ Raspberry Pi:** a USB cable (the board's USB-C to any Raspberry Pi USB port).
-- **Screen ST7789 2.4" (ESP32-S3):** SCL→43, SDA→44, RES→1, DC→2, CS→3, BLK→4, VCC→3V3 (not 5V!), GND.
-- **Rotary encoder (5-pin, ESP32-S3):** CLK→13, DT→11, SW→12, VCC→3V3 (not 5V!), GND.
-- **Motor (ESP32-S3):** TMC2209 driver: STEP→5, DIR→6, EN→7, common GND; the motor has its own 12–24 V supply.
-- **Alternative — ESP32-C3 SuperMini + ILI9341 2.8" (`LED→3V3`):** Screen SCL→5, SDA→6, RES→7, DC→8, CS→9; Encoder CLK→0, DT→1, SW→3 (VCC→3V3, GND); TMC2209 STEP→4, DIR→10, EN→21; Buzzer→20 (see `SpinScreen/SpinScreen/config.h`).
+- **Screen ILI9341 2.8" (ESP32-C3 SuperMini):** SCK→5, MOSI→6, RES→7, DC→8, CS→9, LED→3V3, VCC→3V3 (not 5V!), GND.
+- **Rotary encoder (5-pin):** CLK→0, DT→1, SW→3, VCC→3V3 (not 5V!), GND.
+- **Motor:** TMC2209 driver: STEP→4, DIR→10, EN→21, common GND; the motor has its own 12–24 V supply.
+- **Buzzer (optional, passive 3V):** `+`→20, `−`→GND (see `SpinScreen/SpinScreen/config.h`).
 - **Projector:** HDMI to the Raspberry Pi.
 - **Raspberry Pi power:** the supply for your model (table above). A phone charger with a thin cable often gives "Undervoltage".
 

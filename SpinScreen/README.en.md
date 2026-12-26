@@ -2,9 +2,8 @@
 
 [Русский](README.md) · **English**
 
-Two hardware profiles in `config.h`: **ESP32-S3 Super Mini** with a **2.4" ST7789 240×320** screen,
-or **ESP32-C3 SuperMini** with a **2.8" ILI9341 240×320** screen (`LED → 3V3`), a 5-pin rotary encoder on wires,
-a **TMC2209** motor driver, and a **USB cable** to the
+One hardware profile in `config.h`: **ESP32-C3 SuperMini** with a **2.8" ILI9341 240×320** screen (`LED → 3V3`),
+a 5-pin rotary encoder on wires, a **TMC2209** motor driver, and a **USB cable** to the
 Raspberry Pi. All of it is set in `config.h`, nothing to set up on the board: flash it and the screen
 works. Black background, pink UI, smooth animation, the SpinSlicer logo at boot, a big PRINT card on top
 of the main page, menus in Russian and English.
@@ -77,34 +76,28 @@ average speed is exact and every step is counted. The Raspberry asks for the ang
 
 ## Wiring
 
-| ST7789 2.4" screen | ESP32-S3 |
+| ILI9341 2.8" screen | ESP32-C3 SuperMini |
 |---|---|
 | GND | GND |
 | VCC | **3V3** (not 5V) |
-| SCL | 43 (TX) |
-| SDA | 44 (RX) |
-| RES | 1 |
-| DC | 2 |
-| CS | 3 |
-| BLK | 4 |
+| SCK | 5 |
+| MOSI | 6 |
+| RES | 7 |
+| DC | 8 |
+| CS | 9 |
+| LED | **3V3** |
 
-| Rotary encoder | ESP32-S3 |
+| Rotary encoder (5-pin) | ESP32-C3 SuperMini |
 |---|---|
 | GND | GND |
 | VCC | **3V3** (not 5V: that would put more than 3.3 V on the ESP's inputs) |
-| CLK | 13 |
-| DT | 11 |
-| SW | 12 |
+| CLK | 0 |
+| DT | 1 |
+| SW | 3 |
 
-TMC2209 motor driver: STEP → 5, DIR → 6, EN → 7, plus a common GND with the ESP32; the motor has its own 12–24 V supply.
+TMC2209 motor driver: STEP → 4, DIR → 10, EN → 21, plus a common GND with the ESP32; the motor has its own 12–24 V supply.
 
-**ESP32-C3 SuperMini + ILI9341 2.8"** (`LED → 3V3`, selected automatically when built for ESP32-C3):
-screen SCL → 5, SDA → 6, RES → 7, DC → 8, CS → 9; encoder CLK → 0, DT → 1, SW → 3 (`VCC → 3V3`, `GND`);
-TMC2209 STEP → 4, DIR → 10, EN → 21; buzzer → 20.
-
-Buzzer (optional): a **passive** one (no generator of its own), + to any free pin, − to GND. The pin is
-picked on the screen: Settings → Sound → Buzzer. Only pins the board's wiring does not use (and not USB
-or strapping pins) are offered, so an update over the air leaves it alone.
+Buzzer (optional): a **passive** 3 V buzzer, `+` → GPIO **20**, `−` → GND.
 
 To the Raspberry Pi: a USB cable that carries data (the board's USB-C to any Raspberry USB port).
 
@@ -117,7 +110,7 @@ The `ENC` command over USB shows what the board reads.
 
 **One command** (board on USB, Arduino IDE 2 with the esp32 core installed): `bash SpinScreen/tools/flash.sh`
 
-Or in the Arduino IDE: Boards Manager → **esp32** (Espressif) → Install; Board: **ESP32S3 Dev Module**;
+Or in the Arduino IDE: Boards Manager → **esp32** (Espressif) → Install; Board: **ESP32C3 Dev Module** (`Flash Mode: DIO`);
 **USB CDC On Boot: Enabled**; open `SpinScreen/SpinScreen.ino`, Upload. Not found: hold BOOT, press and
 release RESET, release BOOT, Upload again.
 
@@ -174,7 +167,7 @@ to the bottom and sleeps after a minute without keys, dashes about on "Done!" an
 | `UPD CHECKING` · `UPD STEP text` · `UPD NONE` · `UPD AVAIL 0.9.0` · `UPD ERR text` | the answer to "Check for updates": a spinner turns in the row meanwhile, `STEP` says what is going on |
 | `UPD RUN pi` · `UPD IDLE` | the Raspberry updates itself ("Updating the Raspberry…") · a new SpinPi started |
 
-At power-up the board prints `READY SpinScreen 0.8.10 st7789_240x320 320x240 encoder`. It appends `noscreen` if SPI setup or memory allocation failed.
+At power-up the board prints `READY SpinScreen 0.8.10 ili9341_240x320 320x240 encoder`. It appends `noscreen` if SPI setup or memory allocation failed.
 On the next line, `TFT boot`, `PWM=ok` means the ESP32 configured backlight PWM. The board cannot tell whether the signal reached BLK or the panel received the SPI commands.
 
 | ESP → Raspberry | when |

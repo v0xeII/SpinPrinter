@@ -9,7 +9,7 @@ scan it with a phone, the printer page opens, you drop a video from SpinSlicer o
 ```
  phone / PC ──Wi-Fi──► Raspberry Pi ──HDMI──► projector
                              │
-                             └──USB cable──► ESP32-S3 / ESP32-C3 (screen, encoder, motor)
+                             └──USB cable──► ESP32-C3 (screen, encoder, motor)
 ```
 
 **Frames by angle (since 0.5).** The ESP32 counts every motor step and knows the vial angle.

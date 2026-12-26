@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/v0xeII/SpinPrinter/releases/latest"><img src="https://img.shields.io/github/v/release/v0xeII/SpinPrinter?color=ff8db5&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--S3-ff8db5" alt="Raspberry Pi and ESP32-S3">
+  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--C3-ff8db5" alt="Raspberry Pi and ESP32-C3">
   <a href="https://github.com/v0xeII/SpinPrinter/stargazers"><img src="https://img.shields.io/github/stars/v0xeII/SpinPrinter?style=social" alt="GitHub stars"></a>
 </p>
 
@@ -37,7 +37,7 @@ the vial and the part cures throughout its volume in one exposure. Prepare the m
 | **SpinSlicer** on a computer | turns a model into a `.spin` print file and sends it to the printer |
 
 Supported 64-bit Raspberry Pi models include the 3, 3B+, 4, 400, 5 and Zero 2 W. The control board uses an
-ESP32-S3 Super Mini with a 2.4" ST7789 screen (240×320) — or an ESP32-C3 SuperMini with a 2.8" ILI9341 screen —
+ESP32-C3 SuperMini with a 2.8" ILI9341 screen (240×320, `LED → 3V3`),
 a 5-pin rotary encoder on wires (turn to move, click = OK, double-click or 0.8 s hold = Back), a TMC2209
 motor driver, and a USB cable to the Raspberry Pi.
 

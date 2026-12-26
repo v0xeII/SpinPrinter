@@ -9,7 +9,7 @@
 ```
  телефон / ПК ──Wi-Fi──► Raspberry Pi ──HDMI──► проектор
                               │
-                              └──USB-кабель──► ESP32-S3 / ESP32-C3 (экран, энкодер, мотор)
+                              └──USB-кабель──► ESP32-C3 (экран, энкодер, мотор)
 ```
 
 **Кадр по углу (с версии 0.5).** ESP32 считает каждый шаг мотора и знает угол колбы. Служба на Raspberry Pi
@@ -66,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.
 На Pi 3B+ экран HDMI должен показывать чёрный кадр в ожидании печати. Сигнал HDMI остаётся включённым.
 Если на экране осталась консоль или ESP не видит Raspberry Pi, выполни `sudo journalctl -b -u spinpi -n 40`.
 Строка `waiting for USB CDC` означает, что порт не появился. Проверь кабель с передачей данных
-и подключение к родному USB ESP32-S3 / ESP32-C3. При `no PONG` порт открылся, но SpinScreen не ответил.
+и подключение к родному USB ESP32-C3. При `no PONG` порт открылся, но SpinScreen не ответил.
 
 ### 4. Подключить
 - ESP32 с экраном: USB-кабелем в Raspberry ([схема](../docs/wiring.ru.svg)).

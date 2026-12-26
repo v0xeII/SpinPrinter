@@ -96,11 +96,7 @@ static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS};
 static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
 // rotation and the motor's own settings are one page: the everyday rows first
 static const ItemId MOTOR_ITEMS[] = {I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO};
-#if defined(CONFIG_IDF_TARGET_ESP32C3) && (PIN_TFT_BLK < 0)
 static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG};
-#else
-static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG, I_BRIGHT, I_SLEEP};
-#endif
 static const ItemId SOUND_ITEMS[] = {I_SOUND, I_CLICKS};
 static const ItemId PROJ_ITEMS[] = {I_P_BLACK, I_P_WHITE, I_P_GRID, I_P_FOCUS, I_P_CIRCLE, I_P_CENTER, I_P_VIAL};
 // System shows what the printer is at once (short rows, skipped by the pill), then the buttons.
@@ -996,22 +992,6 @@ void ui_line(const char* line, uint32_t nowMs) {
   if (!strncmp(line, "MSG ", 4) || !strncmp(line, "ASK ", 4) || !strncmp(line, "STATE ", 6) ||
       !strncmp(line, "FWUP", 4) || !strncmp(line, "UPD ", 4))
     lastInput = now;
-#if defined(SPIN_MOTOR_DIAG) && !defined(SPIN_RELEASE)
-  // Bench only. One explicit request per boot, using the normal motor path.
-  // Bound the move on the ESP32 even if the host disconnects mid-test.
-  if (!strcmp(line, "MOTORTEST 45")) {
-    static bool used = false;
-    if (used || (screen != SC_MENU && screen != SC_CONNECT) || motorOn || turnPending ||
-        H.motorRpm() != 0 || S.stepsRev != 200 || S.micro != 8 || S.gear != 1.f || S.accel < 6.f || S.accel > 8.f) {
-      H.send("ERR MOTORTEST busy or incompatible settings");
-      return;
-    }
-    used = true;
-    H.motorMove(45, 4.f);
-    H.send("MOTORTEST 200 steps");
-    return;
-  }
-#endif
   if (!strcmp(line, "PING")) {
     H.send("PONG SpinScreen " FW_VERSION);
   } else if (!strcmp(line, "PINS")) {  // the wiring in use; "nvs" = the board keeps it (board.h)
@@ -2303,9 +2283,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   c.clear(BG);
   float ce = easeOut((now - enterT) / 0.4f);
   float dx = (1 - ce) * 26, ca = ce;
-#ifndef CONFIG_IDF_TARGET_ESP32C3
-  if (sa > 0.01f) c.glow(B.x, B.y, 60 * spS.v, HOT, 0.10f * sa);
-#endif
 
   // Spinny first: menus, cards and text are drawn over him
   if (B.food && sa > 0.01f) {  // the pellet
@@ -2331,9 +2308,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
       float sz = 84.f;
       float cy = (L.H - 34) / 2.f;
       int ty = L.H - 24, sy = L.H - 6;
-#ifndef CONFIG_IDF_TARGET_ESP32C3
-      c.glow(L.W / 2.f, cy, sz * 0.9f, HOT, 0.10f * pop * fade);
-#endif
       drawLogo(c, L.W / 2.f, cy, sz * (0.7f + 0.3f * pop), pop * fade, (easeOut(now / 1.8f) - 1) * 6.2832f);
       float a = easeOut((now - 0.9f) / 0.6f) * fade;
       char tl[64];

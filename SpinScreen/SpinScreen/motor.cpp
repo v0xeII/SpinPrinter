@@ -184,13 +184,8 @@ void motor_init(const MotorConfig& cfg, int step, int dir, int en) {
   pinStep = step;
   pinDir = dir;
   pinEn = en;
-#ifdef GPIO_OUT1_W1TS_REG
-  stepSet = step < 32 ? GPIO_OUT_W1TS_REG : GPIO_OUT1_W1TS_REG;
-  stepClr = step < 32 ? GPIO_OUT_W1TC_REG : GPIO_OUT1_W1TC_REG;
-#else
   stepSet = GPIO_OUT_W1TS_REG;
   stepClr = GPIO_OUT_W1TC_REG;
-#endif
   stepMask = 1u << (step & 31);
   if (pinEn >= 0) pinMode(pinEn, OUTPUT);
   enPin(HIGH);

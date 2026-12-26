@@ -3,7 +3,7 @@
 **Русский** · [English](INSTALL.md)
 
 Нужно: Raspberry Pi (3, 3B+, 4, 5 или Zero 2 W, см. ниже) со своим блоком питания, microSD 8–32 ГБ,
-плата ESP32-S3 Super Mini с экраном ST7789 2.4" (или ESP32-C3 SuperMini с экраном ILI9341 2.8")
+плата ESP32-C3 SuperMini с экраном ILI9341 2.8" (`LED → 3V3`)
 и 5-пиновым энкодером, кабель USB с данными, проектор с HDMI.
 Компьютер с Windows, Mac или Linux.
 
@@ -75,10 +75,10 @@ sudo bash SpinPi/make_sd_card.sh
 ![схема подключения](wiring.ru.svg)
 
 - **Плата ↔ Raspberry Pi:** USB-кабель (USB-C платы в любой USB-порт Raspberry Pi).
-- **Экран ST7789 2.4" (ESP32-S3):** SCL→43, SDA→44, RES→1, DC→2, CS→3, BLK→4, VCC→3V3 (не 5V!), GND.
-- **Энкодер (5-пиновый, ESP32-S3):** CLK→13, DT→11, SW→12, VCC→3V3 (не 5V!), GND.
-- **Мотор (ESP32-S3):** драйвер TMC2209: STEP→5, DIR→6, EN→7, GND общий; мотор питается от своего блока 12–24 В.
-- **Альтернатива — ESP32-C3 SuperMini + ILI9341 2.8" (`LED→3V3`):** экран SCL→5, SDA→6, RES→7, DC→8, CS→9; энкодер CLK→0, DT→1, SW→3 (VCC→3V3, GND); TMC2209 STEP→4, DIR→10, EN→21; пищалка→20 (см. `SpinScreen/SpinScreen/config.h`).
+- **Экран ILI9341 2.8" (ESP32-C3 SuperMini):** SCK→5, MOSI→6, RES→7, DC→8, CS→9, LED→3V3, VCC→3V3 (не 5V!), GND.
+- **Энкодер (5-пиновый):** CLK→0, DT→1, SW→3, VCC→3V3 (не 5V!), GND.
+- **Мотор:** драйвер TMC2209: STEP→4, DIR→10, EN→21, GND общий; мотор питается от своего блока 12–24 В.
+- **Пищалка (необязательно, пассивная 3 В):** `+`→20, `−`→GND (см. `SpinScreen/SpinScreen/config.h`).
 - **Проектор:** HDMI в Raspberry Pi.
 - **Питание Raspberry Pi:** блок под твою модель (таблица выше). Телефонный зарядник с тонким кабелем часто даёт «Undervoltage».
 

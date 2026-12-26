@@ -1,8 +1,8 @@
 // Arduino builds with -Os (small code). The drawing code is the hot path, so this file is
 // compiled for speed instead.
 #pragma GCC optimize("O2")
-// Screen driver over SPI with DMA for the ST7789 2.4" 240x320 panel (config.h), landscape 320x240.
-//  * two framebuffers when RAM allows (the last frame is kept to see what changed)
+// Screen driver over SPI with DMA for the ILI9341 2.8" 240x320 panel (config.h), landscape 320x240.
+//  * static primary framebuffer in .bss (single-buffered with tile hashes on ESP32-C3)
 //  * pixels go out through small staging buffers, byte-swapped on the way, so drawing the next
 //    frame never waits for the SPI
 //  * only what changed goes over SPI (dirty.h), so a calm screen costs almost nothing
@@ -18,24 +18,14 @@
 
 static int W = 320, H = 240;
 static int pinDC = -1, pinBLK = -1;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
 static const int CHUNK_PX = 2048;  // pixels per DMA transaction (4 KB)
-#else
-static const int CHUNK_PX = 4096;  // pixels per DMA transaction (8 KB)
-#endif
 static spi_device_handle_t dev;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
 alignas(4) static uint16_t fbStatic[320 * 240];
-#endif
 static uint16_t* fbs[2] = {nullptr, nullptr};
 // Staging: a ring of chunks the pixels are copied into (byte-swapped) on their way to the DMA.
-// As many as RAM allows (up to 80 KB), so a whole frame's changes usually fit: display_push()
+// As many as RAM allows (up to 48 KB), so a whole frame's changes usually fit: display_push()
 // then returns at once and the next frame is drawn while the last one is still going out.
-#ifdef CONFIG_IDF_TARGET_ESP32C3
 static const int MAX_RING = 12;
-#else
-static const int MAX_RING = 10;
-#endif
 static uint16_t* ring[MAX_RING];
 static uint32_t ringSeq[MAX_RING];  // the transaction that last used each chunk
 static int nRing = 0, ringNext = 0;
@@ -112,13 +102,8 @@ static void window(int x, int y, int w, int h) {
   queueTx(&RAMWR, 1, 0);  // memory write
 }
 
-#ifdef TFT_ILI9341
 // ILI9341 orientation (MADCTL) per rotation 0..3; odd = landscape. MV swaps the axes, MX / MY mirror.
 static const uint8_t MAD_PANEL[4] = {0x40, 0x20, 0x80, 0xE0};
-#else
-// ST7789 orientation (MADCTL) per rotation 0..3; odd = landscape. MV swaps the axes, MX / MY mirror.
-static const uint8_t MAD_PANEL[4] = {0x00, 0x60, 0xC0, 0xA0};
-#endif
 
 bool display_init(const Board& b) {
   int rot = b.rotation & 3;
@@ -165,7 +150,6 @@ bool display_init(const Board& b) {
   uint8_t madctl = MAD_PANEL[rot] | (b.bgr ? 0x08 : 0x00);
   cmd(0x01);  // software reset
   delay(150);
-#ifdef TFT_ILI9341
   // ILI9341 power, VCOM, frame rate and display function. Write-only SPI.
   static const uint8_t init[][7] = {  // command, length, up to 5 data bytes
     {0xCF, 3, 0x00, 0xC1, 0x30}, {0xED, 4, 0x64, 0x03, 0x12, 0x81},
@@ -181,26 +165,10 @@ bool display_init(const Board& b) {
   cmd(0x11);  // sleep out
   delay(150);
   cmd(0x13);  // normal display mode
-#else
-  cmd(0x11);  // sleep out
-  delay(120);
-  cmdData(0x3A, &colmod, 1);
-  cmdData(0x36, &madctl, 1);
-  cmd(b.invert ? 0x21 : 0x20);
-  cmd(0x13);  // normal display mode
-#endif
 
-  // Allocate the large primary framebuffer first (before small allocations fragment the heap).
-  // fbs[] is never passed directly to SPI DMA (sendRect copies & byte-swaps into ring[]), so
-  // MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL is sufficient.
   size_t sz = W * H * 2;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
   if ((size_t)W * H > sizeof(fbStatic) / sizeof(fbStatic[0])) return fail("fbStatic");
   fbs[0] = fbStatic;
-#else
-  fbs[0] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!fbs[0]) return fail("fbs[0]");
-#endif
   tileHash = (uint32_t*)heap_caps_calloc(dirtyTileCount(W, H), 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!tileHash) return fail("tileHash");
   for (nRing = 0; nRing < 2; nRing++) {
@@ -208,20 +176,8 @@ bool display_init(const Board& b) {
     if (!ring[nRing]) return fail("ring");
     ringSeq[nRing] = 0;
   }
-#ifndef CONFIG_IDF_TARGET_ESP32C3
-  // Second framebuffer only on chips with enough RAM (two 320x240 buffers are 300 KB).
-  fbs[1] = (uint16_t*)heap_caps_malloc(sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (fbs[1] && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 48 * 1024) {
-    heap_caps_free(fbs[1]);
-    fbs[1] = nullptr;
-  }
-#endif
   // more staging chunks while RAM stays comfortable for the rest of the firmware
-#ifdef CONFIG_IDF_TARGET_ESP32C3
   const size_t ringReserve = 24 * 1024;
-#else
-  const size_t ringReserve = 56 * 1024;
-#endif
   while (nRing < MAX_RING && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > ringReserve) {
     ring[nRing] = (uint16_t*)heap_caps_malloc(CHUNK_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!ring[nRing]) break;
@@ -294,12 +250,8 @@ uint32_t display_push() {
   static int healY = 0;
   int px = 0;
   for (int i = 0; i < n; i++) px += rects[i].w * rects[i].h;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
   static uint8_t healTick = 0;
   bool doHeal = (++healTick & 7) == 0;
-#else
-  bool doHeal = true;
-#endif
   if (doHeal && !first && n < MAXRECTS && px < 8000) {
     int hh = H - healY < DIRTY_BAND ? H - healY : DIRTY_BAND;
     rects[n++] = {0, healY, W, hh};

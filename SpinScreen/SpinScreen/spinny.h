@@ -11,7 +11,6 @@ namespace pal {
 // say what a colour is for, not how it looks: LIGHT is the main text (ink in the light theme), ACT
 // the selection pill and the main buttons (SpinSlicer's "action": black in the light theme), DARK
 // the text on ACT.
-#ifdef CONFIG_IDF_TARGET_ESP32C3
 inline uint16_t BG = hex(0x000000);
 inline uint16_t PANEL = hex(0x141016);
 inline uint16_t LINE = hex(0x302630);
@@ -23,19 +22,6 @@ inline uint16_t DIM = hex(0xA68F9C);     // second text: higher contrast on TN
 inline uint16_t FAINT = hex(0x74626D);   // hints, off
 inline uint16_t DARK = hex(0x170910);    // text on ACT
 inline uint16_t ROWTXT = hex(0xEAE0E5);  // a row's name
-#else
-inline uint16_t BG = hex(0x0A080B);
-inline uint16_t PANEL = hex(0x19131A);
-inline uint16_t LINE = hex(0x2A2029);
-inline uint16_t PINK = hex(0xFF8DB5);    // the accent: links, progress, "on" values, dots
-inline uint16_t ACT = hex(0xFF8DB5);     // the selection pill, the Print card and buttons
-inline uint16_t HOT = hex(0xFF4F9A);
-inline uint16_t LIGHT = hex(0xF7E3EC);   // main text
-inline uint16_t DIM = hex(0x8C7380);     // second text
-inline uint16_t FAINT = hex(0x65555F);   // hints, off (a step up: the darkest grey did not read on a real ST7789)
-inline uint16_t DARK = hex(0x170910);    // text on ACT
-inline uint16_t ROWTXT = hex(0xD2B6C3);  // a row's name
-#endif
 inline uint16_t WARN = hex(0xFFB86B);    // attention: a dose off the plan, reboot / power off (SpinSlicer warn)
 inline uint16_t EDGE = hex(0x5A3346);    // a card's outline
 inline uint16_t SUBSEL = hex(0x5A2A3E);  // second text on a selected card
@@ -54,19 +40,11 @@ static inline void theme(bool light) {
     ROWTXT = hex(0x19171A); WARN = hex(0xB86A00); EDGE = hex(0xDDD8D1); SUBSEL = hex(0xA39E98);
     BTN = hex(0x6C686B);
   } else {
-#ifdef CONFIG_IDF_TARGET_ESP32C3
     BG = hex(0x000000); PANEL = hex(0x141016); LINE = hex(0x302630);
     PINK = hex(0xFF8DB5); HOT = hex(0xFF4F9A); ACT = hex(0xFF8DB5);
     LIGHT = hex(0xFFFFFF); DIM = hex(0xA68F9C); FAINT = hex(0x74626D); DARK = hex(0x170910);
     ROWTXT = hex(0xEAE0E5); WARN = hex(0xFFB86B); EDGE = hex(0x5A3346); SUBSEL = hex(0x5A2A3E);
     BTN = hex(0x8A4560);
-#else
-    BG = hex(0x0A080B); PANEL = hex(0x19131A); LINE = hex(0x2A2029);
-    PINK = hex(0xFF8DB5); HOT = hex(0xFF4F9A); ACT = hex(0xFF8DB5);
-    LIGHT = hex(0xF7E3EC); DIM = hex(0x8C7380); FAINT = hex(0x65555F); DARK = hex(0x170910);
-    ROWTXT = hex(0xD2B6C3); WARN = hex(0xFFB86B); EDGE = hex(0x5A3346); SUBSEL = hex(0x5A2A3E);
-    BTN = hex(0x8A4560);
-#endif
   }
 }
 // axolotl

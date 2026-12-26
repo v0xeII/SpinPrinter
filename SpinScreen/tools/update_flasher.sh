@@ -17,7 +17,7 @@ B="${TMPDIR:-/tmp}/spinscreen-build"
 SRC="${TMPDIR:-/tmp}/spinscreen-src"
 rm -rf "$B" "$SRC" && mkdir -p "$SRC" && cp -r SpinScreen/SpinScreen "$SRC/"
 MAP="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$SRC=/src"
-"$CLI" "${CFG[@]}" compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" --build-path "$B" \
+"$CLI" "${CFG[@]}" compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,FlashFreq=80,FlashSize=4M,PartitionScheme=default" --build-path "$B" \
 	--build-property "compiler.c.extra_flags=$MAP" --build-property "compiler.cpp.extra_flags=$MAP" \
 	"$SRC/SpinScreen"
 if strings -n 6 "$B/SpinScreen.ino.bin" | grep -qE "$HOME|$(whoami)"; then
@@ -37,7 +37,7 @@ cat >flasher/manifest.json <<JSON
   "version": "$VER",
   "new_install_prompt_erase": false,
   "builds": [{
-    "chipFamily": "ESP32-S3",
+    "chipFamily": "ESP32-C3",
     "parts": [
       {"path": "fw/bootloader.bin", "offset": 0},
       {"path": "fw/partitions.bin", "offset": 32768},

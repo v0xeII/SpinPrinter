@@ -43,7 +43,7 @@ static inline uint16_t lerpColor(uint16_t a, uint16_t b, float t) {
 
 static inline float clampf(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
 
-// Fast maths for the per-pixel code. On the ESP32-S3 sqrtf(), fminf(), fmaxf() and float
+// Fast maths for the per-pixel code. On the ESP32-C3 sqrtf(), fminf(), fmaxf() and float
 // division are library calls (the FPU has no single instruction for them): ~100 cycles for a
 // square root. These inline versions cost a few cycles and are accurate to ~5e-6, far below
 // what anti-aliasing can show.
@@ -216,7 +216,7 @@ class Canvas {
   }
 
   void fillCircle(float cx, float cy, float r, uint16_t c, float alpha = 1) {
-#ifdef CONFIG_IDF_TARGET_ESP32C3
+#ifndef GFX_REFERENCE
     if (!xf) {
       uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
       if (a == 0 || r <= 0) return;
@@ -273,7 +273,7 @@ class Canvas {
   }
   void fillRoundRect(float x, float y, float w, float h, float r, uint16_t c, float alpha = 1) {
     if (w <= 0 || h <= 0) return;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
+#ifndef GFX_REFERENCE
     if (!xf) {
       uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
       if (a == 0) return;
@@ -324,7 +324,7 @@ class Canvas {
     });
   }
   void strokeRoundRect(float x, float y, float w, float h, float r, float th, uint16_t c, float alpha = 1) {
-#ifdef CONFIG_IDF_TARGET_ESP32C3
+#ifndef GFX_REFERENCE
     if (!xf) {
       uint32_t a = (uint32_t)(clampf(alpha, 0, 1) * 256.f);
       if (a == 0 || w <= 0 || h <= 0 || th <= 0) return;
@@ -695,15 +695,10 @@ class Canvas {
     const bool opaque = A >= 256;
     const uint32_t fSpread = (c | ((uint32_t)c << 16)) & 0x07E0F81Fu;
     uint8_t a5lut[16];
-#ifdef CONFIG_IDF_TARGET_ESP32C3
     // Crisp S-curve for 4-bit glyph alpha on TN ILI9341: suppresses faint halo (v<=2),
     // boosts mid-to-high strokes (v>=11), and snaps core (v>=13) to full opacity.
     static constexpr uint8_t CRISP_A[16] = {0, 0, 1, 3, 6, 9, 13, 17, 21, 24, 27, 29, 31, 32, 32, 32};
     for (int i = 0; i < 16; i++) a5lut[i] = (uint8_t)((CRISP_A[i] * A + 128) >> 8);
-#else
-    uint32_t k = 17 * A;
-    for (int i = 0; i < 16; i++) a5lut[i] = (uint8_t)((i * k) >> 11);
-#endif
     while (*s) {
       const Glyph* g = find(f, nextCp(s));
       if (!g) g = find(f, '?');

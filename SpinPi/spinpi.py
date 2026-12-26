@@ -2501,9 +2501,9 @@ def esptool_cmd():
 
 
 def flash_firmware(fw, port, timeout=240, run=None):
-    """Write the app part of fw (firmware_info) at 0x10000 of the ESP32-S3 on port. Returns (ok, message).
+    """Write the app part of fw (firmware_info) at 0x10000 of the ESP32-C3 on port. Returns (ok, message).
     Debian's esptool (apt install esptool) comes without its flasher stubs ("No such file ...
-    stub_flasher/stub_flasher_32s3.json"): then it is done again with --no-stub, through the chip's
+    stub_flasher/stub_flasher_32c3.json"): then it is done again with --no-stub, through the chip's
     own ROM loader (slower, the same result)."""
     run = run or subprocess.run
     cmd = esptool_cmd()

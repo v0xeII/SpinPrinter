@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/v0xeII/SpinPrinter/releases/latest"><img src="https://img.shields.io/github/v/release/v0xeII/SpinPrinter?color=ff8db5&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--S3-ff8db5" alt="Raspberry Pi and ESP32-S3">
+  <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20%7C%20ESP32--C3-ff8db5" alt="Raspberry Pi and ESP32-C3">
   <a href="https://github.com/v0xeII/SpinPrinter/stargazers"><img src="https://img.shields.io/github/stars/v0xeII/SpinPrinter?style=social" alt="GitHub stars"></a>
 </p>
 
@@ -37,7 +37,7 @@
 | **SpinSlicer** на компьютере | превращает модель в файл печати `.spin` и отправляет его на принтер |
 
 Поддерживаются 64-битные Raspberry Pi 3, 3B+, 4, 400, 5 и Zero 2 W. Для платы управления нужны
-ESP32-S3 Super Mini с экраном ST7789 2,4″ (240×320) — или ESP32-C3 SuperMini с экраном ILI9341 2,8″ —
+ESP32-C3 SuperMini с экраном ILI9341 2,8″ (240×320, `LED → 3V3`),
 5-пиновый энкодер на проводах (поворот — выбор, нажатие — OK, двойное нажатие или удержание 0,8 с — Назад),
 драйвер мотора TMC2209 и USB-кабель к Raspberry Pi.
 

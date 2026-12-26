@@ -2,11 +2,6 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_timer.h>
-#include "soc/soc_caps.h"
-#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
-#include "driver/gpio.h"
-#include "driver/pulse_cnt.h"
-#endif
 
 #include "board.h"
 #include "buzzer.h"
@@ -17,15 +12,9 @@
 #include "motor.h"
 #include "ui.h"
 
-// The Raspberry talks to the board over the chip's own USB port. Without "USB CDC On Boot" Serial is
-// UART0, on GPIO 43 / 44: the screen's SCL / SDA. The screen and the link would both be dead with no
-// word why, so such a build stops here instead.
+// The Raspberry talks to the board over the chip's own USB Serial/JTAG port.
 #if !ARDUINO_USB_CDC_ON_BOOT
-#ifdef CONFIG_IDF_TARGET_ESP32C3
 #error "Arduino IDE: Tools -> USB CDC On Boot -> Enabled (arduino-cli: --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio)"
-#else
-#error "Arduino IDE: Tools -> USB CDC On Boot -> Enabled (arduino-cli: --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc)"
-#endif
 #endif
 
 // the UI runs in loop(); give it room (default is 8 KB)
@@ -50,16 +39,9 @@ static Board loadBoard() {
 
 static uint32_t buzzerPins(const Board& b) {
   uint32_t m = 0;
-#ifdef CONFIG_IDF_TARGET_ESP32C3
   // ESP32-C3 SuperMini exposed GPIOs excluding strapping (2, 8, 9), flash (11..17), and USB (18, 19).
   const uint8_t ok[] = {0, 1, 3, 4, 5, 6, 7, 10, 20, 21};
   for (uint8_t p : ok) m |= 1u << p;
-#else
-  // GPIOs a buzzer may go on: 1..18 and 21 (on the Super Mini: 1..13), not in the wiring.
-  // Never 0, 3, 45, 46 (they decide how the chip starts), 19 / 20 (USB), 26..37 (flash, PSRAM).
-  for (int p = 1; p <= 21; p++)
-    if (p != 3 && p != 19 && p != 20) m |= 1u << p;
-#endif
   const uint8_t used[] = {b.tftScl, b.tftSda, b.tftRes, b.tftDc, b.tftCs, b.tftBlk, b.joyX, b.joyY, b.joySw,
                           b.step, b.dir, b.en};
   for (uint8_t p : used)
@@ -180,66 +162,8 @@ static void hSend(const char* line) {
   if (txq) xQueueSend(txq, &l, 0);
 }
 
-#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
-// Read the GPIO pads independently of the motion planner. No shaft feedback.
-static pcnt_unit_handle_t stepCounter;
-static esp_err_t probeStatus;
-static esp_err_t startMotorProbe() {
-  pcnt_unit_config_t unit = {};
-  unit.low_limit = -30000;
-  unit.high_limit = 30000;
-  unit.flags.accum_count = 1;
-  esp_err_t err = pcnt_new_unit(&unit, &stepCounter);
-  if (err != ESP_OK) return err;
-  pcnt_chan_config_t input = {};
-  input.edge_gpio_num = board.step;
-  input.level_gpio_num = -1;
-  pcnt_channel_handle_t channel;
-  // IDF 5.5 preserves the output already configured by motor_init.
-  err = pcnt_new_channel(stepCounter, &input, &channel);
-  if (err != ESP_OK) return err;
-  err = pcnt_channel_set_edge_action(channel, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD);
-  if (err != ESP_OK) return err;
-  err = pcnt_unit_add_watch_point(stepCounter, unit.high_limit);
-  if (err != ESP_OK) return err;
-  err = pcnt_unit_enable(stepCounter);
-  if (err != ESP_OK) return err;
-  err = pcnt_unit_clear_count(stepCounter);
-  if (err != ESP_OK) return err;
-  err = gpio_input_enable((gpio_num_t)board.en);
-  if (err != ESP_OK) return err;
-  err = gpio_input_enable((gpio_num_t)board.dir);
-  if (err != ESP_OK) return err;
-  return pcnt_unit_start(stepCounter);
-}
-
-static void reportMotorProbe() {
-  int edges = 0;
-  esp_err_t err = probeStatus;
-  if (err == ESP_OK) err = pcnt_unit_get_count(stepCounter, &edges);
-  char out[128];
-  if (err != ESP_OK) {
-    snprintf(out, sizeof out, "ERR MOTORIO %s", esp_err_to_name(err));
-  } else {
-    snprintf(out, sizeof out, "MOTORIO us=%lld edges=%d en=%d dir=%d",
-             (long long)esp_timer_get_time(), edges, gpio_get_level((gpio_num_t)board.en),
-             gpio_get_level((gpio_num_t)board.dir));
-#ifdef SPIN_SHORT_STEP
-    strlcat(out, " short_step=1", sizeof out);
-#endif
-  }
-  sendLine(out);
-}
-#endif
-
 // a whole line from the Pi: answer the time-critical ones here, queue the rest for the UI
 static void handleLine(const char* buf) {
-#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
-  if (!strcmp(buf, "MOTORIO")) {
-    reportMotorProbe();
-    return;
-  }
-#endif
   if (!strcmp(buf, "TFT")) {
     sendLine(tftBoot);
     return;
@@ -358,9 +282,6 @@ void setup() {
   buzzer_init();
   buzzer_pin(s.buzzPin);
   motor_init(toMotor(s), board.step, board.dir, board.en == 255 ? -1 : board.en);
-#if defined(SPIN_MOTOR_DIAG) && SOC_PCNT_SUPPORTED
-  probeStatus = startMotorProbe();
-#endif
   input_init(board);
   lines = xQueueCreate(48, sizeof(Line));
   txq = xQueueCreate(24, sizeof(Line));
@@ -374,13 +295,8 @@ void setup() {
            board.tftScl, board.tftSda, board.tftRes, board.tftDc, board.tftCs,
            board.tftBlk == 255 ? -1 : board.tftBlk,
            board.spiMhz, board.spiMode, s.bright, !haveScreen ? "off" : backlightOk ? "ok" : "failed");
-#ifdef TFT_ILI9341
   hSend(haveScreen ? "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder"
                    : "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder noscreen");
-#else
-  hSend(haveScreen ? "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder"
-                   : "READY SpinScreen " FW_VERSION " st7789_240x320 320x240 encoder noscreen");
-#endif
   hSend(tftBoot);
   // the serial task runs either way: without a screen the Pi still hears why
   xTaskCreatePinnedToCore(serialTask, "serial", 6144, nullptr, 5, nullptr, 0);
@@ -428,12 +344,9 @@ void loop() {
     }
     delayMicroseconds(left);
     t = nextUs;
-  }
-#ifdef CONFIG_IDF_TARGET_ESP32C3
-  else {
+  } else {
     taskYIELD();  // single-core C3: let serialTask run without burning a 1 ms tick
   }
-#endif
   int fps = wantFps < capFps ? wantFps : capFps;
   uint32_t period = 1000000u / fps;
   uint64_t frameT = nextUs;
@@ -449,12 +362,7 @@ void loop() {
   workMs += ((t2 - t0) / 1000.f - workMs) * 0.05f;
   // 60 needs the work done in 16.7 ms. The way back to 60 is close enough that a page slide
   // (a short burst of heavy frames) does not leave a 320x240 screen stuck at 30 for good.
-#ifdef CONFIG_IDF_TARGET_ESP32C3
   if (capFps == 60 && workMs > 18.f) capFps = 30;
   else if (capFps == 30 && workMs < 15.f) capFps = 60;
-#else
-  if (capFps == 60 && workMs > 16.f) capFps = 30;
-  else if (capFps == 30 && workMs < 14.f) capFps = 60;
-#endif
   ui_stats((t2 - t0) / 1000.f, bytes / 1024.f, (t1 - t0) / 1000.f, capFps);
 }

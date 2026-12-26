@@ -21,9 +21,6 @@ static volatile DRAM_ATTR int64_t swLastUs = 0, swDownUs = 0, swUpUs = 0;
 static uint32_t lastStepMs = 0;
 
 static inline uint8_t IRAM_ATTR readPinFast(int pin) {
-#ifdef GPIO_IN1_REG
-  if (pin >= 32) return (REG_READ(GPIO_IN1_REG) >> (pin - 32)) & 1u;
-#endif
   return (REG_READ(GPIO_IN_REG) >> pin) & 1u;
 }
 
