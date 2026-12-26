@@ -164,16 +164,8 @@ fi
 PSK=""
 
 # the projector stays black: no rainbow, no boot text, no blinking cursor, no login prompt
-sed -i -E 's/ ?console=tty1//; s/ ?splash//; s/ ?quiet//' "$WORK/boot/cmdline.txt"
-sed -i -E 's/$/ quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0 isolcpus=3 cfg80211.ieee80211_regdom=RU/' "$WORK/boot/cmdline.txt"
-cat >>"$WORK/boot/config.txt" <<'EOF'
-
-[all]
-# SpinPrinter: the projector stays black from power-on
-disable_splash=1
-boot_delay=0
-dtparam=audio=off
-EOF
+bash "$HERE/pi_setup.sh" "$WORK/boot"
+sed -i -E 's/$/ cfg80211.ieee80211_regdom=RU/' "$WORK/boot/cmdline.txt"
 # (the ESP32 is on the USB cable. NOT getty@tty1 here: Raspberry Pi OS switches it back on while
 # cloud-init creates the user, and with it masked the user was never made. install.sh turns the
 # screen login off once SpinPi is there.)

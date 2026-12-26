@@ -2,11 +2,12 @@
 
 [Русский](README.md) · **English**
 
-One set of hardware: an **ESP32-S3 Super Mini** board, a **2.4" ST7789 240×320** screen (e.g.
-GMT024-08-SPI8P) and a **KY-023** joystick on wires, a **TMC2209** motor driver, a **USB cable** to the
+Two hardware profiles in `config.h`: **ESP32-S3 Super Mini** with a **2.4" ST7789 240×320** screen,
+or **ESP32-C3 SuperMini** with a **2.8" ILI9341 240×320** screen (`LED → 3V3`), a 5-pin rotary encoder on wires,
+a **TMC2209** motor driver, and a **USB cable** to the
 Raspberry Pi. All of it is set in `config.h`, nothing to set up on the board: flash it and the screen
 works. Black background, pink UI, smooth animation, the SpinSlicer logo at boot, a big PRINT card on top
-of the main page, menus in Russian and English. Spinny the axolotl is optional.
+of the main page, menus in Russian and English.
 
 **Menu:**
 - **Readiness line** at the bottom of the main page: "Ready to print" or the first thing missing (Raspberry
@@ -18,7 +19,7 @@ of the main page, menus in Russian and English. Spinny the axolotl is optional.
   the **part's silhouette** sits inside the progress ring: dark until the light is on, then lighting up
   with the dose; a dot on the inner circle turns with the vial.
 - **Print?** A print sent from SpinSlicer does not start by itself: the screen shows what came (name,
-  turns, time) and waits. Right = print, left = cancel.
+  turns, time) and waits. Click = print, double-click or hold = cancel.
 - **Connect**: QR code of the printer page.
 - **Setup wizard** (the first row of Settings; opens by itself on a new board's first start), 10 steps
   with a progress bar: language → links (Raspberry, projector on HDMI, network: what is there and what
@@ -60,10 +61,7 @@ your own build from a computer.
 as **Update firmware** when it fits the board: built for the same pins (the `SPINPINS …` string) or a
 release build. The first firmware with these buttons (0.8.5) goes on from a computer, as before.
 
-**Joystick:** up / down = the list (hold to scroll), right or a press = OK, left or a long press =
-back. On the print screen one ← only asks ("← again = stop"); a second ← within 3 s stops. A bump of
-the stick or noise from the motor on its wires never ends a print. The stick's centre is taken at
-power-up: leave it alone then.
+**Encoder** — clockwise moves down or increases a value. Click to select, double-click or hold for 0.8 s to go back. To stop printing, trigger Back twice within 3 s.
 
 **Motor:** steps come from a 10 MHz hardware timer with a fractional period accumulator, so the
 average speed is exact and every step is counted. The Raspberry asks for the angle (`POS`).
@@ -72,7 +70,7 @@ average speed is exact and every step is counted. The Raspberry asks for the ang
 - `SpinScreen/config.h`: the pins and hardware (the one setup), motor defaults
 - `screens/`: **screenshots of every screen** (the light theme too: `screens_320x240_light.png`) (drawn by the real UI: `sim/shots.cpp` + `dev/make_shots.py`)
 - `tools/flash.sh`: build and flash in one command · `tools/pi_test.py`: pretend to be the Raspberry from a PC
-- `sim/`: the UI on a PC. `make virtual_esp`: a **virtual ESP32** in a window (the real UI, the joystick
+- `sim/`: the UI on a PC. `make virtual_esp`: a **virtual ESP32** in a window (the real UI, the encoder
   from the keyboard, motor, the link to SpinPi through a virtual serial port); `spinny_stress`: Spinny under lag for 20 minutes
 - `SpinScreen/qrcodegen.*`: QR codes, Project Nayuki library (MIT)
 - `gen/make_fonts.py`: Cyrillic fonts from [Onest](https://fonts.google.com/specimen/Onest) (SIL OFL)
@@ -90,15 +88,19 @@ average speed is exact and every step is counted. The Raspberry asks for the ang
 | CS | 3 |
 | BLK | 4 |
 
-| KY-023 joystick | ESP32-S3 |
+| Rotary encoder | ESP32-S3 |
 |---|---|
 | GND | GND |
-| +5V | **3V3** (not 5V: that would put more than 3.3 V on the ESP's inputs) |
-| VRx | 13 |
-| VRy | 11 |
+| VCC | **3V3** (not 5V: that would put more than 3.3 V on the ESP's inputs) |
+| CLK | 13 |
+| DT | 11 |
 | SW | 12 |
 
 TMC2209 motor driver: STEP → 5, DIR → 6, EN → 7, plus a common GND with the ESP32; the motor has its own 12–24 V supply.
+
+**ESP32-C3 SuperMini + ILI9341 2.8"** (`LED → 3V3`, selected automatically when built for ESP32-C3):
+screen SCL → 5, SDA → 6, RES → 7, DC → 8, CS → 9; encoder CLK → 0, DT → 1, SW → 3 (`VCC → 3V3`, `GND`);
+TMC2209 STEP → 4, DIR → 10, EN → 21; buzzer → 20.
 
 Buzzer (optional): a **passive** one (no generator of its own), + to any free pin, − to GND. The pin is
 picked on the screen: Settings → Sound → Buzzer. Only pins the board's wiring does not use (and not USB
@@ -106,8 +108,8 @@ or strapping pins) are offered, so an update over the air leaves it alone.
 
 To the Raspberry Pi: a USB cable that carries data (the board's USB-C to any Raspberry USB port).
 
-Joystick directions swapped? In `config.h`: `JOY_SWAP_XY`, `JOY_INVERT_Y`, `JOY_INVERT_X`.
-The `JOY` command over USB shows what the board reads.
+Set `ENC_REVERSE` to 1 to reverse rotation. Use `ENC_EDGES 2` if two detents move one row.
+The `ENC` command over USB shows what the board reads.
 
 ## Flashing
 
@@ -126,7 +128,7 @@ All of it is in `config.h`, then flash again:
 - Colours like a negative: `TFT_INVERT 0`.
 - Red and blue swapped: `TFT_BGR 1`.
 - Upside down: `TFT_ROTATION 3`.
-- Garbage or stripes on long wires: `TFT_SPI_MHZ 20`.
+- For stripes or corrupted pixels, check the clock with `TFT`. The wired display defaults to 10 MHz in `config.h`. Release builds keep the clock saved on the board. To change it, flash a local build with the correct pin assignments and check for `SPI=10MHz` in the reply.
 
 ## Smoothness
 
@@ -162,8 +164,9 @@ to the bottom and sleeps after a minute without keys, dashes about on "Done!" an
 | `FL BEGIN …` · `FL i …` · `FL END` | video list for the Print screen |
 | `ASK turns seconds name` · `ASK END` | a print from SpinSlicer waits for a yes on the screen · the question is gone (expired or replaced) |
 | `CAL offset vial` | centering and vial width (Projector menu) |
-| `JOY` | what the joystick reads (wiring check) |
+| `ENC` | what the encoder reads (wiring check) |
 | `PINS` | answers `SPINPINS 43,44,… nvs` (pins in use; `nvs` = the board keeps them) and `SPINBUILD release/local` |
+| `TFT` | repeats the `TFT boot` line with the display GPIOs, SPI speed and mode, brightness and PWM setup status at startup |
 | `SYS ip=… wifi=% temp=°C sd=GB usb=GB prints=n proj=h hdmi=1/0` | for the System page and the wizard, every 10 s; `-` = unknown. None for 15 s while linked: the Raspberry runs an old SpinPi (the screen says so) |
 | `FW version usb/release` · `FW -` | the Raspberry can put this firmware on · nothing to put on |
 | `SHAPE BEGIN 56 56` · `SHAPE y hex` · `SHAPE END` · `SHAPE -` | the part's silhouette for the print screen (1 bit a pixel, 8 rows a line) · none |
@@ -171,7 +174,8 @@ to the bottom and sleeps after a minute without keys, dashes about on "Done!" an
 | `UPD CHECKING` · `UPD STEP text` · `UPD NONE` · `UPD AVAIL 0.9.0` · `UPD ERR text` | the answer to "Check for updates": a spinner turns in the row meanwhile, `STEP` says what is going on |
 | `UPD RUN pi` · `UPD IDLE` | the Raspberry updates itself ("Updating the Raspberry…") · a new SpinPi started |
 
-At power-up the board prints `READY SpinScreen 0.8.10 st7789_240x320 320x240 joystick` (and `noscreen` if the screen did not start).
+At power-up the board prints `READY SpinScreen 0.8.10 st7789_240x320 320x240 encoder`. It appends `noscreen` if SPI setup or memory allocation failed.
+On the next line, `TFT boot`, `PWM=ok` means the ESP32 configured backlight PWM. The board cannot tell whether the signal reached BLK or the panel received the SPI commands.
 
 | ESP → Raspberry | when |
 |---|---|

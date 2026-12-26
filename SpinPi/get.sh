@@ -40,7 +40,6 @@ rm -rf "$SRC"
 mkdir -p "$SRC"
 cp -r "$TMP"/*/SpinPi "$TMP"/*/SpinProj "$SRC/"
 echo "$REF" >"$SRC/REF"
-bash "$SRC/SpinPi/pi_setup.sh"
 bash "$SRC/SpinPi/install.sh"
 echo
 echo "== SpinPrinter $REF installed. The board needs the same version: the flasher page flashes the latest release."

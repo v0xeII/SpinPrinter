@@ -67,13 +67,12 @@ enum ItemId {
   I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO,
   I_BRIGHT, I_LANG,
   I_REBOOT, I_POWEROFF,
-  I_AXO_SHOW, I_AXO_COLOR,
   I_SU_TURNS, I_SU_FACTOR, I_SU_DELAY,  // print setup rows
-  I_G_MOTOR, I_G_DISPLAY, I_G_PROJ, I_G_SYSTEM, I_G_WIZARD,  // the sub-menus of Settings (+ the wizard)
+  I_G_MOTOR, I_G_DISPLAY, I_G_PROJ, I_G_SYSTEM,  // the sub-menus of Settings
   // System: facts, not buttons (keep them together: infoRow() is a range)
   I_INF_VER, I_INF_RASP, I_INF_NET, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ, I_INF_BOARD,
   I_FWUP, I_SLEEP, I_UPD,
-  I_THEME, I_SOUND, I_CLICKS, I_BUZZ, I_G_SOUND,
+  I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
   I_NONE,                          // past the end of a page
 };
@@ -83,12 +82,11 @@ static const Str ITEM_NAME[] = {
     S_ROTATION, S_SPEED, S_DIRECTION, S_ACCEL, S_MICROSTEP, S_STEPS_REV, S_GEAR, S_ONEREV, S_ZERO,
     S_BRIGHT, S_LANG,
     S_REBOOT, S_POWEROFF,
-    S_AXO_SHOW, S_AXO_COLOR,
     S_SU_TURNS, S_SU_FACTOR, S_SU_DELAY,
-    S_G_MOTOR, S_G_DISPLAY, S_G_PROJ, S_G_SYSTEM, S_G_WIZARD,
+    S_G_MOTOR, S_G_DISPLAY, S_G_PROJ, S_G_SYSTEM,
     S_VERSION, S_PI, S_NET, S_SPACE, S_PRINTS, S_PROJECTOR, S_BOARD,
     S_FWUP, S_SLEEP, S_UPD_CHECK,
-    S_THEME, S_SOUND, S_CLICKS, S_BUZZER, S_G_SOUND,
+    S_THEME, S_SOUND, S_CLICKS, S_G_SOUND,
     S_FILES,
     S_BACK,
 };
@@ -115,7 +113,6 @@ static const PageDef PAGES[] = {{MAIN_ITEMS, PG_N(MAIN_ITEMS)},     {SETTINGS_IT
                                 {MOTOR_ITEMS, PG_N(MOTOR_ITEMS)},   {DISPLAY_ITEMS, PG_N(DISPLAY_ITEMS)},
                                 {PROJ_ITEMS, PG_N(PROJ_ITEMS)},     {SYSTEM_ITEMS, PG_N(SYSTEM_ITEMS)},
                                 {SOUND_ITEMS, PG_N(SOUND_ITEMS)},   {nullptr, 0}};
-static const Str MORPH_NAME[MORPH_COUNT] = {S_C_PINK, S_C_GOLD, S_C_WILD, S_C_BLACK, S_C_BLUE, S_C_RGB};
 // TMC2209 on STEP/DIR: the MS1 / MS2 jumpers give 1/8, 1/16, 1/32 or 1/64, nothing else
 static const int MICRO_OPTS[] = {8, 16, 32, 64};
 static const int STEPS_OPTS[] = {200, 400};
@@ -128,7 +125,7 @@ struct PageView {
 };
 
 // ================================================================ state
-enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_WIZ, SC_ERR };
+enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR };
 
 static UiHal H;
 static Settings S;
@@ -260,14 +257,6 @@ static char updVer[16] = "";
 static float updT = -100;     // when the check was asked
 static bool updRun = false;   // the Raspberry is updating itself (it restarts on the way)
 static float updRunT = 0;
-
-// first-setup wizard: language, the links, the projector (focus, centering, vial), the motor
-// (direction, one exact turn, print speed), the screen, then a summary
-enum { WZ_HELLO, WZ_LINK, WZ_FOCUS, WZ_CENTER, WZ_VIAL, WZ_DIR, WZ_TURN, WZ_SPEED, WZ_SCREEN, WZ_DONE, WZ_COUNT };
-static int wizStep = 0;
-static float wizT = 0;  // when the step began
-static int wizPat = 0;  // focus picture: target / grid / circle
-static const char* const WIZ_PAT[3] = {"focus", "grid", "circle"};
 
 static bool asleep = false;  // backlight off after S.sleepMin idle minutes
 
@@ -513,12 +502,6 @@ static void itemValue(ItemId it, char* b, size_t n) {
       snprintf(b, n, "%s", T(S.sound == SOUND_LOUD ? S_SND_LOUD : (S.sound == SOUND_QUIET ? S_SND_QUIET : S_OFF)));
       break;
     case I_CLICKS: snprintf(b, n, "%s", S.clicks ? T(S_ON) : T(S_OFF)); break;
-    case I_BUZZ:
-      if (S.buzzPin < 0) snprintf(b, n, "%s", T(S_NONE));
-      else snprintf(b, n, T(S_BUZZ_PIN), S.buzzPin);
-      break;
-    case I_AXO_SHOW: snprintf(b, n, "%s", T(S.home == HOME_AXO ? S_HOME_AXO : S_HOME_CARD)); break;
-    case I_AXO_COLOR: snprintf(b, n, "%s", T(MORPH_NAME[S.axoColor % MORPH_COUNT])); break;
     case I_INF_VER:
       if (fwVer[0]) snprintf(b, n, "%s → %s", FW_VERSION, fwVer);
       else snprintf(b, n, "%s", FW_VERSION);
@@ -806,73 +789,6 @@ static void openSetup(int i) {
   go(SC_SETUP);
 }
 
-// ---- the first-setup wizard
-static bool wizMotorStep(int st) { return st == WZ_DIR || st == WZ_TURN || st == WZ_SPEED; }
-static bool wizNeedsPi(int st) { return st == WZ_FOCUS || st == WZ_CENTER || st == WZ_VIAL; }
-static void wizEnter(int st) {
-  wizStep = st;
-  wizT = now;
-  turnPending = false;
-  hop();
-  // the projector shows what this step is about, and is dark otherwise
-  if (st == WZ_FOCUS) { sendf("EV PATTERN %s", WIZ_PAT[wizPat]); projLit = true; }
-  else if (st == WZ_CENTER) { H.send("EV PATTERN center"); projLit = true; }
-  else if (st == WZ_VIAL) { H.send("EV PATTERN vial"); projLit = true; }
-  else if (projLit) { H.send("EV PATTERN black"); projLit = false; }
-  // the motor: turning on the direction and speed steps, one exact turn on its own step
-  if (st == WZ_DIR || st == WZ_SPEED) { if (!motorOn) setMotor(true); }
-  else if (motorOn) setMotor(false);
-  if (st == WZ_TURN) oneTurn();
-}
-static void endWizard() {
-  if (motorOn) setMotor(false);
-  if (projLit) { H.send("EV PATTERN black"); projLit = false; }
-  S.wizard = 1;
-  H.save(S);
-  char r[16];
-  fmt2(r, sizeof r, S.rpm);
-  sendf("EV RPM %s", r);
-  go(SC_MENU);
-}
-static void wizKey(Key k) {
-  if (k == K_OK) {
-    H.save(S);
-    if (wizStep == WZ_DONE) { endWizard(); mood(MOOD_HAPPY, 2); return; }
-    wizEnter(wizStep + 1);
-  } else if (k == K_BACK) {
-    if (wizStep == WZ_HELLO) endWizard();  // ← on the first step: skip it all (Settings has it again)
-    else wizEnter(wizStep - 1);
-  } else {
-    int d = k == K_DOWN ? 1 : -1;
-    bool pi = piOk();
-    switch (wizStep) {
-      case WZ_HELLO: S.lang = 1 - S.lang; hop(); break;
-      case WZ_FOCUS:
-        if (!pi) { hop(-2); break; }
-        wizPat = (wizPat + (d > 0 ? 1 : 2)) % 3;
-        sendf("EV PATTERN %s", WIZ_PAT[wizPat]);
-        hop();
-        break;
-      case WZ_CENTER: if (pi) changeValue(I_P_CENTER, d); else hop(-2); break;
-      case WZ_VIAL: if (pi) changeValue(I_P_VIAL, d); else hop(-2); break;
-      case WZ_DIR:  // stop, turn the other way, start again (the driver is not reconfigured while turning)
-        setMotor(false);
-        S.dirInv = !S.dirInv;
-        H.motorConfig(S);
-        tellPiCfg(true);
-        setMotor(true);
-        hop();
-        break;
-      case WZ_TURN:
-        if (k == K_DOWN) { oneTurn(); hop(); }
-        else hop(-2);
-        break;
-      case WZ_SPEED: changeValue(I_SPEED, d); break;
-      case WZ_SCREEN: changeValue(I_BRIGHT, d); break;
-      default: hop(-2); break;
-    }
-  }
-}
 static void afterBoot() {
   go(SC_MENU);
 }
@@ -897,21 +813,6 @@ static void activate() {
     case I_G_SYSTEM: pushPage(PG_SYSTEM); break;
     case I_G_SOUND: pushPage(PG_SOUND); break;
     case I_THEME: S.theme = !S.theme; H.save(S); break;  // the next frame is drawn in it
-    case I_BUZZ: {  // the next free pin, then none: the test note says which one is right
-      int p = S.buzzPin;
-      for (;;) {
-        if (++p >= 32) { p = -1; break; }
-        if (H.freePins & (1u << p)) break;
-      }
-      S.buzzPin = p;
-      if (H.buzzer) H.buzzer(p);
-      H.save(S);
-      if (p >= 0) {
-        if (H.beep) H.beep(SND_TEST, S.sound > SOUND_OFF ? S.sound : SOUND_QUIET);
-        say(T(S_BUZZ_HINT), 3);
-      }
-      break;
-    }
     case I_SOUND:
       if (S.buzzPin < 0) { say(T(S_BUZZ_FIRST)); break; }
       S.sound = (S.sound + 1) % 3;
@@ -923,7 +824,6 @@ static void activate() {
       S.clicks = !S.clicks;
       H.save(S);
       break;
-    case I_G_WIZARD: break;
     case I_SLEEP: {
       int i = (indexOf(SLEEP_OPTS, 5, S.sleepMin) + 1) % 5;
       S.sleepMin = SLEEP_OPTS[i];
@@ -942,9 +842,6 @@ static void activate() {
         H.send("EV UPDCHECK");
         say(T(S_UPD_ASK), 60);  // stays until the answer
       }
-      break;
-    case I_AXO_SHOW:
-    case I_AXO_COLOR:
       break;
     case I_P_BLACK: H.send("EV PATTERN black"); projLit = true; break;
     case I_P_WHITE: H.send("EV PATTERN white"); projLit = true; break;
@@ -1080,7 +977,6 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     case SC_CONNECT: if (k == K_OK || k == K_BACK) go(SC_MENU); break;
-    case SC_WIZ: wizKey(k); break;
     default: break;
   }
 }
@@ -1461,8 +1357,6 @@ static const char* topTitle() {
     snprintf(t, sizeof t, "%s", T(S_T_FILES));
   } else if (screen == SC_CONNECT) {
     snprintf(t, sizeof t, "%s", T(S_CONNECT));
-  } else if (screen == SC_WIZ) {
-    snprintf(t, sizeof t, "%s", T(S_G_WIZARD));
   }
   return t;
 }
@@ -1787,7 +1681,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         c.fillCircle(sx + cosf(ang) * 6, sy + sinf(ang) * 6, 2.2f, col, listA);
         continue;
       }
-      if ((it == I_ROT || it == I_AXO_SHOW || it == I_CLICKS || it == I_SOUND) && v[0] &&
+      if ((it == I_ROT || it == I_CLICKS || it == I_SOUND) && v[0] &&
           strcmp(v, T(S_OFF))) vc = lerpColor(PINK, DARK, k);
       c.textRight(F_SM, (int)(LIST_X + LIST_W - ROW_PAD + dx), ty - 1, v, vc, listA);
     }
@@ -2159,122 +2053,6 @@ static void drawConfirm(Canvas& c) {
   c.textCentered(F_SM, L.W / 2, (int)y + 78, hb, LIGHT, a * 0.7f);
 }
 
-// the first-setup wizard: one step a page. A progress bar on top, the step's text, the value it
-// sets (big), a checklist where it helps, the dial on the motor steps.
-static void wizRow(Canvas& c, int x, int r, int y, bool ok, const char* name, const char* val, float a) {
-  c.text(F_SM, x, y, ok ? "✓" : "•", ok ? PINK : FAINT, a);
-  c.text(F_SM, x + 16, y, name, DIM, a);
-  char v[64];
-  fitText(F_SM, val, v, sizeof v, r - x - 16 - Canvas::textWidth(F_SM, name) - 8);
-  c.textRight(F_SM, r, y, v, ok ? LIGHT : DIM, a);
-}
-static void drawWiz(Canvas& c, float dx, float ca) {
-  bool dial = wizMotorStep(wizStep);
-  int x = (int)((dial ? 132 : 16) + dx), r = L.W - 12, w = r - x;
-  float a = ca * easeOut((now - wizT) / 0.35f);
-  char b[64], fb[64];
-  // header + progress
-  snprintf(b, sizeof b, "%s", T(S_WIZ_STEP));
-  c.text(F_SM, x, 44, b, DIM, ca);
-  snprintf(b, sizeof b, "%d / %d", wizStep + 1, (int)WZ_COUNT);
-  c.textRight(F_SM, r, 44, b, DIM, ca);
-  static Ease bar;
-  bar.target = (wizStep + 1) / (float)WZ_COUNT;
-  bar.step(1 / 60.f, 10);
-  c.fillRoundRect(x, 50, w, 4, 2, LINE, ca);
-  c.fillRoundRect(x, 50, fmaxf(4, w * bar.v), 4, 2, PINK, ca);
-
-  static const Str TITLE[WZ_COUNT] = {S_WIZ_HELLO, S_WIZ_LINK, S_WIZ_FOCUS, S_P_CENTER, S_P_VIAL,
-                                      S_WIZ_DIR,   S_ONEREV,   S_SPEED,     S_BRIGHT,   S_DONE};
-  static const Str LINE1[WZ_COUNT] = {S_WIZ_HELLO1, S_COUNT,     S_WIZ_FOCUS1, S_WIZ_CENTER1, S_WIZ_VIAL1,
-                                      S_WIZ_DIR1,   S_WIZ_TURN1, S_WIZ_SPEED1, S_WIZ_SCREEN1, S_WIZ_DONE1};
-  static const Str LINE2[WZ_COUNT] = {S_COUNT,    S_COUNT,     S_COUNT,      S_COUNT, S_WIZ_VIAL2,
-                                      S_WIZ_DIR2, S_WIZ_TURN2, S_WIZ_SPEED2, S_COUNT, S_COUNT};
-  const char* title = T(TITLE[wizStep]);
-  const Font& tf = Canvas::textWidth(F_LG, title) <= w ? F_LG : F_MD;
-  fitText(tf, title, fb, sizeof fb, w);
-  c.text(tf, x, (int)(80 + (1 - a) * 6), fb, wizStep == WZ_DONE ? PINK : LIGHT, a);
-  bool pi = piOk();
-  bool noPi = wizNeedsPi(wizStep) && !pi;
-  Str l1 = noPi ? S_WIZ_NEED_PI : LINE1[wizStep];
-  if (wizStep == WZ_LINK) l1 = pi ? S_WIZ_LINK_OK : S_WIZ_LINK_NO;
-  char para[160];
-  if (!noPi && LINE2[wizStep] != S_COUNT) snprintf(para, sizeof para, "%s %s", T(l1), T(LINE2[wizStep]));
-  else snprintf(para, sizeof para, "%s", T(l1));
-  int textEnd = wrapText(c, F_SM, x, 102, w, 17, para, noPi || (wizStep == WZ_LINK && !pi) ? PINK : DIM, a,
-                         dial ? 4 : 2);
-  int vy = textEnd > 136 ? textEnd + 30 : 166;  // the big value goes below the text
-
-  // the value this step sets, big; or a checklist
-  float bx = bump.v > 0 ? bumpDir * bump.v * -4 : 0;
-  switch (wizStep) {
-    case WZ_HELLO: c.text(F_LG, x, 160, T(S_LANGNAME), PINK, a); break;
-    case WZ_LINK: {
-      wizRow(c, x, r, textEnd + 12, pi, T(S_PI), pi ? T(S_CONNECTED) : T(S_NOT_CONNECTED), a);
-      wizRow(c, x, r, textEnd + 32, sysHdmi == 1, T(S_WIZ_HDMI), sysHdmi == 1 ? T(S_CONNECTED) : (sysHdmi == 0 ? T(S_NOT_CONNECTED_M) : "—"), a);
-      bool net = pi && sysIp[0];
-      wizRow(c, x, r, textEnd + 52, net, T(S_NET), net ? sysIp : "—", a);
-      break;
-    }
-    case WZ_FOCUS: {
-      static const Str PN[3] = {S_P_FOCUS, S_P_GRID, S_P_CIRCLE};
-      if (!noPi) c.text(F_LG, (int)(x + bx), 160, T(PN[wizPat]), PINK, a);
-      break;
-    }
-    case WZ_CENTER: case WZ_VIAL:
-      if (noPi) break;
-      snprintf(b, sizeof b, wizStep == WZ_CENTER ? "%+d" : "%d", wizStep == WZ_CENTER ? calOffset : calVial);
-      c.text(F_XL, (int)(x + bx), 180, b, PINK, a);
-      c.text(F_SM, x + Canvas::textWidth(F_XL, b) + 6, 180, T(S_PX), DIM, a);
-      break;
-    case WZ_DIR: c.text(F_LG, (int)(x + bx), vy, T(S.dirInv ? S_CCW : S_CW), PINK, a); break;
-    case WZ_TURN: {
-      float done = clampf(fmodf((float)angleNow() + 3600, 360.f) / 360.f, 0, 1);
-      if (H.motorRpm() < 0.01f && angleNow() > 359) done = 1;
-      snprintf(b, sizeof b, "%.0f°", (double)fminf(360.f, (float)angleNow()));
-      c.text(F_LG, x, vy, b, PINK, a);
-      c.fillRoundRect(x, vy + 10, w, 4, 2, LINE, a);
-      c.fillRoundRect(x, vy + 10, fmaxf(4, w * done), 4, 2, PINK, a);
-      break;
-    }
-    case WZ_SPEED: {
-      char rr[16];
-      fmt2(rr, sizeof rr, S.rpm);
-      c.text(F_XL, (int)(x + bx), vy + 18, rr, PINK, a);
-      c.text(F_SM, x + Canvas::textWidth(F_XL, rr) + 6, vy + 18, T(S_RPM), DIM, a);
-      break;
-    }
-    case WZ_SCREEN: {
-      snprintf(b, sizeof b, "%d%%", S.bright);
-      c.text(F_XL, (int)(x + bx), 180, b, PINK, a);
-      break;
-    }
-    case WZ_DONE: {  // what the printer is now
-      char v[64], rr[16];
-      wizRow(c, x, r, textEnd + 6, pi, T(S_PI), pi ? T(S_CONNECTED) : T(S_NOT_CONNECTED), a);
-      wizRow(c, x, r, textEnd + 24, sysHdmi == 1, T(S_PROJECTOR), sysHdmi == 1 ? T(S_CONNECTED) : "—", a);
-      snprintf(v, sizeof v, "%+d %s · %d %s", calOffset, T(S_PX), calVial, T(S_PX));
-      wizRow(c, x, r, textEnd + 42, pi, T(S_P_CENTER), v, a);
-      fmt2(rr, sizeof rr, S.rpm);
-      snprintf(v, sizeof v, "%s · %s %s", T(S.dirInv ? S_CCW : S_CW), rr, T(S_RPM));
-      wizRow(c, x, r, textEnd + 60, true, T(S_MOTOR), v, a);
-      break;
-    }
-  }
-  Str hint = S_WIZ_HINT_NEXT;
-  if (wizStep == WZ_HELLO) hint = S_WIZ_HINT0;
-  else if (wizStep == WZ_FOCUS && !noPi) hint = S_WIZ_HINT_PIC;
-  else if ((wizStep == WZ_CENTER || wizStep == WZ_VIAL) && !noPi) hint = S_WIZ_HINT;
-  else if (wizStep == WZ_SPEED || wizStep == WZ_SCREEN) hint = S_WIZ_HINT;
-  else if (wizStep == WZ_DIR) hint = S_WIZ_HINT_DIR;
-  else if (wizStep == WZ_TURN) hint = S_WIZ_HINT_TURN;
-  else if (wizStep == WZ_DONE) hint = S_WIZ_HINT_END;
-  int hx = (int)(16 + dx);  // the dial ends above the hint line: it can take the whole width
-  fitText(F_SM, HT(hint), fb, sizeof fb, r - hx);
-  c.text(F_SM, hx, L.H - 10, fb, FAINT, ca * 0.8f);
-  if (dial) drawDial(c, L.artCx, L.artCy, L.dialR, ca);
-}
-
 // while the Raspberry writes a new firmware the board stops answering: say so, big
 static void drawFlashing(Canvas& c) {
   if (!fwFlashing && !updRun) return;
@@ -2493,7 +2271,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   else if (screen == SC_DONE) m = MOOD_HAPPY;
   else if (screen == SC_MENU && !editing && !motorOn && now - lastInput > 60) m = MOOD_SLEEPY;
 
-  spHide.target = screen == SC_SETUP || screen == SC_WIZ ? 1 : 0;
+  spHide.target = screen == SC_SETUP ? 1 : 0;
 
   // a check the Raspberry never answered (old SpinPi, no link); an update that never came back
   if (updState == UPD_CHECKING && now - updT > 40) { updState = UPD_ERR; say(T(S_UPD_NOANSWER), 4); }
@@ -2581,7 +2359,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
     case SC_DONE: drawDone(c, dx, ca, dt); break;
     case SC_CONNECT: drawConnect(c, dx, ca); break;
     case SC_ASK: drawAsk(c, dx, ca); break;
-    case SC_WIZ: drawWiz(c, dx, ca); break;
     case SC_ERR: drawErr(c, dx, ca); break;
   }
 

@@ -20,6 +20,7 @@ on:
 env:
   ESP32_CORE: "3.3.8"   # 3.3.10: its esp-rv32 toolchain download kept failing (504)
   FQBN: "esp32:esp32:esp32s3:CDCOnBoot=cdc"
+  FQBN_C3: "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,FlashFreq=80,FlashSize=4M,PartitionScheme=default"
   CORE_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
 jobs:
   build:
@@ -51,8 +52,10 @@ jobs:
             [ "$i" = 5 ] && exit 1
             echo "core install failed, retry $i in $((i * 30)) s"; sleep $((i * 30))
           done
-      - name: compile
+      - name: compile (ESP32-S3)
         run: arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build SpinScreen/SpinScreen
+      - name: compile check (ESP32-C3)
+        run: arduino-cli compile --fqbn "$FQBN_C3" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build-c3 SpinScreen/SpinScreen
       - name: release files (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:

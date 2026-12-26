@@ -3,7 +3,8 @@
 [Русский](INSTALL.ru.md) · **English**
 
 You need: a Raspberry Pi (3, 3B+, 4, 5 or Zero 2 W, see below) with its own power supply, an
-8–32 GB microSD card, an ESP32-S3 Super Mini board with a 2.4" ST7789 screen and a KY-023 joystick, a USB cable
+8–32 GB microSD card, an ESP32-S3 Super Mini board with a 2.4" ST7789 screen (or an ESP32-C3 SuperMini
+with a 2.8" ILI9341 screen) and a 5-pin rotary encoder, a USB cable
 that carries data, a projector with HDMI. And a computer with Windows, Mac or Linux.
 
 ## Which Raspberry Pi
@@ -27,7 +28,7 @@ The faster the Raspberry, the more images per turn it can keep up with.
 2. Open **https://v0xeii.github.io/SpinPrinter/flasher/** in Chrome or Edge.
 3. "Flash the board" → pick the port `USB JTAG/serial debug unit` (`COM…` on Windows) → "Install".
    When flashing is done, the printer's menu appears on the screen. Nothing else to set up.
-   Leave the joystick alone at power-up: it takes its centre then.
+   Controls: turn the encoder to move/adjust, click = OK, double-click or 0.8 s hold = Back.
 
 **Black screen?** Check the screen's wires against the picture in step 3 (and VCC on 3V3).
 
@@ -73,12 +74,13 @@ installs the printer software by itself on the first start: 10–20 minutes, kee
 
 ![wiring](wiring.svg)
 
-- **Board ↔ Raspberry:** a USB cable (the board's USB-C to any Raspberry USB port).
-- **Screen ST7789 2.4":** SCL→43, SDA→44, RES→1, DC→2, CS→3, BLK→4, VCC→3V3 (not 5V!), GND.
-- **Joystick KY-023:** VRx→13, VRy→11, SW→12, +5V→3V3 (not 5V!), GND.
-- **Projector:** HDMI to the Raspberry.
-- **Raspberry power:** the supply for your model (table above). A phone charger with a thin cable often gives "Undervoltage".
-- **Motor:** TMC2209 driver: STEP→5, DIR→6, EN→7, common GND; the motor has its own 12–24 V supply.
+- **Board ↔ Raspberry Pi:** a USB cable (the board's USB-C to any Raspberry Pi USB port).
+- **Screen ST7789 2.4" (ESP32-S3):** SCL→43, SDA→44, RES→1, DC→2, CS→3, BLK→4, VCC→3V3 (not 5V!), GND.
+- **Rotary encoder (5-pin, ESP32-S3):** CLK→13, DT→11, SW→12, VCC→3V3 (not 5V!), GND.
+- **Motor (ESP32-S3):** TMC2209 driver: STEP→5, DIR→6, EN→7, common GND; the motor has its own 12–24 V supply.
+- **Alternative — ESP32-C3 SuperMini + ILI9341 2.8" (`LED→3V3`):** Screen SCL→5, SDA→6, RES→7, DC→8, CS→9; Encoder CLK→0, DT→1, SW→3 (VCC→3V3, GND); TMC2209 STEP→4, DIR→10, EN→21; Buzzer→20 (see `SpinScreen/SpinScreen/config.h`).
+- **Projector:** HDMI to the Raspberry Pi.
+- **Raspberry Pi power:** the supply for your model (table above). A phone charger with a thin cable often gives "Undervoltage".
 
 Wire everything with the power off.
 
@@ -89,8 +91,8 @@ Wire everything with the power off.
 2. Open `http://spinprinter.local` (or scan the QR code: printer screen → Connect).
 3. **Settings → Projector** on the printer's screen: "Grid" and "Centering" to focus and find the vial axis.
 4. In SpinSlicer: Settings → Printer → **"Connect"**, then on the Print step → **"Print"**. The
-   printer's screen asks "Print?": put the vial in and push the joystick right. Or **"To USB stick"**
-   and the stick into the Raspberry, or drop the `.spin` file on the printer page.
+   printer's screen asks "Print?": put the vial in and click the encoder (double-click or hold to cancel). Or **"To USB stick"**
+   and the stick into the Raspberry Pi, or drop the `.spin` file on the printer page.
 5. After the print, answer "Under / Good / Over" on the screen: the printer adjusts the exposure itself.
 
 ## Troubleshooting

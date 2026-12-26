@@ -12,6 +12,9 @@ for i in $(seq 120); do
 		ip -4 -brief addr 2>/dev/null
 		echo "--- services"
 		systemctl is-active cloud-init-main cloud-final spinprinter-firstboot spinpi 2>/dev/null | paste -sd' '
+		echo "--- USB CDC and HDMI"
+		ls -l /dev/ttyACM* /dev/serial/by-id/ 2>/dev/null
+		grep -H . /sys/class/drm/card*-HDMI-*/status 2>/dev/null
 		echo "--- install (last lines)"
 		tail -n 15 /var/log/spinprinter-firstboot.log 2>/dev/null
 		echo "--- spinpi (last lines)"

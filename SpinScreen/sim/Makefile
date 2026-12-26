@@ -30,9 +30,12 @@ bench: bench.cpp $(FW) qr.o
 	$(CXX) $(CXXFLAGS) bench.cpp ../SpinScreen/ui.cpp qr.o -o $@
 
 clean:
-	rm -f virtual_esp sim bench dirty_test step_clock_test spinny_stress shots qr.o
+	rm -f virtual_esp sim bench dial_test dirty_test step_clock_test spinny_stress shots qr.o
 
 .PHONY: all clean
+
+dial_test: dial_test.cpp ../SpinScreen/dial.h
+	$(CXX) $(CXXFLAGS) dial_test.cpp -o $@
 
 step_clock_test: step_clock_test.cpp ../SpinScreen/step_clock.h
 	$(CXX) $(CXXFLAGS) step_clock_test.cpp -o $@

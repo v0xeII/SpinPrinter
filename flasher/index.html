@@ -249,13 +249,13 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
             </div>
             <div class="pinout-group">
               <table class="pinout">
-                <caption><span data-l="ru">Джойстик KY-023</span><span data-l="en">KY-023 joystick</span></caption>
+                <caption><span data-l="ru">Энкодер (5 пинов)</span><span data-l="en">Rotary encoder (5-pin)</span></caption>
                 <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-S3</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">VRx</th><td>GPIO 13</td></tr>
-                  <tr><th scope="row">VRy</th><td>GPIO 11</td></tr>
+                  <tr><th scope="row">CLK</th><td>GPIO 13</td></tr>
+                  <tr><th scope="row">DT</th><td>GPIO 11</td></tr>
                   <tr><th scope="row">SW</th><td>GPIO 12</td></tr>
-                  <tr class="power"><th scope="row">+5V</th><td>3V3</td></tr>
+                  <tr class="power"><th scope="row">VCC</th><td>3V3</td></tr>
                   <tr><th scope="row">GND</th><td>GND</td></tr>
                 </tbody>
               </table>
@@ -274,8 +274,8 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
               </div>
             </div>
           </div>
-          <p class="notice" data-l="ru">Подключай при выключенном питании. Экран и джойстик получают 3,3 В от вывода <code>3V3</code>. При включении оставь джойстик в центре.</p>
-          <p class="notice" data-l="en">Turn off power before wiring. Power the screen and joystick from the <code>3V3</code> pin. Leave the joystick centred at power-on.</p>
+          <p class="notice" data-l="ru">Подключай при выключенном питании. Экран и энкодер получают 3,3 В от вывода <code>3V3</code>. Управление: поворот — выбор, нажатие — OK, двойное нажатие или удержание 0,8 с — Назад.</p>
+          <p class="notice" data-l="en">Turn off power before wiring. Power the screen and encoder from the <code>3V3</code> pin. Controls: turn to move, click = OK, double-click or 0.8 s hold = Back.</p>
           <a class="wiring-link" data-l="ru" href="wiring.ru.svg">Схема для печати (SVG)</a>
           <a class="wiring-link" data-l="en" href="wiring.svg">Printable diagram (SVG)</a>
         </div>

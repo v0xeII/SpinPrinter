@@ -186,6 +186,7 @@ class Esp:
 
     def _run(self):
         last_ping = 0
+        waiting = False
         while True:
             if self.paused.is_set():
                 if self.ser is not None:
@@ -196,10 +197,14 @@ class Esp:
                 port = self._find_port() if serial else None
                 if not port:
                     self.connected = False
+                    if not waiting:
+                        log("ESP: waiting for USB CDC (/dev/ttyACM*)" if serial else "ESP: install python3-serial")
+                        waiting = True
                     time.sleep(2)
                     continue
+                waiting = False
                 try:
-                    self.ser = serial.Serial(port, 115200, timeout=0.05)
+                    self.ser = serial.Serial(port, 115200, timeout=0.05, write_timeout=1)
                     self.ser.reset_input_buffer()
                     lines = Lines()
                     self.port, opened = port, time.monotonic()
@@ -221,6 +226,7 @@ class Esp:
                     if self.connected:
                         self._drop(f"silent on {self.port}, looking again")
                     else:
+                        log("ESP: no PONG on", self.port)
                         self._drop_quiet()
             except Exception as e:  # noqa: BLE001
                 self._drop(f"lost ({e})")
@@ -2514,7 +2520,7 @@ def flash_firmware(fw, port, timeout=240, run=None):
         fh.write(app)
     try:
         for extra in ([], ["--no-stub"]):
-            args = cmd + ["--chip", "esp32s3", "--port", port, "--baud", "460800", "--before", "default_reset",
+            args = cmd + ["--chip", "auto", "--port", port, "--baud", "460800", "--before", "default_reset",
                           "--after", "hard_reset"] + extra + ["write_flash", hex(APP_OFFSET), tmp]
             log("firmware:", " ".join(args))
             try:

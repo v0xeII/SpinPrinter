@@ -4,7 +4,9 @@
 set -u
 echo "=== $(date '+%F %T') SpinPrinter first start"
 for i in $(seq 120); do  # up to an hour without internet: keep trying, the Wi-Fi may come late
-	if apt-get update -q; then break; fi
+	# apt otherwise returns success even when it could not download the indexes.
+	if apt-get -o APT::Update::Error-Mode=any update -q; then break; fi
+	if [ "$i" = 120 ]; then echo "Не удалось обновить списки пакетов"; exit 1; fi
 	echo "нет интернета, жду ($i)…"
 	sleep 30
 done

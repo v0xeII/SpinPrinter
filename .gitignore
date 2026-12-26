@@ -4,6 +4,9 @@ __pycache__/
 .pio/
 .vscode/
 build/
+build-*/
+SpinScreen-*.bin
+work/
 
 # built programs
 SpinProj/spinproj
@@ -32,3 +35,15 @@ CLAUDE.md
 flasher/fw/
 flasher/wiring.svg
 flasher/wiring.ru.svg
+
+# heavy CAD/render binary exports (keep hardware/cad/*.py scripts)
+hardware/archive/
+hardware/render/
+hardware/**/*.step
+hardware/**/*.stl
+hardware/**/*.3mf
+hardware/**/*.zip
+hardware/**/*.html
+hardware/**/*.glb
+hardware/**/*.hdr
+hardware/**/*.png

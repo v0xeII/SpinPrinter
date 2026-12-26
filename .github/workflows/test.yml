@@ -18,7 +18,11 @@ jobs:
         run: |
           make -C SpinProj
           make -C SpinProj NO_SDL=1 clean spinproj && make -C SpinProj clean spinproj
-          make -C SpinScreen/sim virtual_esp
+          make -C SpinScreen/sim virtual_esp dial_test step_clock_test
+      - name: SpinScreen host unit tests (dial, step_clock)
+        run: |
+          SpinScreen/sim/dial_test
+          SpinScreen/sim/step_clock_test
       - name: SpinProj bench (null output, PC numbers, not the Pi's)
         run: SpinProj/spinproj bench --out null --seconds 2
       - name: SpinPi unit tests (.spin, API, mDNS; no hardware, no ffmpeg needed)

@@ -32,13 +32,14 @@ the vial and the part cures throughout its volume in one exposure. Prepare the m
 
 | part | what it does |
 |---|---|
-| **ESP32-S3 board** | Runs the menu on the 2.4" screen, reads the joystick and drives the motor that turns the vial. |
+| **ESP32 board** | Runs the menu on the screen, reads the rotary encoder and drives the motor that turns the vial. |
 | **Raspberry Pi** + **projector** | Store print jobs, expose the resin and provide the printer's web interface. |
 | **SpinSlicer** on a computer | turns a model into a `.spin` print file and sends it to the printer |
 
 Supported 64-bit Raspberry Pi models include the 3, 3B+, 4, 400, 5 and Zero 2 W. The control board uses an
-ESP32-S3 Super Mini, a 2.4" ST7789 screen (240×320) and a KY-023 joystick on wires, a TMC2209
-motor driver, and a USB cable to the Raspberry.
+ESP32-S3 Super Mini with a 2.4" ST7789 screen (240×320) — or an ESP32-C3 SuperMini with a 2.8" ILI9341 screen —
+a 5-pin rotary encoder on wires (turn to move, click = OK, double-click or 0.8 s hold = Back), a TMC2209
+motor driver, and a USB cable to the Raspberry Pi.
 
 ## Getting started
 
@@ -56,8 +57,8 @@ See the **[installation guide](docs/INSTALL.md)** for Windows, macOS and Linux.
 
 1. In SpinSlicer, connect the printer once (Settings → Printer: it finds it on the network and
    takes its projector, vial and calibration). On the last step press **"Print"**.
-2. The printer's screen asks **"Print?"**: put the vial in and push the joystick right. No
-   network? **"To USB stick"** in SpinSlicer, the stick into the Raspberry, then on the printer's screen
+2. The printer's screen asks **"Print?"**: put the vial in and click the encoder (double-click or hold to cancel). No
+   network? **"To USB stick"** in SpinSlicer, the stick into the Raspberry Pi, then on the printer's screen
    **Print** → pick the part → **PRINT**.
 3. When it is done, answer "Under / Good / Over": the printer adjusts the exposure for the next one.
 
@@ -68,8 +69,8 @@ Connect screen also has a QR code for the page.
 
 | folder | what it is |
 |---|---|
-| [`SpinScreen/`](SpinScreen/README.en.md) | the board's firmware (SpinScreen): screen, controls, motor, protocol with the Raspberry |
-| [`SpinPi/`](SpinPi/README.en.md) | the Raspberry Pi program (SpinPi): printer page, USB sticks, printing, HTTP API |
+| [`SpinScreen/`](SpinScreen/README.en.md) | the board's firmware (SpinScreen): screen, controls, motor, protocol with the Raspberry Pi |
+| [`SpinPi/`](SpinPi/README.en.md) | the Raspberry Pi service (`SpinPi/`): printer page, USB sticks, printing, HTTP API |
 | [`SpinProj/`](SpinProj/README.en.md) | projector output (SpinProj): the frame for the vial's angle on every refresh |
 | [`flasher/`](flasher/index.html) | the board's flash and setup page (GitHub Pages) |
 | [`dev/`](dev/) | the whole printer on a computer without hardware, and the self-test |
@@ -82,7 +83,7 @@ after the requested number of turns. OpenCAL selects frames by elapsed time.
 
 ### Run the printer on a PC
 
-The bench runs SpinPi on your computer and opens windows for the projector output and the
+The bench runs the Raspberry Pi service on your computer and opens windows for the projector output and the
 printer screen. The screen uses the same code as the firmware.
 
 ```bash
@@ -95,7 +96,7 @@ python3 dev/bench.py      # the screen and projector windows + the printer's pag
 python3 dev/selftest.py   # self-test, about 2 minutes
 ```
 
-The self-test runs on every push. A separate bench test used a real ESP32 board with SpinPi on
+The self-test runs on every push. A separate bench test used a real ESP32 board with the Raspberry Pi service on
 a PC. It recorded zero missed frames and 0.5 ms timing jitter. Sending jobs from SpinSlicer was
 also tested. Installation, projector output and motor control on a physical Raspberry Pi still
 need testing.
