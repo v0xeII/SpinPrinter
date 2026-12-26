@@ -102,7 +102,16 @@ jobs:
             echo "core install failed, retry $i in $((i * 30)) s"; sleep $((i * 30))
           done
       - name: compile ${{ steps.rel.outputs.tag }}
-        run: arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build SpinScreen/SpinScreen
+        run: |
+          # the flasher follows the latest release, which may still be the previous chip
+          CHIP=$(python3 -c "import json; print(json.load(open('flasher/manifest.json'))['builds'][0]['chipFamily'])")
+          case "$CHIP" in
+            ESP32-C3) ;;
+            ESP32-S3) FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc" ;;
+            *) echo "::error::$CHIP: unknown chipFamily in flasher/manifest.json"; exit 1 ;;
+          esac
+          echo "compile $CHIP with $FQBN"
+          arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build SpinScreen/SpinScreen
       - name: flasher site (page + wiring + firmware parts + manifest, all from the release)
         run: |
           # served at /flasher/ and, for Actions-mode Pages, at /
