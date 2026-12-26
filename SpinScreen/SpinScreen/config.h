@@ -10,7 +10,7 @@
 // ============================================================
 #pragma once
 
-#define FW_VERSION "0.8.10"
+#define FW_VERSION "0.8.11"
 
 // ---------- Экран ILI9341 2.8" 240x320 (SPI, LED -> 3V3) ----------
 #define PIN_TFT_SCL 5
