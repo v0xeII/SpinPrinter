@@ -1,4 +1,4 @@
-"""SpinPi on a PC, no Pi, no ESP32, no ffmpeg:  python -m unittest discover tests
+"""The controller on a PC, no Pi, no ESP32, no ffmpeg:  python -m unittest discover tests
 
 .spin files (reading, checking, unpacking, the library, uploads), the turning direction, the
 printer profile, the print log and the mDNS service file.
@@ -19,14 +19,15 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.parse import quote
 import zipfile
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "controller"))
-import spinpi  # noqa: E402
+import server  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32  # enough for "is it a PNG"
-VIDEO = b"\0\0\0\x18ftypisom" + os.urandom(4000)  # SpinPi never decodes it in these tests
+VIDEO = b"\0\0\0\x18ftypisom" + os.urandom(4000)  # the controller never decodes it in these tests
 
 
 def rb(p):
@@ -87,11 +88,11 @@ def spin_bytes(**kw):
 
 class Tmp(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="spinpi-test-")
+        self.tmp = tempfile.mkdtemp(prefix="printer-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self._probe = spinpi.probe
-        spinpi.probe = self.fake_probe  # no ffprobe on a PC
-        self.addCleanup(setattr, spinpi, "probe", self._probe)
+        self._probe = server.probe
+        server.probe = self.fake_probe  # no ffprobe on a PC
+        self.addCleanup(setattr, server, "probe", self._probe)
         self.probed = []
 
     def fake_probe(self, path):
@@ -109,9 +110,9 @@ class Tmp(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ format
 class SpinFormat(Tmp):
     def test_good_file(self):
-        meta = spinpi.read_spin(make_spin(self.path("a.spin")))
+        meta = server.read_spin(make_spin(self.path("a.spin")))
         self.assertEqual(meta["name"], "lattice_cube")
-        plan = spinpi.spin_plan(meta)
+        plan = server.spin_plan(meta)
         self.assertEqual(plan["revolutions"], 5.35)
         self.assertEqual(plan["frames_per_rev"], 1200)
         self.assertEqual(plan["rotation"], "ccw_from_top")
@@ -126,8 +127,8 @@ class SpinFormat(Tmp):
 
     def bad(self, msg, **kw):
         p = make_spin(self.path("bad.spin"), **kw)
-        with self.assertRaises(spinpi.SpinError) as c:
-            spinpi.read_spin(p)
+        with self.assertRaises(server.SpinError) as c:
+            server.read_spin(p)
         self.assertIn(msg, str(c.exception))
 
     def test_rejects(self):
@@ -146,31 +147,31 @@ class SpinFormat(Tmp):
     def test_not_a_zip(self):
         p = self.path("x.spin")
         wb(p, b"this is no zip")
-        with self.assertRaises(spinpi.SpinError):
-            spinpi.read_spin(p)
+        with self.assertRaises(server.SpinError):
+            server.read_spin(p)
 
     def test_null_plan_is_fine(self):  # no resin data in the slicer: no plan, the user picks turns
         meta = spin_meta(plan={"revolutions": None, "print_time_s": None, "tolerance_pct": 6.0})
-        spinpi.read_spin(make_spin(self.path("a.spin"), meta=meta))
+        server.read_spin(make_spin(self.path("a.spin"), meta=meta))
 
     def test_extract_checks_sha(self):
         meta = spin_meta(video=b"other bytes")
         p = make_spin(self.path("a.spin"), meta=meta)
-        with self.assertRaises(spinpi.SpinError) as c:
-            spinpi.extract_spin(p, self.path("out"))
+        with self.assertRaises(server.SpinError) as c:
+            server.extract_spin(p, self.path("out"))
         self.assertIn("SHA-256", str(c.exception))
         self.assertFalse(os.path.exists(self.path("out", "video.mp4")))
 
     def test_extract(self):
-        spinpi.extract_spin(make_spin(self.path("a.spin")), self.path("out"))
+        server.extract_spin(make_spin(self.path("a.spin")), self.path("out"))
         self.assertEqual(rb(self.path("out", "video.mp4")), VIDEO)
         self.assertEqual(rb(self.path("out", "preview.png")), PNG)
         self.assertTrue(os.path.exists(self.path("out", "slicer.json")))
 
     def test_safe_name_keeps_spin(self):
-        self.assertEqual(spinpi.safe_name("part%20one.spin"), "part one.spin")
-        self.assertEqual(spinpi.safe_name("../../etc/x.spin"), "x.spin")
-        self.assertEqual(spinpi.safe_name("clip"), "clip.mp4")
+        self.assertEqual(server.safe_name("part%20one.spin"), "part one.spin")
+        self.assertEqual(server.safe_name("../../etc/x.spin"), "x.spin")
+        self.assertEqual(server.safe_name("clip"), "clip.mp4")
 
 
 # ------------------------------------------------------------------------------------------ library
@@ -179,14 +180,33 @@ class LibraryTest(Tmp):
         super().setUp()
         self.usb = self.path("usb", "STICK")
         os.makedirs(self.usb)
-        self.lib = spinpi.Library(self.path("data"), lambda: [self.usb])
+        self.lib = server.Library(self.path("data"), lambda: [self.usb])
+
+    def test_usb_mount_preserves_fat_unicode(self):
+        opts = server.UsbWatcher._mount_options
+        for fs, extra in [(b"vfat", ",utf8=1"), (b"exfat", ",iocharset=utf8"), (b"ext4", "")]:
+            with self.subTest(fs=fs), mock.patch.object(subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=fs + b"\n")
+                self.assertEqual(opts("/dev/sdb1"), "ro,noatime" + extra)
+                self.assertIn("/dev/sdb1", run.call_args.args[0])
+        with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(opts("/dev/sdb1"), "ro,noatime")
+
+    def test_usb_display_title_if_filename_already_lost(self):
+        meta = {"format": "spin", "title": "Ёжик\nв тумане.spin"}
+        fid = "usb/STICK/????.spin"
+        with mock.patch.object(self.lib, "_info", return_value=meta):
+            entry = self.lib._entry(fid, "????.spin", "usb")
+            self.assertEqual(entry["name"], "Ёжик в тумане.spin")
+            self.assertEqual(entry["id"], fid)
+            self.assertEqual(self.lib._entry("usb/STICK/Куб.spin", "Куб.spin", "usb")["name"], "Куб.spin")
 
     def test_spin_on_usb_unpacked_once(self):
         make_spin(os.path.join(self.usb, "cube.spin"))
         calls = []
-        real = spinpi.extract_spin
-        spinpi.extract_spin = lambda *a: (calls.append(a), real(*a))[1]
-        self.addCleanup(setattr, spinpi, "extract_spin", real)
+        real = server.extract_spin
+        server.extract_spin = lambda *a: (calls.append(a), real(*a))[1]
+        self.addCleanup(setattr, server, "extract_spin", real)
         f = self.lib.list()[0]
         self.lib.list()
         self.lib.list()
@@ -207,7 +227,7 @@ class LibraryTest(Tmp):
         self.assertEqual(ctype, "image/png")
         self.assertEqual(rb(thumb), PNG)
         entry, play = self.lib.resolve(f["id"])
-        self.assertEqual(rb(play), VIDEO)  # SpinProj plays the unpacked video
+        self.assertEqual(rb(play), VIDEO)  # the player plays the unpacked video
 
     def test_changed_spin_unpacked_again(self):
         p = make_spin(os.path.join(self.usb, "cube.spin"))
@@ -284,8 +304,8 @@ class FakeEsp:
         return self.angle, self.rpm, True, time.monotonic(), 0.001
 
 
-class FakeSpinProj:
-    """Answers like SpinProj: LOAD -> LOADED, ARM -> LIGHT and, a moment later, DONE."""
+class FakePlayer:
+    """Answers like the player: LOAD -> LOADED, ARM -> LIGHT and, a moment later, DONE."""
     engine = "angle"
 
     def __init__(self):
@@ -309,12 +329,12 @@ class FakeSpinProj:
     black = lambda self: self.send("BLACK")  # noqa: E731
     stop = lambda self: self.send("STOP")  # noqa: E731
     show_image = lambda self, p: self.send("IMAGE " + p)  # noqa: E731
-    load = spinpi.AngleProjector.load
-    angle = spinpi.AngleProjector.angle
-    arm = spinpi.AngleProjector.arm
+    load = server.AngleProjector.load
+    angle = server.AngleProjector.angle
+    arm = server.AngleProjector.arm
 
 
-class FakeMpv(FakeSpinProj):
+class FakeMpv(FakePlayer):
     engine = "mpv"
 
 
@@ -338,16 +358,22 @@ def make_printer(tmp, proj=None, **settings):
     wb(os.path.join(data, "settings.json"), json.dumps(s).encode())
     usb = os.path.join(tmp, "usb", "STICK")
     os.makedirs(usb, exist_ok=True)
-    lib = spinpi.Library(data, lambda: [usb])
+    lib = server.Library(data, lambda: [usb])
     esp = FakeEsp()
-    pr = spinpi.Printer(esp, proj or FakeSpinProj(), lib, data, 1280, 800, FakeWarm())
+    pr = server.Printer(esp, proj or FakePlayer(), lib, data, 1280, 800, FakeWarm())
     return pr, usb
 
 
-def wait_state(pr, states, timeout=5):
-    t = time.monotonic()
-    while pr.state not in states and time.monotonic() - t < timeout:
+def job_over(pr, timeout=10.0):
+    """Wait for the final settings write before the temporary data directory disappears."""
+    end = time.monotonic() + timeout
+    while pr.state not in ("done", "error") and time.monotonic() < end:
         time.sleep(0.02)
+    for worker in threading.enumerate():
+        if worker.name == "printer-job":
+            worker.join(max(0, end - time.monotonic()))
+            if worker.is_alive():
+                raise AssertionError("Print thread did not finish")
     return pr.state
 
 
@@ -363,7 +389,7 @@ class Direction(Tmp):
     def test_same_direction_plays_forward(self):
         pr, fid, err = self.print_one("ccw_from_top", "ccw_from_top")
         self.assertIsNone(err)
-        self.assertEqual(wait_state(pr, ("done", "error")), "done", pr.msg)
+        self.assertEqual(job_over(pr), "done", pr.msg)
         sent = pr.proj.sent
         self.assertIn("REVERSE 0", sent)
         self.assertIn("PHASE 0.0000", sent)
@@ -377,13 +403,13 @@ class Direction(Tmp):
         f = pr.annotate(pr.lib.list())[0]
         self.assertTrue(f["reversed"])
         self.assertIsNone(err)
-        self.assertEqual(wait_state(pr, ("done", "error")), "done", pr.msg)
+        self.assertEqual(job_over(pr), "done", pr.msg)
         self.assertIn("REVERSE 1", pr.proj.sent)
         self.assertIn("PHASE 90.0000", pr.proj.sent)
         h = pr.history[-1]
         self.assertTrue(h["reversed"])
         self.assertEqual(h["frame0_angle_deg"], 90.0)
-        self.assertEqual(h["angle0"], 123.5)  # where SpinProj switched the light on
+        self.assertEqual(h["angle0"], 123.5)  # where the player switched the light on
         # the order of commands: direction and phase before the frames are unpacked
         s = pr.proj.sent
         self.assertLess(s.index("REVERSE 1"), next(i for i, x in enumerate(s) if x.startswith("LOAD ")))
@@ -415,7 +441,7 @@ class Direction(Tmp):
 
     def test_print_log_and_feedback(self):
         pr, fid, err = self.print_one("ccw_from_top", "ccw_from_top")
-        wait_state(pr, ("done", "error"))
+        job_over(pr)
         h = pr.history[-1]
         self.assertEqual(h["file"], "cube.spin")
         self.assertEqual(h["format"], "spin")
@@ -438,10 +464,10 @@ class Api(Tmp):
     def setUp(self):
         super().setUp()
         self.pr, self.usb = make_printer(self.tmp)
-        app = spinpi.App()
+        app = server.App()
         app.lib, app.printer, app.proj = self.pr.lib, self.pr, self.pr.proj
-        spinpi.Handler.app = app
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), spinpi.Handler)
+        server.Handler.app = app
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.srv.daemon_threads = True
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
@@ -464,9 +490,10 @@ class Api(Tmp):
         c.close()
         return r.status, json.loads(out)
 
+    @mock.patch.object(server, "free_gb", new=lambda _: 10.0)  # unrelated disk writes must not change the expected profile
     def test_esp_web_frames(self):
         outgoing = queue.Queue()
-        web = spinpi.PrinterWeb(lambda msg: outgoing.put(msg) or True, spinpi.Handler)
+        web = server.PrinterWeb(lambda msg: outgoing.put(msg) or True, server.Handler)
         self.addCleanup(web.reset)
         web.receive("WEB?")
         self.assertEqual(outgoing.get(timeout=1), "WEB READY")
@@ -490,14 +517,25 @@ class Api(Tmp):
                 web.receive(f"WEB 9 {seq} -")
         self.assertEqual(json.loads(reply.split(b"\r\n\r\n", 1)[1]), self.pr.profile())
 
+    @mock.patch.object(server, "free_gb", new=lambda _: 10.0)
     def test_board_http_link(self):
+        self.board_web()
+
+    @mock.patch.object(server, "free_gb", new=lambda _: 10.0)
+    def test_ap_shared_web(self):
+        self.board_web("ap")
+
+    def test_ap_without_pi(self):
+        self.board_web("offline")
+
+    def board_web(self, mode=None):
         exe = os.path.join(os.path.dirname(__file__), "..", "firmware", "sim", "web_test")
         if not os.path.isfile(exe):
             self.skipTest("build firmware/sim/web_test for the ESP transport")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        proc = subprocess.Popen([exe, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        proc = subprocess.Popen([exe, str(port)] + ([mode] if mode else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         ready, lock = threading.Event(), threading.Lock()
 
         def send(msg):
@@ -508,7 +546,7 @@ class Api(Tmp):
                 proc.stdin.flush()
                 return True
 
-        web = spinpi.PrinterWeb(send, spinpi.Handler)
+        web = server.PrinterWeb(send, server.Handler)
 
         def receive():
             for row in proc.stdout:
@@ -522,6 +560,46 @@ class Api(Tmp):
         try:
             self.assertTrue(ready.wait(5))
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=12)) as c:
+                if mode:
+                    import gzip
+                    import urllib.parse
+                    # The exact same controller page is served by the board without Pi or Internet.
+                    c.request("GET", "/")
+                    page = c.getresponse()
+                    self.assertEqual(page.getheader("Content-Encoding"), "gzip")
+                    self.assertEqual(gzip.decompress(page.read()), self.req("GET", "/", raw=True)[1].replace(b"\r\n", b"\n"))
+                    c.request("GET", "/api/wifi")
+                    status = json.loads(c.getresponse().read())
+                    self.assertTrue(status["ap"])
+                    self.assertEqual(status["web"], mode != "offline")
+                    self.assertEqual(status["state"], "idle")
+                    self.assertEqual(self.req("GET", "/api/wifi")[1], {"ap": False})
+                    if mode == "offline":
+                        c.request("GET", "/api/printer")
+                        self.assertEqual(c.getresponse().status, 503)
+                    else:
+                        c.request("GET", "/api/events")
+                        with c.getresponse() as events:
+                            self.assertTrue(events.readline().startswith(b"data: "))
+                        c.close()
+
+                    def submit(token, origin):
+                        form = urllib.parse.urlencode(dict(n="Studio + 1", k="demo&pass", m=1, t=token))
+                        c.request("POST", "/api/wifi", form, {
+                            "Origin": origin, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
+                        response = c.getresponse()
+                        self.assertNotIn(b"demo", response.read())
+                        return response.status
+
+                    local = f"http://127.0.0.1:{port}"
+                    self.assertEqual(submit("wrong", local), 403)
+                    self.assertEqual(submit(status["token"], "https://example.org"), 400)
+                    self.assertEqual(submit(status["token"], local), 202)
+                    self.assertEqual(submit(status["token"], local), 409)
+                    c.request("GET", "/api/wifi")
+                    self.assertEqual(json.loads(c.getresponse().read())["state"], "joining")
+                    if mode == "offline":
+                        return
                 c.request("GET", "/api/printer")
                 self.assertEqual(json.loads(c.getresponse().read()), self.pr.profile())
                 data = spin_bytes()
@@ -676,6 +754,14 @@ class Api(Tmp):
         code, r, _ = self.req("POST", "/api/projector", {"pattern": "black"})  # the page itself still works
         self.assertEqual(code, 200)
 
+    def test_cyrillic_upload_preserved_on_screen(self):
+        name = "Кубик_ёж.spin"
+        code, result, _ = self.req("PUT", "/api/files/" + quote(name), spin_bytes())
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["name"], name)
+        self.pr.send_list()
+        self.assertTrue(any(x.startswith("FL 0 ") and x.endswith(" " + name) for x in self.pr.esp.sent))
+
     def test_upload_spin(self):
         code, r, _ = self.req("PUT", "/api/files/lattice%20cube.spin", spin_bytes())
         self.assertEqual(code, 200, r)
@@ -738,7 +824,7 @@ class Api(Tmp):
         code, p, _ = self.req("GET", "/api/printer")
         self.assertEqual(code, 200)
         self.assertEqual(p["api"], 1)
-        self.assertTrue(p["id"].startswith("spinpi-"))
+        self.assertTrue(p["id"].startswith("printer-"))
         self.assertEqual((p["projector"]["width"], p["projector"]["height"]), (1280, 800))
         self.assertEqual(p["motor"]["direction"], "ccw_from_top")
         self.assertIn("confirm", p["features"])
@@ -750,8 +836,11 @@ class Api(Tmp):
         code, p, _ = self.req("GET", "/api/printer")
         self.assertEqual(p["calibration"]["vial_width_px"], 400)
         self.assertEqual(p["calibration"]["offset_x_px"], -3)
-        self.assertEqual(p["software"]["spinpi"], spinpi.VERSION)
-        self.assertEqual(p["software"]["spinscreen"], "0.8.1-test")
+        self.assertEqual(p["software"]["controller"], server.VERSION)
+        self.assertEqual(p["software"]["firmware"], "0.8.1-test")
+        # Slicers predating the rename still read the old fields.
+        self.assertEqual(p["software"]["spinpi"], p["software"]["controller"])
+        self.assertEqual(p["software"]["spinscreen"], p["software"]["firmware"])
         pid = p["id"]
         code, r, _ = self.req("POST", "/api/printer", {"name": "Шкаф", "irradiance_mw_cm2": "4.1", "vial_diameter_mm": 25,
                                                       "vial_wall_mm": 1.2, "vial_n": 1.47, "contrast": 1000,
@@ -772,7 +861,7 @@ class Api(Tmp):
         code, r, _ = self.req("POST", "/api/printer", {"irradiance_mw_cm2": None})
         self.assertIsNone(r["printer"]["projector"]["irradiance_mw_cm2"])
         # a new start keeps the id
-        again = spinpi.Printer(FakeEsp(), FakeSpinProj(), self.pr.lib, self.pr.data, 1280, 800, FakeWarm())
+        again = server.Printer(FakeEsp(), FakePlayer(), self.pr.lib, self.pr.data, 1280, 800, FakeWarm())
         self.assertEqual(again.settings["printer_id"], pid)
 
     # ---- a print sent from SpinSlicer starts only after a yes on the printer's screen
@@ -794,7 +883,7 @@ class Api(Tmp):
         self.assertEqual(st["request"]["state"], "waiting_confirm")
         self.assertEqual(st["request"]["name"], "c.spin")
         self.pr.on_esp_event("GO")
-        self.assertEqual(wait_state(self.pr, ("done", "error")), "done", self.pr.msg)
+        self.assertEqual(job_over(self.pr), "done", self.pr.msg)
         code, st, _ = self.req("GET", "/api/state")
         self.assertEqual(st["request"]["state"], "started")
 
@@ -846,14 +935,14 @@ class Api(Tmp):
         self.assertEqual(st["request"]["state"], "started")
         self.assertEqual(st["request"]["job_seq"], st["job"]["seq"])
         self.assertIn(st["state"], ("wait", "print", "done"))  # never "idle" or the last print's "done"
-        self.assertEqual(wait_state(self.pr, ("done", "error")), "done", self.pr.msg)
+        self.assertEqual(job_over(self.pr), "done", self.pr.msg)
         first = st["job"]["seq"]
         self.ask()
         self.pr.on_esp_event("GO")
         code, st, _ = self.req("GET", "/api/state")
         self.assertEqual(st["request"]["job_seq"], first + 1)
         self.assertEqual(st["job"]["seq"], first + 1)
-        wait_state(self.pr, ("done", "error"))
+        job_over(self.pr)
 
     def test_bad_request_is_refused_at_once(self):
         code, r, _ = self.req("POST", "/api/print", {"id": "lib/nothing.spin", "confirm": True})
@@ -864,7 +953,7 @@ class Api(Tmp):
         self.req("PUT", "/api/files/c.spin", spin_bytes())
         code, r, _ = self.req("POST", "/api/print", {"id": "lib/c.spin", "revs": 3, "factor": 1.1})
         self.assertTrue(r["ok"], r)
-        self.assertEqual(wait_state(self.pr, ("done", "error")), "done", self.pr.msg)
+        self.assertEqual(job_over(self.pr), "done", self.pr.msg)
         self.req("POST", "/api/result", {"result": "over"})
         code, h, _ = self.req("GET", "/api/history")
         self.assertEqual(code, 200)
@@ -881,18 +970,18 @@ class EspLink(unittest.TestCase):
     the port was closed and the print ended with "ESP не отвечает"."""
 
     def test_lines_come_whole(self):
-        r = spinpi.Lines()
+        r = server.Lines()
         self.assertEqual(r.feed(b"POS 12.5 1.5"), [])
         self.assertEqual(r.feed(b"00 1\r\nPONG SpinScreen 0.8.1\nEV ST"), ["POS 12.5 1.500 1", "PONG SpinScreen 0.8.1"])
         self.assertEqual(r.feed(b"OP\n"), ["EV STOP"])
 
     def test_endless_line_is_dropped(self):
-        r = spinpi.Lines()
+        r = server.Lines()
         self.assertEqual(r.feed(b"x" * 5000), [])
         self.assertEqual(r.feed(b"\nPONG a\n"), ["PONG a"])
 
     def test_bad_line_does_not_drop_the_port(self):
-        esp = spinpi.Esp.__new__(spinpi.Esp)  # no reader thread
+        esp = server.Esp.__new__(server.Esp)  # no reader thread
         esp.pos_cv, esp.pos, esp.connected, esp.greeting = threading.Condition(), None, False, []
         esp.on_event, esp.port, esp.ser, esp.lock = (lambda ev: None), "/dev/ttyACM0", None, threading.Lock()
         for bad in ("POS 12.5", "POS a b c", "POS", "PONG"):
@@ -901,31 +990,23 @@ class EspLink(unittest.TestCase):
         self.assertEqual(esp.pos[:3], (1.0, 2.0, True))
 
     def test_usb_only(self):
-        esp = spinpi.Esp.__new__(spinpi.Esp)
+        esp = server.Esp.__new__(server.Esp)
         esp.port_hint = ""
-        real_glob, real_exists = spinpi.glob.glob, spinpi.os.path.exists
-        spinpi.glob.glob = lambda pat: ["/dev/ttyACM0"] if "ttyACM" in pat else []
-        spinpi.os.path.exists = lambda p: True
+        real_glob, real_exists = server.glob.glob, server.os.path.exists
+        server.glob.glob = lambda pat: ["/dev/ttyACM0"] if "ttyACM" in pat else []
+        server.os.path.exists = lambda p: True
         try:
             self.assertEqual(esp._candidates(), ["/dev/ttyACM0"])
         finally:
-            spinpi.glob.glob, spinpi.os.path.exists = real_glob, real_exists
-
-
-def job_over(pr, timeout=10.0):
-    """The print is done and its thread gone (it writes the settings after the state says done)."""
-    wait_state(pr, ("done", "error"))
-    end = time.monotonic() + timeout
-    while any(t.name == "spinpi-job" and t.is_alive() for t in threading.enumerate()) and time.monotonic() < end:
-        time.sleep(0.02)
+            server.glob.glob, server.os.path.exists = real_glob, real_exists
 
 
 class SlicerSeams(Tmp):
-    """Where SpinSlicer and SpinPi meet: the centering shift, the frame size, the question on the screen."""
+    """Where SpinSlicer and the controller meet: the centering shift, the frame size, the question on the screen."""
 
     def test_the_shift_in_the_frames_is_not_applied_again(self):
         # SpinSlicer 0.8 put the printer's calibration into the frames and wrote it to printer.projector;
-        # SpinPi then shifted the picture by the calibration once more (12 px became 24)
+        # the controller then shifted the picture by the calibration once more (12 px became 24)
         pr, usb = make_printer(self.tmp, offset_px=12, calibrated=True)
         make_spin(os.path.join(usb, "old.spin"),
                   meta=spin_meta(printer={"profile_id": "x", "projector": {"offset_px": [12, 0]}}))
@@ -957,10 +1038,10 @@ class SlicerSeams(Tmp):
         self.assertIn("FL RESLICE 0", pr.esp.sent)
 
     def test_mp4_tag_offset(self):
-        self.assertEqual(spinpi.baked_offset_x({"offset_px": [9, 0]}), 9)
-        self.assertEqual(spinpi.baked_offset_x({"offset_px": 4}), 4)
-        self.assertEqual(spinpi.baked_offset_x({"offset_px": "a"}), 0)
-        self.assertEqual(spinpi.baked_offset_x({}), 0)
+        self.assertEqual(server.baked_offset_x({"offset_px": [9, 0]}), 9)
+        self.assertEqual(server.baked_offset_x({"offset_px": 4}), 4)
+        self.assertEqual(server.baked_offset_x({"offset_px": "a"}), 0)
+        self.assertEqual(server.baked_offset_x({}), 0)
 
     def test_frames_of_another_size_are_named(self):
         pr, usb = make_printer(self.tmp)
@@ -1055,8 +1136,8 @@ class PrintSpeed(Tmp):
         pr, _ = make_printer(self.tmp)
         pr.last_pos = (0, 3, True, 0, 12.1)
         with mock.patch.object(pr, "_proj_event", return_value=(None, "")), \
-                mock.patch.object(spinpi.time, "monotonic", side_effect=[10.0, 12.1]):
-            with self.assertRaisesRegex(spinpi.PrintError, "проектор не отвечает"):
+                mock.patch.object(server.time, "monotonic", side_effect=[10.0, 12.1]):
+            with self.assertRaisesRegex(server.PrintError, "проектор не отвечает"):
                 pr._watch_light({"revs": 2, "rpm": 3}, threading.Event())
 
     def test_old_projector_reporting_a_short_turn_never_gets_armed(self):
@@ -1064,10 +1145,23 @@ class PrintSpeed(Tmp):
         make_spin(os.path.join(usb, "a.spin"))
         pr.proj.load = lambda *a, **k: pr.proj.events.put(("LOADED", "300 1280 800 1.0 0.5 0.1"))
         self.assertIsNone(pr.start(pr.lib.list()[0]["id"]))
-        self.assertEqual(wait_state(pr, ("error", "done")), "error")
+        self.assertEqual(job_over(pr), "error")
         self.assertIn("300 из 1200", pr.msg)
         self.assertFalse(any(s.startswith("ARM ") for s in pr.proj.sent))
         self.assertIn("SPIN 0", pr.esp.sent)
+
+    def test_position_reply_after_shutdown_is_discarded(self):
+        pr, _ = make_printer(self.tmp)
+        done = threading.Event()
+
+        def late_reply():
+            done.set()
+            return 2.0, 3.0, True, 12.0, 0.001
+
+        pr.esp.query_pos = late_reply
+        pr._feed_angles(done, threading.Lock())
+        self.assertEqual(pr.proj.sent, [])
+        self.assertIsNone(pr.last_pos)
 
     def test_projector_exit_interrupts_light_even_after_restart(self):
         pr, usb = make_printer(self.tmp)
@@ -1077,11 +1171,12 @@ class PrintSpeed(Tmp):
             # A second process may already be available when the job reads its events.
             previous = mock.Mock(stdout=io.StringIO(""), wait=lambda: 1)
             pr.proj.proc, pr.proj.lock = object(), threading.Lock()
-            with mock.patch.object(spinpi.time, "sleep"):
-                spinpi.AngleProjector._read(pr.proj, previous, threading.Event())
+            with mock.patch.object(server.time, "sleep"):
+                server.AngleProjector._read(pr.proj, previous, threading.Event())
         pr.proj.arm = arm
         self.assertIsNone(pr.start(pr.lib.list()[0]["id"]))
-        self.assertEqual(wait_state(pr, ("error", "done")), "error")
+        job_over(pr)
+        self.assertEqual(pr.state, "error")
         self.assertIn("пропала связь", pr.msg)
         self.assertIn("SPIN 0", pr.esp.sent)
         self.assertEqual(pr.proj.sent[-1], "BLACK")
@@ -1235,7 +1330,7 @@ class Exposure(Tmp):
             self.assertEqual(destination, pr.settings_path)
             self.assertEqual(pr.profile()["exposure"]["factor"], 1.0325)
             raise OSError("disk full")
-        with mock.patch.object(spinpi.os, "replace", side_effect=fail_rename):
+        with mock.patch.object(server.os, "replace", side_effect=fail_rename):
             pr.on_esp_event("EXPOSURE SET 110")
         self.assertEqual(pr.esp.sent[-1], "EXPOSURE ERROR")
         pr.on_esp_event("EXPOSURE GET")
@@ -1290,7 +1385,25 @@ class Exposure(Tmp):
 
 
 class ScreenTalk(Tmp):
-    """What SpinPi tells the printer's screen, and what it hears back."""
+    """What the controller tells the printer's screen, and what it hears back."""
+
+    def test_cyrillic_usb_name_to_esp_bytes(self):
+        pr, usb = make_printer(self.tmp)
+        name = "Ёлочка 2.spin"
+        make_spin(os.path.join(usb, name))
+        pr.esp.version = "0.8.8"
+        pr.send_list()
+        self.assertIsNone(pr.ask(pr.esp_list[0], revs=5))
+        serial = server.Esp.__new__(server.Esp)
+        serial.ser, serial.lock = io.BytesIO(), threading.Lock()
+        for prefix in ("FL 0 ", "ASK "):
+            line = next(s for s in pr.esp.sent if s.startswith(prefix))
+            self.assertTrue(serial.send(line))
+        rows = serial.ser.getvalue().splitlines()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(line.endswith(name.encode("utf-8")) and len(line) < 160 for line in rows))
+        self.assertEqual(server.screen_text("x" + "ё" * 31 + ".spin"), "x" + "ё" * 29)
+        self.assertEqual(server.screen_text("Куб\nцентр.spin"), "Куб центр.spin")
 
     def test_print_question_says_what_is_off(self):
         pr, usb = make_printer(self.tmp)
@@ -1308,7 +1421,7 @@ class ScreenTalk(Tmp):
         self.assertEqual([x for x in pr.esp.sent if x.startswith("ASK")][1:], warn)
 
     def test_print_from_a_list_never_sent_prints_nothing(self):
-        # SpinPi restarted after the screen got its list: the number means nothing now. It used to
+        # the controller restarted after the screen got its list: the number means nothing now. It used to
         # print the last printed file instead.
         pr, _ = make_printer(self.tmp)
         pr.settings["last_id"] = "lib/old.spin"
@@ -1359,7 +1472,7 @@ class ScreenTalk(Tmp):
 
 class Optics(Tmp):
     def rows(self, mode, w, h, left, right):
-        path = spinpi.optics_pattern(self.tmp, mode, w, h, left, right)
+        path = server.optics_pattern(self.tmp, mode, w, h, left, right)
         header, pixels = rb(path).split(b"\n", 1)
         self.assertEqual(header, f"P5 {w} {h} 255".encode())
         self.assertEqual(len(pixels), w * h)
@@ -1405,7 +1518,7 @@ class Optics(Tmp):
             self.assertEqual(pr.esp.sent[-1], "OPTICS START " + mode)
             self.assertTrue(pr.proj.sent[-1].startswith("IMAGE "))
             self.assertEqual((pr.optics, pr.pattern, pr.fit_owner), (mode, mode, None))
-            wanted = spinpi.optics_pattern(self.tmp, mode, 1280, 800, 422, 823)
+            wanted = server.optics_pattern(self.tmp, mode, 1280, 800, 422, 823)
             self.assertEqual(rb(pr.proj.sent[-1][6:]), rb(wanted))
             if mode == "runout":
                 pr.motor_rpm = 2  # the ESP alone controls that one turn
@@ -1497,7 +1610,7 @@ class Optics(Tmp):
         pr, _ = make_printer(self.tmp)
         proj = pr.proj
         proj.image_ping = threading.Event()
-        proj.image_ready = lambda: spinpi.AngleProjector.image_ready(proj)
+        proj.image_ready = lambda: server.AngleProjector.image_ready(proj)
         send = proj.send
         def commands(line):
             if line == "PING":
@@ -1564,7 +1677,7 @@ class Optics(Tmp):
 class FitToVial(Tmp):
     def test_exact_half_open_boundaries_and_dim_center(self):
         for left, right in [(0, 1280), (12, 412), (51, 452), (1260, 1280)]:
-            path = spinpi.fit_pattern(self.tmp, 1280, 80, left, right)
+            path = server.fit_pattern(self.tmp, 1280, 80, left, right)
             header, pixels = rb(path).split(b"\n", 1)
             self.assertEqual(header, b"P5 1280 80 255")
             self.assertEqual(len(pixels), 1280 * 80)
@@ -1686,7 +1799,7 @@ class PageSafety(Tmp):
         self.assertEqual(pr.state, "idle")
 
     def test_the_page_needs_no_internet(self):
-        html = open(os.path.join(os.path.dirname(spinpi.__file__), "web", "index.html"), encoding="utf-8").read()
+        html = open(os.path.join(os.path.dirname(server.__file__), "web", "index.html"), encoding="utf-8").read()
         self.assertNotIn("googleapis", html)
         self.assertNotIn("https://", html.split("<body", 1)[0])
 
@@ -1748,7 +1861,7 @@ class ForeignRequests(unittest.TestCase):
     """A page from elsewhere, open in a browser on the same network, must not drive the printer."""
 
     def test_rules(self):
-        f = spinpi.foreign_request
+        f = server.foreign_request
         json_ct = {"Content-Type": "application/json"}
         self.assertIsNone(f("POST", dict(json_ct, Host="192.168.1.13")))  # SpinSlicer: no Origin
         self.assertIsNone(f("POST", dict(json_ct, Host="spinslicer.local", Origin="http://spinslicer.local")))
@@ -1771,7 +1884,7 @@ class OneStartAtATime(Tmp):
         self.assertIsNone(pr.start(fid, revs=1))
         self.assertTrue(pr.busy())  # before the job thread has run
         self.assertEqual(pr.start(fid, revs=1), "busy")
-        wait_state(pr, ("done", "error"))
+        job_over(pr)
 
     def test_two_starts_at_once(self):
         # a yes on the screen and Print on the page at the same moment: one print, not two
@@ -1789,12 +1902,12 @@ class OneStartAtATime(Tmp):
             t.join()
         self.assertEqual(results.count(None), 1, results)
         self.assertEqual(results.count("busy"), 3, results)
-        wait_state(pr, ("done", "error"))
+        job_over(pr)
 
 
 class EspEvents(unittest.TestCase):
     def make(self, on_event):
-        esp = spinpi.Esp.__new__(spinpi.Esp)  # no reader thread
+        esp = server.Esp.__new__(server.Esp)  # no reader thread
         esp.on_event, esp.events = on_event, queue.Queue()
         threading.Thread(target=esp._events, daemon=True).start()
         return esp
@@ -1834,13 +1947,13 @@ class Wifi(Tmp):
     def setUp(self):
         super().setUp()
         self.pr, _ = make_printer(self.tmp)
-        patcher = mock.patch.object(spinpi.subprocess, "run")
+        patcher = mock.patch.object(server.subprocess, "run")
         self.run = patcher.start()
         self.addCleanup(patcher.stop)
 
     @staticmethod
     def result(out="", code=0, err=""):
-        return spinpi.subprocess.CompletedProcess([], code, out.encode(), err.encode())
+        return server.subprocess.CompletedProcess([], code, out.encode(), err.encode())
 
     @staticmethod
     def row(ssid, signal=70, security="WPA2", active="no"):
@@ -1899,7 +2012,7 @@ class Wifi(Tmp):
         encoded = password.hex().upper()
         ok = self.result()
         self.run.side_effect = [ok, ok, self.result("192.168.3.8/24\n"), ok]
-        with mock.patch.object(spinpi, "log") as log:
+        with mock.patch.object(server, "log") as log:
             self.assertEqual(self.event("JOIN 0 " + encoded), ["URL http://192.168.3.8:8080", "NET Моя: сеть",
                                                                "WIFI OK 192.168.3.8"])
         self.assertEqual(self.pr.esp.greeting, ["URL http://192.168.3.8:8080", "NET Моя: сеть",
@@ -1935,17 +2048,17 @@ class Wifi(Tmp):
         self.assertEqual(self.run.call_args_list[3].kwargs["input"], b"")
         self.assertEqual(self.event("JOIN 1 61")[-1], "WIFI OK 10.0.0.5")
         self.assertIn("sae", self.run.call_args_list[6].args[0])
-        self.assertEqual(spinpi.Wifi._password(1, "66" * 64), b"f" * 64)
+        self.assertEqual(server.Wifi._password(1, "66" * 64), b"f" * 64)
 
     def test_auth_failure_and_timeout_clean_up_only_new_profile(self):
         self.scan(self.row("A"))
         password = "safe-example"
         encoded = password.encode().hex()
         for error, code in ((self.result(code=4, err="No secrets " + password), "AUTH"),
-                            (spinpi.subprocess.TimeoutExpired("nmcli", 30, stderr=password.encode()), "TIMEOUT"),
+                            (server.subprocess.TimeoutExpired("nmcli", 30, stderr=password.encode()), "TIMEOUT"),
                             (self.result(code=10), "STALE")):
             self.run.side_effect = [self.result(), error, self.result()]
-            with mock.patch.object(spinpi, "log") as log:
+            with mock.patch.object(server, "log") as log:
                 self.assertEqual(self.event("JOIN 0 " + encoded), ["WIFI ERROR " + code])
                 self.assertNotIn(password, str(log.call_args_list))
                 self.assertNotIn(encoded, str(log.call_args_list))
@@ -1958,7 +2071,7 @@ class Wifi(Tmp):
 
     def test_serial_errors_do_not_log_partial_credentials(self):
         secret = "EXAMPLE_PASSWORD".encode().hex()
-        esp = spinpi.Esp.__new__(spinpi.Esp)
+        esp = server.Esp.__new__(server.Esp)
         esp.pos_cv = threading.Condition()
         esp.events = queue.Queue()
         esp.events.put("WIFI JOIN 0 " + secret)
@@ -1968,16 +2081,16 @@ class Wifi(Tmp):
                 raise SystemExit
             raise ValueError(ev)
         esp.on_event = fail
-        with mock.patch.object(spinpi, "log") as log:
+        with mock.patch.object(server, "log") as log:
             esp.on_line("POS " + secret)
             with self.assertRaises(SystemExit):
                 esp._events()
             self.assertNotIn(secret, str(log.call_args_list))
 
     def test_timeout_removes_command_output_from_exception_chain(self):
-        self.run.side_effect = spinpi.subprocess.TimeoutExpired("nmcli", 3, stderr=b"secret placeholder")
-        with self.assertRaises(spinpi.WifiError) as caught:
-            spinpi._nmcli("connection", "up", password=b"secret placeholder")
+        self.run.side_effect = server.subprocess.TimeoutExpired("nmcli", 3, stderr=b"secret placeholder")
+        with self.assertRaises(server.WifiError) as caught:
+            server._nmcli("connection", "up", password=b"secret placeholder")
         self.assertEqual(str(caught.exception), "TIMEOUT")
         self.assertIsNone(caught.exception.__context__)
 
@@ -2036,8 +2149,8 @@ class MdnsTest(Tmp):
         os.makedirs(d)
         hosts = self.path("avahi", "hosts")
         wb(hosts, b"192.168.1.5 nas.local\n")
-        m = spinpi.Mdns(80, d)
-        with mock.patch.object(spinpi.subprocess, "run"):
+        m = server.Mdns(80, d)
+        with mock.patch.object(server.subprocess, "run"):
             self.assertTrue(m.alias("192.168.1.13", "spinslicer"))  # set up before the name was SpinPrinter
             self.assertFalse(m.alias("192.168.1.13", "spinslicer"))  # once
             self.assertTrue(m.alias("192.168.1.20", "spinslicer"))  # a new address replaces the old line
@@ -2047,22 +2160,22 @@ class MdnsTest(Tmp):
     def test_service_file(self):
         d = self.path("avahi", "services")
         os.makedirs(os.path.dirname(d))
-        m = spinpi.Mdns(80, d)
-        self.assertTrue(m.publish("Принтер <1>", "spinpi-1234abcd"))
+        m = server.Mdns(80, d)
+        self.assertTrue(m.publish("Принтер <1>", "printer-1234abcd"))
         text = rt(os.path.join(d, "spinprinter.service"))
         self.assertIn("<type>_spinprinter._tcp</type>", text)
         self.assertIn("<port>80</port>", text)
-        for t in ("name=Принтер &lt;1&gt;", "id=spinpi-1234abcd", "api=1"):
+        for t in ("name=Принтер &lt;1&gt;", "id=printer-1234abcd", "api=1"):
             self.assertIn(f"<txt-record>{t}</txt-record>", text)
-        self.assertFalse(m.publish("Принтер <1>", "spinpi-1234abcd"))  # nothing changed
-        self.assertTrue(m.publish("Другое", "spinpi-1234abcd"))
+        self.assertFalse(m.publish("Принтер <1>", "printer-1234abcd"))  # nothing changed
+        self.assertTrue(m.publish("Другое", "printer-1234abcd"))
 
     def test_no_avahi_no_file(self):
-        m = spinpi.Mdns(80, self.path("no", "avahi", "services"))
+        m = server.Mdns(80, self.path("no", "avahi", "services"))
         self.assertFalse(m.publish("x", "y"))
         self.assertFalse(os.path.exists(self.path("no")))
 
-    def test_shipped_file_matches(self):  # the installer's first copy, before SpinPi rewrites it
+    def test_shipped_file_matches(self):  # the installer's first copy, before the controller rewrites it
         here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "controller", "spinprinter.avahi.service")
         text = rt(here)
         self.assertIn("<type>_spinprinter._tcp</type>", text)
@@ -2085,7 +2198,7 @@ def esp_app(strings):
 
 
 def fake_firmware(path, version, pins=PINS, merged=True, build="local"):
-    """Bytes shaped like a SpinScreen firmware: the strings the Raspberry looks for; merged = a whole
+    """Bytes shaped like a firmware image: the strings the Raspberry looks for; merged = a whole
     flash image with a partition table at 0x8000 and the app at 0x10000."""
     s = b"PONG SpinScreen " + version.encode() + b"\x00"
     s += b"SPINPINS %s nvs\x00"  # the answer's format string comes first in a real firmware
@@ -2109,23 +2222,23 @@ class SystemPage(Tmp):
     def test_display_profile_and_unwired_backlight(self):
         ribbon = "9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21"
         standard = "5,6,7,8,9,-1,1,40,0,0,1,0,1,3,0,0,0,4,10,21"
-        self.assertEqual(spinpi.PINS_RE.fullmatch("SPINPINS " + ribbon + " nvs").groups(), (ribbon, " nvs"))
+        self.assertEqual(server.PINS_RE.fullmatch("SPINPINS " + ribbon + " nvs").groups(), (ribbon, " nvs"))
         for bad in (ribbon[:-3], ribbon.replace("-1", "-2"), standard + ",0", "-1" + standard[1:]):
-            self.assertIsNone(spinpi.PINS_RE.fullmatch("SPINPINS " + bad + " nvs"))
-        path = self.path("spinscreen.bin")
+            self.assertIsNone(server.PINS_RE.fullmatch("SPINPINS " + bad + " nvs"))
+        path = self.path("firmware.bin")
         for build, pins in (("release", standard), ("profile", ribbon)):
             fake_firmware(path, "0.8.12", pins=pins, build=build)
-            info = spinpi.firmware_info(path, "usb")
+            info = server.firmware_info(path, "usb")
             self.assertEqual(info["pins"], pins)
             for existing in (standard, ribbon):
-                self.assertEqual(spinpi.firmware_fits(info, existing, True), build == "release")
+                self.assertEqual(server.firmware_fits(info, existing, True), build == "release")
 
     def test_sys_line(self):
         info = {"ip": "192.168.1.42", "wifi": 72, "temp": 48.26, "sd_free_gb": 12.44, "usb_free_gb": None,
                 "prints": 14, "projector_h": 3.21}
-        self.assertEqual(spinpi.sys_line(info),
+        self.assertEqual(server.sys_line(info),
                          "SYS ip=192.168.1.42 wifi=72 temp=48 sd=12.4 usb=- prints=14 proj=3.2 hdmi=-")
-        self.assertEqual(spinpi.sys_line({}), "SYS ip=- wifi=- temp=- sd=- usb=- prints=- proj=- hdmi=-")
+        self.assertEqual(server.sys_line({}), "SYS ip=- wifi=- temp=- sd=- usb=- prints=- proj=- hdmi=-")
 
     def test_counters(self):
         pr, _ = make_printer(self.tmp)
@@ -2138,45 +2251,50 @@ class SystemPage(Tmp):
         self.assertEqual(info["prints"], 0)
         self.assertIsNotNone(info["sd_free_gb"])
         self.assertIsNotNone(info["usb_free_gb"])  # the fake stick is a folder on this disk
-        self.assertTrue(spinpi.sys_line(info).startswith("SYS ip="))
+        self.assertTrue(server.sys_line(info).startswith("SYS ip="))
 
     def test_firmware_info_finds_the_app(self):
         app = fake_firmware(self.path("a.bin"), "0.8.5", build="release")
         fake_firmware(self.path("b.bin"), "0.8.6-test", pins=None, merged=False, build=None)
-        a = spinpi.firmware_info(self.path("a.bin"), "release")
-        b = spinpi.firmware_info(self.path("b.bin"), "usb")
+        a = server.firmware_info(self.path("a.bin"), "release")
+        b = server.firmware_info(self.path("b.bin"), "usb")
         self.assertEqual((a["version"], a["pins"], a["merged"], a["build"]), ("0.8.5", PINS, True, "release"))
         self.assertEqual((a["app_offset"], a["app_len"]), (0x10000, len(app)))  # not the 0xFF after it
         self.assertEqual((b["version"], b["pins"], b["merged"], b["build"], b["app_offset"]),
                          ("0.8.6-test", None, False, "local", 0))
         wb(self.path("junk.bin"), b"\x00" * 100)
-        self.assertIsNone(spinpi.firmware_info(self.path("junk.bin"), "usb"))
+        self.assertIsNone(server.firmware_info(self.path("junk.bin"), "usb"))
 
     def test_firmware_names_on_sticks(self):
         os.makedirs(self.path("stick"))
         fake_firmware(self.path("stick", "SpinScreen.ino.merged.bin"), "0.8.5-mine")
         fake_firmware(self.path("stick", "board.ino.merged.bin"), "0.8.6")
         fake_firmware(self.path("stick", "board.ino.bin"), "0.8.7", merged=False)
+        fake_firmware(self.path("stick", "firmware-v0.8.14-merged.bin"), "0.8.14")
         fake_firmware(self.path("stick", "other.bin"), "9.9.9")
-        files = spinpi.firmware_files([self.path("stick")])
+        files = server.firmware_files([self.path("stick")])
         self.assertCountEqual([(f["source"], f["version"]) for f in files],
-                              [("usb", "0.8.5-mine"), ("usb", "0.8.6"), ("usb", "0.8.7")])
+                              [("usb", "0.8.5-mine"), ("usb", "0.8.6"), ("usb", "0.8.7"), ("usb", "0.8.14")])
+
+    def test_release_urls(self):
+        self.assertTrue(server.release_firmware_url("v0.8.13").endswith("/spinscreen-v0.8.13-merged.bin"))
+        self.assertTrue(server.release_firmware_url("v0.8.14").endswith("/firmware-v0.8.14-merged.bin"))
 
     def test_what_fits_the_board(self):
         mine = {"build": "local", "pins": MINE}
         stock = {"build": "local", "pins": PINS}
         release = {"build": "release", "pins": PINS}
-        self.assertTrue(spinpi.firmware_fits(mine, MINE, False))  # a build for these very pins
-        self.assertFalse(spinpi.firmware_fits(stock, MINE, True))  # stock pins compiled in: never
-        self.assertTrue(spinpi.firmware_fits(release, MINE, True))  # a release keeps the board's wiring
-        self.assertFalse(spinpi.firmware_fits(release, MINE, False))  # ...if the board keeps one
-        self.assertFalse(spinpi.firmware_fits(release, None, True))  # the board did not say (before 0.8.5)
+        self.assertTrue(server.firmware_fits(mine, MINE, False))  # a build for these very pins
+        self.assertFalse(server.firmware_fits(stock, MINE, True))  # stock pins compiled in: never
+        self.assertTrue(server.firmware_fits(release, MINE, True))  # a release keeps the board's wiring
+        self.assertFalse(server.firmware_fits(release, MINE, False))  # ...if the board keeps one
+        self.assertFalse(server.firmware_fits(release, None, True))  # the board did not say (before 0.8.5)
 
     def test_stick_offer(self):
         usb = {"source": "usb", "version": "0.8.4-mine", "pins": MINE, "build": "local"}
-        self.assertEqual(spinpi.pick_firmware([usb], "0.8.5", MINE), usb)  # put there on purpose
-        self.assertIsNone(spinpi.pick_firmware([dict(usb, version="0.8.5")], "0.8.5", MINE))  # the same one
-        self.assertIsNone(spinpi.pick_firmware([usb], "0.8.5", PINS))  # other pins
+        self.assertEqual(server.pick_firmware([usb], "0.8.5", MINE), usb)  # put there on purpose
+        self.assertIsNone(server.pick_firmware([dict(usb, version="0.8.5")], "0.8.5", MINE))  # the same one
+        self.assertIsNone(server.pick_firmware([usb], "0.8.5", PINS))  # other pins
 
     def test_stick_update_from_the_screen(self):
         pr, stick = make_printer(self.tmp)
@@ -2185,13 +2303,13 @@ class SystemPage(Tmp):
         paused = []
         esp.pause = lambda: paused.append("pause") or "/dev/ttyACM0"
         esp.resume = lambda: paused.append("resume")
-        fake_firmware(os.path.join(stick, "spinscreen.bin"), "0.8.6")
+        fake_firmware(os.path.join(stick, "firmware.bin"), "0.8.6")
         pr.refresh_firmware()
         self.assertEqual(esp.sent[-1], "FW 0.8.6 usb")
         self.assertEqual(pr.status()["firmware"]["offer"], {"version": "0.8.6", "source": "usb"})
         wrote = []
         pr.firmware_update(flash=lambda f, port: wrote.append((f["path"], port)) or (True, "ok"))
-        self.assertEqual(wrote, [(os.path.join(stick, "spinscreen.bin"), "/dev/ttyACM0")])
+        self.assertEqual(wrote, [(os.path.join(stick, "firmware.bin"), "/dev/ttyACM0")])
         self.assertEqual(paused, ["pause", "resume"])
         self.assertIn("FWUP", esp.sent)
         self.assertIn("FWUP END", esp.sent)
@@ -2208,7 +2326,7 @@ class SystemPage(Tmp):
         self.assertTrue(pr.esp.sent[-1].startswith("UPD ERR"))
 
     def test_esp_reports_pins(self):
-        esp = spinpi.Esp.__new__(spinpi.Esp)  # no reader thread
+        esp = server.Esp.__new__(server.Esp)  # no reader thread
         esp.pos_cv, esp.pos, esp.connected, esp.greeting = threading.Condition(), None, True, []
         esp.on_event, esp.port, esp.ser, esp.lock = (lambda ev: None), "/dev/ttyACM0", None, threading.Lock()
         esp.version, esp.pins, esp.pins_asked, esp.nvs = "0.8.5", None, None, False
@@ -2222,7 +2340,7 @@ class SystemPage(Tmp):
     def test_cut_lines_change_nothing(self):
         # boards up to 0.8.5 lose the end of a line now and then; the next line ("OK") sticks to it.
         # Seen on a real printer: a quarter of the PONGs read "PONG SpinScreOK", "PONG SpinScreen 0.8.OK"...
-        esp = spinpi.Esp.__new__(spinpi.Esp)
+        esp = server.Esp.__new__(server.Esp)
         esp.pos_cv, esp.pos, esp.connected, esp.greeting = threading.Condition(), None, True, []
         esp.on_event, esp.port, esp.ser, esp.lock = (lambda ev: None), "/dev/ttyACM0", None, threading.Lock()
         esp.version, esp.pins, esp.pins_asked, esp.nvs = "", None, None, False
@@ -2258,8 +2376,8 @@ class OverTheAir(Tmp):
         return f
 
     def test_nothing_new(self):
-        self.esp.version = spinpi.VERSION
-        self.pr.check_updates(latest=lambda: "v" + spinpi.VERSION, fetch=self.fetch())
+        self.esp.version = server.VERSION
+        self.pr.check_updates(latest=lambda: "v" + server.VERSION, fetch=self.fetch())
         self.assertEqual(self.esp.sent[-1], "UPD NONE")
         self.assertEqual(self.downloads, [])
 
@@ -2273,20 +2391,20 @@ class OverTheAir(Tmp):
     def test_both_are_updated(self):
         self.pr.check_updates(latest=lambda: "v0.9.0", fetch=self.fetch())
         self.assertEqual(self.esp.sent[-1], "UPD AVAIL 0.9.0")
-        self.assertEqual(self.downloads, [spinpi.release_firmware_url("v0.9.0")])
+        self.assertEqual(self.downloads, [server.release_firmware_url("v0.9.0")])
         self.assertEqual(self.pr.status()["update"]["available"], {"version": "0.9.0", "raspberry": True, "board": True})
         flashed, ran = [], []
         self.pr.run_update(flash=lambda f, port: flashed.append(f["version"]) or (True, "ok"),
                            run=lambda cmd, **kw: ran.append(cmd), watch=False)
-        self.assertEqual(flashed, ["0.9.0"])  # the board first, while SpinPi can still write it
+        self.assertEqual(flashed, ["0.9.0"])  # the board first, while the controller can still write it
         self.assertEqual(len(ran), 1)
-        self.assertEqual(ran[0][:2], ["systemd-run", "--unit=spinprinter-update"])  # outside spinpi.service
+        self.assertEqual(ran[0][:2], ["systemd-run", "--unit=spinprinter-update"])  # outside server.service
         self.assertIn("/v0.9.0/controller/get.sh", ran[0][-1])
         self.assertIn("SPINPRINTER_REF=v0.9.0 SPINPRINTER_NO_REBOOT=1", ran[0][-1])
         self.assertEqual(self.esp.sent[-1], "UPD RUN pi")
         self.assertEqual(self.pr.settings["update_pending"], "v0.9.0")
-        # the new SpinPi starts: it says how it went, once
-        again = spinpi.Printer(FakeEsp(), FakeSpinProj(), self.pr.lib, self.pr.data, 1280, 800, FakeWarm())
+        # the new controller starts: it says how it went, once
+        again = server.Printer(FakeEsp(), FakePlayer(), self.pr.lib, self.pr.data, 1280, 800, FakeWarm())
         self.assertEqual(again.update_done, "v0.9.0")
         self.assertNotIn("update_pending", again.settings)
 
@@ -2314,31 +2432,31 @@ class OverTheAir(Tmp):
         self.assertTrue(self.pr.update["fw"])
 
     def test_broken_download_fetched_again(self):
-        path = os.path.join(self.pr.data, "fw", "spinscreen-v0.9.0-merged.bin")
+        path = os.path.join(self.pr.data, "fw", "firmware-v0.9.0-merged.bin")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as fh:
             fh.write(b"half a file")  # a download cut short
         self.pr.check_updates(latest=lambda: "v0.9.0", fetch=self.fetch())
-        self.assertEqual(self.downloads, [spinpi.release_firmware_url("v0.9.0")])
+        self.assertEqual(self.downloads, [server.release_firmware_url("v0.9.0")])
         self.assertTrue(self.pr.update["fw"])
 
     def test_firmware_only(self):
-        self.pr.check_updates(latest=lambda: "v" + spinpi.VERSION, fetch=self.fetch())
-        if version_newer(spinpi.VERSION, "0.8.4"):
-            self.assertEqual(self.esp.sent[-1], "UPD AVAIL " + spinpi.VERSION)
+        self.pr.check_updates(latest=lambda: "v" + server.VERSION, fetch=self.fetch())
+        if version_newer(server.VERSION, "0.8.4"):
+            self.assertEqual(self.esp.sent[-1], "UPD AVAIL " + server.VERSION)
             self.pr.run_update(flash=lambda f, port: (True, "ok"), run=lambda *a, **k: self.fail("no Raspberry update"))
             self.assertEqual(self.esp.sent[-1], "UPD IDLE")
 
     def test_a_failed_firmware_stops_there(self):
         # only the board needed it: the error stays on the screen
-        self.pr.check_updates(latest=lambda: "v" + spinpi.VERSION, fetch=self.fetch())
+        self.pr.check_updates(latest=lambda: "v" + server.VERSION, fetch=self.fetch())
         if self.pr.update and self.pr.update["fw"] and not self.pr.update["pi"]:
             self.pr.run_update(flash=lambda f, port: (False, "timeout"), run=lambda *a, **k: self.fail("must stop"))
             self.assertEqual(self.esp.sent[-1], "UPD ERR Прошивка платы не записана")
 
     def test_a_failed_firmware_does_not_hold_the_raspberry(self):
-        # seen on a real printer: SpinPi 0.8.5 with Debian's esptool could not write the board, and so
-        # never updated itself either (the newer SpinPi that could write it never came)
+        # seen on a real printer: the controller 0.8.5 with Debian's esptool could not write the board, and so
+        # never updated itself either (the newer controller that could write it never came)
         self.pr.check_updates(latest=lambda: "v0.9.0", fetch=self.fetch())
         ran = []
         self.pr.run_update(flash=lambda f, port: (False, "stub_flasher"), run=lambda cmd, **kw: ran.append(cmd),
@@ -2348,7 +2466,7 @@ class OverTheAir(Tmp):
 
     def test_esptool_without_stubs(self):
         fake_firmware(self.path("fw.bin"), "0.9.0")
-        fw = spinpi.firmware_info(self.path("fw.bin"), "usb")
+        fw = server.firmware_info(self.path("fw.bin"), "usb")
         calls = []
 
         class R:
@@ -2361,21 +2479,21 @@ class OverTheAir(Tmp):
                 return R(0, "Hash of data verified.")
             return R(2, "FileNotFoundError: [Errno 2] No such file or directory: "
                         "'/usr/lib/python3/dist-packages/esptool/targets/stub_flasher/stub_flasher_32s3.json'")
-        cmd = spinpi.esptool_cmd
-        spinpi.esptool_cmd = lambda: ["esptool"]
+        cmd = server.esptool_cmd
+        server.esptool_cmd = lambda: ["esptool"]
         try:
-            self.assertEqual(spinpi.flash_firmware(fw, "/dev/ttyACM0", run=debian), (True, "ok"))
+            self.assertEqual(server.flash_firmware(fw, "/dev/ttyACM0", run=debian), (True, "ok"))
             self.assertEqual(len(calls), 2)
             self.assertNotIn("--no-stub", calls[0])
             self.assertLess(calls[1].index("--no-stub"), calls[1].index("write_flash"))
             calls.clear()
             busy = lambda args, **kw: calls.append(args) or R(2, "Could not open /dev/ttyACM0, the port is busy")
-            ok, msg = spinpi.flash_firmware(fw, "/dev/ttyACM0", run=busy)
+            ok, msg = server.flash_firmware(fw, "/dev/ttyACM0", run=busy)
             self.assertFalse(ok)
             self.assertEqual(len(calls), 1)  # another failure: no second try
             self.assertIn("busy", msg)
         finally:
-            spinpi.esptool_cmd = cmd
+            server.esptool_cmd = cmd
 
 
 class PartShape(Tmp):
@@ -2400,7 +2518,7 @@ class PartShape(Tmp):
     def test_solid_background(self):
         # a 20 x 40 bar in a 128 x 128 picture: cut out, fitted to 56 high, centred
         rgba = self.image(128, 128, lambda x, y: 50 <= x < 70 and 30 <= y < 70)
-        lines = spinpi.shape_lines(spinpi.shape_mask(rgba, 128, 128))
+        lines = server.shape_lines(server.shape_mask(rgba, 128, 128))
         self.assertEqual(lines[0], "SHAPE BEGIN 56 56")
         self.assertEqual(lines[-1], "SHAPE END")
         self.assertEqual(len(lines), 2 + 7)  # 8 rows a line
@@ -2413,12 +2531,12 @@ class PartShape(Tmp):
     def test_transparent_background(self):
         rgba = self.image(64, 64, lambda x, y: (x - 32) ** 2 + (y - 32) ** 2 < 400,
                           bg=(255, 255, 255, 0), fg=(255, 255, 255, 255))
-        rows = self.decode(spinpi.shape_lines(spinpi.shape_mask(rgba, 64, 64)))
+        rows = self.decode(server.shape_lines(server.shape_mask(rgba, 64, 64)))
         self.assertEqual(rows[28][28], 1)  # the middle of the disc
         self.assertEqual(rows[0][0], 0)  # a corner is background
 
     def test_nothing_to_draw(self):
-        self.assertIsNone(spinpi.shape_lines(spinpi.shape_mask(self.image(32, 32, lambda x, y: False), 32, 32)))
+        self.assertIsNone(server.shape_lines(server.shape_mask(self.image(32, 32, lambda x, y: False), 32, 32)))
 
     def test_sent_before_the_print(self):
         pr, _ = make_printer(self.tmp)
@@ -2434,7 +2552,7 @@ class PartShape(Tmp):
 
 
 def version_newer(a, b):
-    return spinpi.version_tuple(a) > spinpi.version_tuple(b)
+    return server.version_tuple(a) > server.version_tuple(b)
 
 
 if __name__ == "__main__":

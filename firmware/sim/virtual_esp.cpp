@@ -1,8 +1,8 @@
-// Virtual ESP32: the real SpinScreen UI (ui.cpp) in a window on a PC, talking to SpinPi over a
+// Virtual ESP32: the firmware UI (ui.cpp) in a desktop window, talking to the controller over a
 // pseudo-terminal exactly like the board does over USB. Lets you test the whole printer
 // (screen, buttons, motor, Pi, web page, projector) without any hardware.
 //
-//   make virtual_esp && ./virtual_esp            first line printed = the serial port for SpinPi
+//   make virtual_esp && ./virtual_esp            first line printed = the serial port for the controller
 //   ./virtual_esp --headless --inject keys.txt   no window (tests); lines from keys.txt:
 //        KEY UP|DOWN|OK|BACK    press a button
 //        FAULT freeze|reset|ok  ESP stops answering / reboots / back to normal
@@ -34,6 +34,7 @@
 #include "gfx.h"
 #include "spinny.h"
 #include "ui.h"
+#include "usb_identity.h"
 
 #ifndef NO_SDL
 #include <SDL.h>
@@ -253,7 +254,7 @@ static void reboot(uint32_t ms) {
     M.pos = 0;
   }
   ui_init(HAL, S0, ms);
-  sendLine("READY SpinScreen " FW_VERSION " (virtual)");
+  sendLine(USB_GREETING FW_VERSION " (virtual)");
 }
 
 // ============================================================================ the window
@@ -406,7 +407,7 @@ int main(int argc, char** argv) {
   double t0 = mono();
   auto nowMs = [&] { return (uint32_t)((mono() - t0) * 1000); };
   ui_init(HAL, S0, nowMs());
-  sendLine("READY SpinScreen " FW_VERSION " (virtual)");
+  sendLine(USB_GREETING FW_VERSION " (virtual)");
 
   int sw = W * scale, sh = H * scale, sx = 40, sy = 40;
   int WW = sx + sw + 44 + 330, WH = sy + sh + 14 + 112 + 30;
@@ -424,7 +425,7 @@ int main(int argc, char** argv) {
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "sdl: %s (use --headless)\n", SDL_GetError()); return 1; }
     // the screen alone, like the printer's: the debug panel and the round buttons only with --panel
     int winW = panel ? WW : sw, winH = panel ? WH : sh;
-    win = SDL_CreateWindow(panel ? "SpinScreen: виртуальный ESP32" : "SpinPrinter: экран", SDL_WINDOWPOS_UNDEFINED,
+    win = SDL_CreateWindow(panel ? "Виртуальная плата ESP32" : "Экран принтера", SDL_WINDOWPOS_UNDEFINED,
                            SDL_WINDOWPOS_UNDEFINED, winW, winH, SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
     ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     SDL_RenderSetLogicalSize(ren, winW, winH);

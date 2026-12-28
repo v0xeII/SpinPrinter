@@ -3,15 +3,18 @@
 
     python3 dev/selftest.py
 
-Запускает виртуальный ESP32, SpinPi и SpinProj (без картинки, с точными «60 Гц») и проверяет:
-  1. пять пунктов калибровки, остановка мотора и печать с экрана ESP;
-  2. печать со страницы (HTTP API), ровно N оборотов, доза по кадрам ровная, без пропусков vsync;
-  3. ESP «завис» посреди печати: свет гаснет, печать остановлена с ошибкой;
-  4. «Стоп» со страницы посреди печати;
-  5. тестовые картинки проектора;
-  6. печать из SpinSlicer ждёт «да» на экране принтера; одно «←» на экране печати не останавливает её;
-  7. файл .spin по Wi-Fi, нарезанный для другого направления: кадры в обратном порядке.
-Это проверка логики и связи. Реальное время проверяется только на самой Pi (spinproj bench).
+Запускает эмулятор ESP32, службу принтера и плеер с частотой 60 Гц без вывода изображения.
+В тест входят семь сценариев.
+
+  1. Пять пунктов калибровки, остановка мотора и печать с экрана ESP32.
+  2. Печать через HTTP API. Проверяем число оборотов и равномерность дозы без пропуска кадров.
+  3. При потере связи с ESP32 проектор гаснет, а печать останавливается с ошибкой.
+  4. Печать останавливается кнопкой «Стоп» в браузере.
+  5. Проектор загружает тестовые картинки.
+  6. Печать из SpinSlicer ждёт подтверждения на экране. Одно нажатие «←» не прерывает печать.
+  7. Файл .spin для другого направления вращения приходит по Wi-Fi. Кадры идут в обратном порядке.
+
+Это проверка логики и связи. Для проверки задержек на Raspberry Pi запусти player bench.
 """
 import hashlib
 import http.client
@@ -85,7 +88,7 @@ class Bench:
         while time.monotonic() - t < timeout:
             try:
                 s = self.state()
-            except OSError:  # SpinPi still starting
+            except OSError:  # The controller is still starting.
                 s = None
             if s and cond(s):
                 return s
@@ -136,9 +139,9 @@ def main():
     common.build()
     b = Bench()
     try:
-        common.say("запускаю виртуальный ESP32 + SpinPi + SpinProj (журнал:", b.log.name + ")")
+        common.say("запускаю эмулятор ESP32, службу принтера и плеер. Журнал в", b.log.name)
         s = b.wait(lambda s: s["esp"] and s["projector"], 15)
-        check("SpinPi видит ESP32 и проектор", s["esp"] and s["projector"], f"движок: {s.get('engine')}")
+        check("Служба принтера видит ESP32 и проектор", s["esp"] and s["projector"], f"движок: {s.get('engine')}")
         files = b.api("/api/files")
         f = next((x for x in files if x["name"] == FILE), None)
         check("видео с «флешки» в списке", bool(f), f and f"{f['frames']} кадров, {f['rpm']:.1f} об/мин, план {f.get('plan_revs')} об")
@@ -190,7 +193,7 @@ def main():
         s = b.wait(lambda s: s["state"] in ("error", "done", "idle"), 6, step=0.05)
         check("печать остановлена с ошибкой", s["state"] == "error", f"«{s['msg']}» через {time.monotonic() - t_f:.1f} с")
         log = open(b.log.name).read()
-        check("SpinProj сам погасил свет (угол перестал приходить)", "угол от ESP не приходит" in log)
+        check("Проектор погас, когда перестали поступать данные об угле", "угол от ESP не приходит" in log)
         b.keys("FAULT ok", gap=1.5)
 
         print("\n4. Стоп со страницы")
@@ -206,7 +209,7 @@ def main():
             r = b.api("/api/projector", {"pattern": pat})
             check(f"картинка «{pat}»", r["ok"], r.get("error") or "")
         time.sleep(0.5)
-        check("SpinProj не ругался на картинки", "не читается картинка" not in open(b.log.name).read())
+        check("Плеер прочитал тестовые изображения", "не читается картинка" not in open(b.log.name).read())
 
         print("\n6. Печать из SpinSlicer: «да» на экране принтера")
         r = b.api("/api/print", {"id": fid, "revs": 3, "delay_s": 0.5, "confirm": True})

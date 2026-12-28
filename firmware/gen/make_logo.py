@@ -1,5 +1,5 @@
 """Turn the "S" of the SpinSlicer icon (assets/spinslicer.svg in the SpinSlicer repo) into an
-anti-aliased 8-bit alpha mask for SpinScreen. Pure Python, no libraries.
+anti-aliased 8-bit alpha mask for the printer display. Pure Python, no libraries.
 usage: make_logo.py <spinslicer.svg> <out logo.h> [preview.png]
 The tile, the vial and the arrow are plain shapes and are drawn in ui.cpp from the same
 SVG numbers; only the letter needs a bitmap."""

@@ -109,13 +109,30 @@ Wire everything with the power off.
 
 ## 4. Connect to the network
 
+When both boards are offline, open **Connect** and scan the QR code to join the printer's
+`Spin-…` access point. Stay on that network even if your phone warns that it has no internet.
+A second code appears on the display. Scan it to open the [printer page](http://192.168.4.1/).
+
+With the Pi service connected over USB, you can upload jobs and monitor prints without a router.
+Without the Pi service, only Wi-Fi setup for the ESP32 is available.
+
+Choose **Connect to Wi-Fi** on the printer page to join your home network. Once the ESP32
+connects, the access point shuts down. Rejoin your home network on the phone and scan the
+new code under **Connect**.
+
+**Settings → System → Share Wi-Fi with Pi** asks for confirmation, then sends the key over USB
+only if the Pi sees the same SSID and security mode. The Pi needs Wi-Fi, NetworkManager and
+service 0.8.12 or later. For SSH, use the Pi address under **System → Network** with SSH enabled on the Pi.
+**System → Check for updates** installs both components without SSH if the Pi has internet access.
+An installed 0.8.12 or 0.8.13 service can also be [updated offline via microSD](OFFLINE_UPDATE.ru.md).
+
 Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. Use a trusted network since the
 printer page has no password. The ESP32 scans and saves the last working profile locally.
 **Wi-Fi Pi** sets up the Pi's own connection and requires NetworkManager on the Pi.
 To change the language, open **Settings → Display → Language**.
 
 To upload jobs via the ESP32, update both boards to 0.8.13 or later and connect them with a
-USB data cable. The Pi needs internet access for installation and updates, for example over
+USB data cable. The Pi needs internet access for installation from GitHub, for example over
 Ethernet. Once installed, the printer can use the ESP32 even with Wi-Fi off on the Pi.
 
 Scan the QR code in **Connect** from a phone on the same network. Enter the displayed IP in
@@ -151,6 +168,10 @@ checks. For **Focus**, project the grid onto a screen and bring the fine lines i
 
 ## Troubleshooting
 
+These commands assume a new installation. An offline update of an older card keeps
+the existing service name and file paths.
+
+
 | you see | do this |
 |---|---|
 | black screen after flashing | check the screen's wires (step 3) and that VCC is on 3V3; long wires: try a shorter cable |
@@ -158,5 +179,5 @@ checks. For **Focus**, project the grid onto a screen and bring the fine lines i
 | "Undervoltage" on a monitor | the right supply for your model (table above), a short thick cable without adapters |
 | `spinprinter.local` does not open | are the PC and the Raspberry on the same network? On Windows without Bonjour use the IP from the printer's screen |
 | way B: the Raspberry did not come up | put the card in a computer: the `bootfs` partition holds a boot diary, `spinprinter-log.txt` |
-| service log | `ssh pi@spinprinter.local journalctl -u spinpi -n 50` |
-| can the Raspberry keep up with the frames | `sudo systemctl stop spinpi && sudo /opt/spinpi/spinproj bench --rt --cpu 3` |
+| service log | `ssh pi@spinprinter.local journalctl -u spinprinter -n 50` |
+| can the Raspberry keep up with the frames | `sudo systemctl stop spinprinter && sudo /opt/spinprinter/player bench --rt --cpu 3; sudo systemctl start spinprinter` |

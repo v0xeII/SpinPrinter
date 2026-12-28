@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs once, on the Pi's first start (spinprinter-firstboot.service, made by make_sd_card.sh):
-# waits for the internet, installs SpinPi + SpinProj, then switches itself off.
+# waits for the internet, installs the printer service, then switches itself off.
 set -u
 echo "=== $(date '+%F %T') SpinPrinter first start"
 for i in $(seq 120); do  # up to an hour without internet: keep trying, the Wi-Fi may come late

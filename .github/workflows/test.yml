@@ -1,4 +1,4 @@
-# On every push: build SpinProj and the virtual ESP32, run the whole-printer self-test (no hardware).
+# On every push: build the projector player and the virtual ESP32, run the whole-printer self-test (no hardware).
 name: test
 on:
   push:
@@ -9,7 +9,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: one version everywhere (dev/version.py)
-        run: python3 dev/version.py
+        run: |
+          python3 dev/version.py
+          python3 firmware/tools/embed_web.py --check
       - name: packages
         run: |
           sudo apt-get update
@@ -17,7 +19,7 @@ jobs:
       - name: build (with and without SDL)
         run: |
           make -C projector
-          make -C projector NO_SDL=1 clean spinproj && make -C projector clean spinproj
+          make -C projector NO_SDL=1 clean player && make -C projector clean player
           make -C projector angle_test
           projector/angle_test
           make -C firmware/sim virtual_esp web_test dial_test step_clock_test setup_test
@@ -34,9 +36,9 @@ jobs:
           firmware/sim/shots "$RUNNER_TEMP/full"
           firmware/sim/shots strips "$RUNNER_TEMP/strips"
           diff -qr "$RUNNER_TEMP/full" "$RUNNER_TEMP/strips"
-      - name: SpinProj bench (null output, PC numbers, not the Pi's)
-        run: projector/spinproj bench --out null --seconds 2
-      - name: SpinPi unit tests (.spin, API, mDNS; no hardware, no ffmpeg needed)
+      - name: Projector benchmark (null output, PC numbers, not the Pi's)
+        run: projector/player bench --out null --seconds 2
+      - name: Controller unit tests (.spin, API, mDNS; no hardware, no ffmpeg needed)
         run: python3 -m unittest discover -v tests
       - name: self-test
         run: python3 dev/selftest.py

@@ -1,4 +1,4 @@
-"""Generate anti-aliased 4-bit bitmap fonts (Latin + Cyrillic) for SpinScreen.
+"""Generate anti-aliased 4-bit bitmap fonts (Latin + Cyrillic) for the printer display.
 usage: make_fonts.py <Onest[wght].ttf> <out fonts.h>"""
 import sys
 

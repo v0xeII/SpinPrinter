@@ -1,7 +1,7 @@
 <?xml version="1.0" standalone='no'?>
 <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
 <!-- SpinPrinter for SpinSlicer (mDNS). The installer puts this first copy in /etc/avahi/services;
-     spinpi.py then rewrites it with the printer's own name and id. -->
+     server.py then rewrites it with the printer's own name and id. -->
 <service-group>
   <name replace-wildcards="yes">%h</name>
   <service>

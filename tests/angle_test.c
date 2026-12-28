@@ -1,7 +1,7 @@
 // Run the actual projector loop against an ideal 60 Hz clock. Encode each frame
 // number in two grayscale pixels and count only what reached the output.
 #define main projector_main
-#include "../projector/spinproj.c"
+#include "../projector/player.c"
 #undef main
 #include <assert.h>
 

@@ -8,13 +8,13 @@
 | Дата | |
 | Raspberry (модель, ОЗУ) | |
 | Проектор, разрешение, частота | |
-| SpinPi / SpinScreen / SpinProj | |
+| Версии службы на Raspberry Pi, прошивки ESP32 и плеера | |
 | Колба, мотор, передача | |
 
 ## 6.1. Проектор без мотора
 
 ```bash
-sudo systemctl stop spinpi && sudo /opt/spinpi/spinproj bench --rt --cpu 3 --seconds 60; sudo systemctl start spinpi
+sudo systemctl stop spinprinter && sudo /opt/spinprinter/player bench --rt --cpu 3 --seconds 60; sudo systemctl start spinprinter
 ```
 
 | поле строки RESULT | норма | замер |

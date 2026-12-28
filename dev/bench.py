@@ -3,14 +3,13 @@
 
     python3 dev/bench.py
 
-Откроются:
-  * окно «экран»: настоящий экран принтера. Стрелки = джойстик: ↑ ↓ по списку, → или Enter = OK,
-    ← или Esc = назад (окно с отладочной панелью: virtual_esp --panel);
-  * окно «проектор»: что SpinProj показал бы на проекторе (кадр по углу колбы);
-  * страница принтера в браузере (как http://spinprinter.local на настоящем принтере).
+В окне «Экран принтера» открывается меню прошивки, в окне «Проектор» виден кадр
+для текущего угла колбы. В браузере откроется страница принтера.
 На виртуальной флешке лежат тестовые видео. Стрелка в углу проекции показывает угол кадра.
 
-Остановить: Ctrl+C в этом терминале.
+↑ и ↓ перемещают курсор, → или Enter подтверждают выбор, ← или Esc возвращают назад.
+Для отладочной панели запусти virtual_esp --panel. Чтобы завершить работу, нажми Ctrl+C
+в этом терминале.
 """
 import argparse
 import os
@@ -30,7 +29,7 @@ def main():
     ap.add_argument("--port", type=int, default=0, help="порт страницы (по умолчанию первый свободный с 8080)")
     a = ap.parse_args()
 
-    common.say("собираю SpinProj и виртуальный ESP32")
+    common.say("собираю плеер проектора и эмулятор ESP32")
     common.build()
     usb = os.path.join(common.WORK, "usb")
     common.make_videos(usb, only=[v[0] for v in common.VIDEOS[:2]])
@@ -44,7 +43,7 @@ def main():
     url = f"http://localhost:{port}"
     time.sleep(1.5)
     if pi.poll() is not None:
-        sys.exit("SpinPi не запустился, смотри " + logf.name)
+        sys.exit("Служба принтера не запустилась. Подробности в " + logf.name)
     common.say("страница принтера:", url)
     common.say("журнал:", logf.name)
     if not a.no_browser:

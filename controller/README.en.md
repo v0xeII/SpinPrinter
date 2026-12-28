@@ -30,7 +30,7 @@ sudo bash controller/make_sd_card.sh
 ```
 It finds the card, asks you to type "yes" and your Wi-Fi, wipes the card, writes Raspberry Pi OS Lite
 64-bit, sets up SSH login with this computer's key and keeps the screen black. The Raspberry Pi installs
-the printer service and SpinProj by itself on the first start (10–20 minutes, needs internet).
+the printer service and projector player on first boot. This takes 10–20 minutes and needs internet.
 
 **Any OS:**
 1. **Raspberry Pi Imager** → your Raspberry model → **Raspberry Pi OS Lite (64-bit)** → settings: hostname
@@ -85,7 +85,7 @@ One file per print: a plain stored (uncompressed) ZIP with `spin.json` (metadata
 The printer:
 - checks `spin.json` (format, version) and the video's SHA-256; a broken file is refused on
   upload and shown with its error when it is on a stick;
-- unpacks the video once into `/var/lib/spinpi/spin/` (stick files too) and shows the preview on
+- unpacks the video once into `/var/lib/spinprinter/spin/` (stick files too) and shows the preview on
   the page and in the print sheet;
 - takes the turns and tolerance from `plan` (as before from the MP4 tag or `name.spin.json`), and
   `frames_per_rev`, `frame0_angle_deg` and `rotation` from `video`;
@@ -100,7 +100,7 @@ The "Printer profile" card on the page holds what the slicer needs for its maths
 projector irradiance and contrast, vial diameter, wall and glass, motor gear and direction.
 The projector reports its resolution and refresh rate. Fitting supplies the width and offset.
 Before calibration, these fields are `null` in `GET /api/printer`. The profile lives in
-`settings.json` and has a stable `id` (`spinpi-…`).
+`settings.json` and has a stable `id`.
 
 The print log (`GET /api/history`) keeps the file, the plan, the turns really used, the exposure
 correction, the resin and the "how did it come out" answer, so the slicer can tune the resin's dose.
@@ -150,25 +150,29 @@ You can stop a print from the web page or the printer screen.
 Every 10 s the Raspberry sends the screen (Settings → System) its IP, Wi-Fi signal, CPU temperature,
 free space on the card and the USB stick, the number of prints and the **projector hours**. The hours
 count while HDMI sees the projector (many projectors keep the LED on even for a black picture) and
-are kept in `/var/lib/spinpi/settings.json` (`projector_s`). Nothing of this is sent during a print.
+are kept in `/var/lib/spinprinter/settings.json` (`projector_s`). Nothing of this is sent during a print.
 
 **Updates over the air** (the same page, "Check for updates" → "Update to …"): the Raspberry Pi asks GitHub
 for the latest release (`github.com/<repo>/releases/latest`), downloads the release's board firmware to
-`/var/lib/spinpi/fw` and, if it fits the board, writes it with `esptool` (the app only, from 0x10000).
+`/var/lib/spinprinter/fw` and, if it fits the board, writes it with `esptool` (the app only, from 0x10000).
 Then it starts the release's `get.sh` as a job of its own (`systemd-run --unit=spinprinter-update`,
-`SPINPRINTER_NO_REBOOT=1`): the install restarts the `spinpi` service, and the updated service says on the screen how it
+`SPINPRINTER_NO_REBOOT=1`): the install restarts the `spinprinter` service, and the updated service says on the screen how it
 went. Log: `/var/log/spinprinter-update.log`. State: `GET /api/state` → `update`. Needs the internet,
 root (the service is root anyway) and `esptool` (`sudo apt install esptool`, `install.sh` does it).
 
 **Update firmware** appears when the root of a USB stick contains a compatible image
-(`spinscreen*.bin`, `board.ino.bin` or `board.ino.merged.bin`).
+(`firmware*.bin`, `board.ino.bin` or `board.ino.merged.bin`).
 The `firmware` field in `GET /api/state` reports progress and errors.
 
 ## Troubleshooting
-- Logs: `journalctl -u spinpi -f` · restart: `sudo systemctl restart spinpi`
+
+These commands assume a new installation. An offline update of an older card keeps
+the existing service name and file paths.
+
+- Logs: `journalctl -u spinprinter -f` · restart: `sudo systemctl restart spinprinter`
 - Projector resolution: `--projector auto` (default; asks the HDMI) or e.g. `--projector 1280x800` in
-  `/etc/systemd/system/spinpi.service`, then `sudo systemctl daemon-reload && sudo systemctl restart spinpi`.
-- Can the Raspberry keep up: `sudo systemctl stop spinpi && sudo /opt/spinpi/spinproj bench --rt --cpu 3`.
+  `/etc/systemd/system/spinprinter.service`, then `sudo systemctl daemon-reload && sudo systemctl restart spinprinter`.
+- Can the Raspberry keep up: `sudo systemctl stop spinprinter && sudo /opt/spinprinter/player bench --rt --cpu 3; sudo systemctl start spinprinter`.
 
 ## For developers: HTTP API
 
@@ -177,7 +181,7 @@ The `firmware` field in `GET /api/state` reports progress and errors.
 | `PUT /api/files/<name>` | upload a `.spin` or a video (body = the file): `curl -T part.spin http://spinprinter.local/api/files/part.spin`. Answer `{"ok":true,"name":…,"info":…}`; a broken `.spin` → 400 `{"ok":false,"error":…}` |
 | `GET /api/files` | the library (`id`: `lib/…` uploaded, `usb/…` on a stick): `format` (`spin`/`video`), frames, fps, rpm, `plan`, `plan_revs`, `tolerance_pct`, `rotation`, `frames_per_rev`, `frame0_angle_deg`, `reversed`, `other_printer`, `warnings`, `resin`, `preview`, `error` |
 | `GET /api/thumb?id=…` | the picture (PNG from the `.spin` or a JPEG frame of the video) |
-| `GET /api/printer` | printer profile: `id`, `name`, `projector` (`width`, `height`, `hz`, `irradiance_mw_cm2`, `contrast`), `vial` (`diameter_mm`, `wall_mm`, `n_glass`), `calibration` (`offset_px`, `center_offset_px`, `vial_width_px`), `motor` (`gear`, `direction`), `software`; unknown = `null` |
+| `GET /api/printer` | printer profile: `id`, `name`, `projector` (`width`, `height`, `hz`, `irradiance_mw_cm2`, `contrast`), `vial` (`diameter_mm`, `wall_mm`, `n_glass`), `calibration` (`offset_px`, `center_offset_px`, `vial_width_px`), `motor` (`gear`, `direction`), `software.controller`, `software.firmware`; unknown = `null` |
 | `POST /api/printer` `{"name":"Lab","vial_diameter_mm":25,"motor_dir":"cw_from_top"}` | edit the profile (also `irradiance_mw_cm2`, `contrast`, `vial_wall_mm`, `vial_n`, `motor_gear`; `null` = unknown) |
 | `GET /api/history` | `{"printer_id":…,"factor":…,"prints":[…]}`: every print with `file`, `plan`, `plan_revs`, `revs`, `factor`, `exposure_pct`, `resin`, `result` (under / ok / over / null), `factor_after` |
 | `POST /api/print` `{"id":"lib/print.mp4","revs":6,"factor":1.05,"per_job":true,"delay_s":3}` | Start printing at 105% exposure for this job only. Without `revs`, the controller calculates turns or uses the default. A speed above the limit returns `ok:false` and `error`. |
@@ -238,7 +242,7 @@ Fitting stays open for adjustment. A print or pending confirmation blocks a new 
 The page and API require no password. Anyone who can reach the printer over the network can control it.
 
 **mDNS:** the printer announces itself as `_spinprinter._tcp` (port 80) with TXT `name`, `id`, `api=1`,
-`path=/api/printer`. `spinpi.py` writes the service file `/etc/avahi/services/spinprinter.service`
+`path=/api/printer`. `server.py` writes the service file `/etc/avahi/services/spinprinter.service`
 itself (the installer puts a first copy there). From a PC: `avahi-browse -rt _spinprinter._tcp`.
 
 **Tests without a Raspberry:** `python -m unittest discover tests` (Windows, Mac, Linux; no ESP, no ffmpeg needed).

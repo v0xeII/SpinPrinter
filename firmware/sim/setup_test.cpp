@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "qrcodegen.h"
 
 static uint16_t pixels[320 * 240];
 static Canvas canvas(320, 240, pixels);
@@ -395,7 +396,85 @@ static void wifiSetup() {
   EXPECT(nullptr);
 }
 
-static int localScans, localJoins;
+static int localScans, localJoins, sharedKeys;
+static void checkConnectCode(const char* payload) {
+  uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(8)], code[sizeof tmp];
+  assert(qrcodegen_encodeText(payload, tmp, code, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true));
+  int modules = qrcodegen_getSize(code), scale = 132 / (modules + 8);
+  int side = (modules + 8) * scale;
+  assert(scale >= 3);
+  // Check the actual symbol and all four quiet zones, including across LCD strip boundaries.
+  for (int y = 0; y < side; ++y) {
+    for (int x = 0; x < side; ++x) {
+      bool dark = qrcodegen_getModule(code, x / scale - 4, y / scale - 4);
+      uint16_t pixel = pixels[(104 - side / 2 + y) * 320 + 76 - side / 2 + x];
+      assert(pixel == (dark ? hex(0x170910) : hex(0xFFFFFF)));
+    }
+  }
+}
+
+static void shareSetup() {
+  // Start at Print. The controller's offline URL must not suppress the AP QR.
+  ui_line("URL http://127.0.0.1", nowMs);
+  assert(!ui_pi_address());
+  auto home = steadyFrame("home");
+  ui_access_point("Spin-AB0123", "ABCDEF234567", false);
+  assert(home == steadyFrame("home with AP"));
+  keys({K_DOWN, K_OK});
+  auto join = steadyFrame("join AP");
+  checkConnectCode("WIFI:T:WPA;S:Spin-AB0123;P:ABCDEF234567;;");
+  ui_access_point("Spin-AB0123", "ABCDEF234567", true);
+  assert(join != steadyFrame("web QR"));
+  checkConnectCode("http://192.168.4.1/");
+  ui_access_point("Spin-AB0123", "ABCDEF234567", false);
+  assert(join == steadyFrame("disconnected AP"));
+  ui_station("Workshop", "192.0.2.6", true);
+  ui_line("URL http://192.0.2.99", nowMs);
+  assert(ui_pi_address());
+  steadyFrame("station takes priority");
+  checkConnectCode("http://192.0.2.6");
+  ui_access_point("", "", false);
+  keys({K_BACK, K_UP});
+  assert(home == steadyFrame("home with station"));
+  ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
+  keys({K_DOWN, K_OK, K_BACK});  // cancelled sharing
+  EXPECT(nullptr);
+  keys({K_OK, K_OK});
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 85 1 0 Other", nowMs);
+  ui_line("WIFI END", nowMs);
+  frames(600);
+  EXPECT(nullptr);
+  assert(!sharedKeys);
+  keys({K_OK, K_OK});
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 99 0 0 Workshop", nowMs);  // never downgrade to open
+  ui_line("WIFI END", nowMs);
+  frames(600);
+  EXPECT(nullptr);
+  assert(!sharedKeys);
+  keys({K_OK, K_OK});
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 90 1 0 Other", nowMs);
+  ui_line("WIFI AP 1 76 1 0 Workshop", nowMs);
+  ui_line("WIFI END", nowMs);
+  EXPECT("EV WIFI JOIN 1 3131313131313131");
+  assert(sharedKeys == 1);
+  ui_line("WIFI OK 192.0.2.55", nowMs);
+  frames(600);
+  keys({K_UP, K_OK});
+  EXPECT("EV UPDCHECK");
+  ui_line("UPD AVAIL 0.8.15", nowMs);
+  keys({K_OK, K_OK});
+  EXPECT("EV UPDATE");
+  ui_line("UPD IDLE", nowMs);
+  keys({K_BACK, K_BACK, K_UP, K_UP});
+  ui_station("", "", false);
+}
 static void radioSetup() {
   piPresent = false;
   keys({K_DOWN, K_OK, K_OK});  // no Pi or NetworkManager
@@ -440,11 +519,18 @@ int main() {
     ++localJoins;
     assert(!strcmp(name, "Workshop") && mode == 1 && !strcmp(password, "11111111"));
   };
+  hal.shareWifi = [](const char* name, int mode, char* key) {
+    if (strcmp(name, "Workshop") || mode != 1) return false;
+    ++sharedKeys;
+    strcpy(key, "11111111");
+    return true;
+  };
   Settings settings{4.f, 0, 80, 16, 200, 6.f, 0, 1.f, HOME_CARD, 0};
   piPresent = false;
   ui_init(hal, settings, nowMs);
   frames(3200);
   radioSetup();
+  shareSetup();
   printSetup();
   projectorSettings();
   fitVial();

@@ -1,4 +1,4 @@
-"""Pretend to be the Raspberry Pi, from your PC, to test SpinScreen without a Pi.
+"""Pretend to be the Raspberry Pi, from your PC, to test the ESP32 without a Pi.
 
 The screen gets a video list, the QR code, a full fake print (spin-up, dark pause,
 turns, progress, "How did it come out?") - everything reacts like with the real Pi.
@@ -84,7 +84,7 @@ def reader():
         line = port.readline().decode("utf-8", "replace").strip()
         if not line or line.startswith("POS"):
             continue
-        if line not in ("PONG SpinScreen", "OK") and not line.startswith("PONG"):
+        if line != "OK" and not line.startswith("PONG"):
             print("ESP:", line)
         if line.startswith("EV "):
             on_event(line[3:])

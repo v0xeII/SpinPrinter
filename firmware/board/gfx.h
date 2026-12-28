@@ -1,4 +1,4 @@
-// SpinScreen: tiny anti-aliased graphics on an RGB565 framebuffer.
+// Tiny anti-aliased graphics on an RGB565 framebuffer.
 // Pure C++ (no Arduino), so the same code runs on the ESP32 and in the PC simulator.
 #pragma once
 #include <math.h>

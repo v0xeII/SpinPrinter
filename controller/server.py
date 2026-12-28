@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""SpinPi: the Raspberry Pi side of a SpinSlicer CAL printer.
+"""SpinPrinter controller for Raspberry Pi.
 
 * web page on http://<pi>/ : drop a SpinSlicer `.spin` file (or a plain video) from a phone or PC, press Print
 * SpinSlicer finds the printer by mDNS (_spinprinter._tcp), reads its profile (GET /api/printer),
   uploads `.spin` files (PUT /api/files/<name>.spin) and reads the print log (GET /api/history)
 * USB stick: plug it into the Pi, its videos appear on the printer screen and the web page
-* the projector shows the frame that belongs to the vial's angle (SpinProj, C program): the ESP
-  counts every motor step, SpinPi forwards the angle 20 times a second, SpinProj puts up the
+* the projector shows the frame that belongs to the vial's angle (C player): the ESP
+  counts every motor step, the controller forwards the angle 20 times a second, the player puts up the
   right frame on every vsync. Nothing can drift. (--engine mpv: the old way, video by time,
   mpv's speed nudged to follow the motor)
-* talks to the SpinScreen ESP32 over USB: video list, print settings, progress, the QR code
+* talks to the ESP32 over USB: video list, print settings, progress, the QR code
 * projector calibration: centering offset (applied to every print) and vial width
 
-Only needs: python3, python3-serial, ffmpeg (ffprobe), spinproj (or mpv). See install.sh.
+Only needs: python3, python3-serial, ffmpeg (ffprobe), the projector player (or mpv). See install.sh.
 """
 import argparse
 import glob
@@ -42,17 +42,17 @@ except ImportError:  # still serve the web page without the ESP
     serial = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "0.8.13"
+VERSION = "0.8.14"
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 SPIN_EXT = ".spin"  # SpinSlicer's one-file print: a stored ZIP with spin.json, video.mp4, preview.png
 PRINT_EXT = VIDEO_EXT + (SPIN_EXT,)
-SPIN_VERSION = 1  # the newest .spin version this SpinPi reads
+SPIN_VERSION = 1  # the newest .spin version this controller reads
 API_VERSION = 1
-# what this SpinPi can do, in GET /api/printer: a slicer checks before it relies on it
+# what this controller can do, in GET /api/printer: a slicer checks before it relies on it
 #   confirm  POST /api/print {"confirm": true} waits for a yes on the printer's screen (0.8.0)
 #   job_seq  /api/state: job.seq and request.job_seq tell which print is which (0.8.2)
 FEATURES = ["confirm", "job_seq"]
-ASK_FIRMWARE = (0, 8, 0)  # the first SpinScreen that shows "Print?" (ASK)
+ASK_FIRMWARE = (0, 8, 0)  # the first firmware that shows "Print?" (ASK)
 ROTATIONS = ("ccw_from_top", "cw_from_top")
 
 
@@ -120,7 +120,9 @@ class Lines:
         return out
 
 
-PONG_RE = re.compile(r"PONG SpinScreen ([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.]+)?)$")
+# Identifier shared with already installed firmware and the USB image checker.
+USB_PONG = "PONG SpinScreen "
+PONG_RE = re.compile(re.escape(USB_PONG) + r"([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.]+)?)$")
 # board_sig() has 20 fields. The backlight and motor enable can be unwired (-1).
 PINS_FORMAT = r"SPINPINS ((?:[0-9]+,){5}(?:-1|[0-9]+)(?:,[0-9]+){13},(?:-1|[0-9]+))"
 PINS_RE = re.compile(PINS_FORMAT + r"( nvs)?$")
@@ -251,7 +253,7 @@ class PrinterWeb:
 
 
 class Esp:
-    """Line protocol over the USB cable (see SpinScreen README). Every ESP port is tried in turn
+    """Line protocol over the USB cable (see firmware/README.md). Every ESP port is tried in turn
     until one answers PING, and if the ESP goes quiet the search starts again."""
 
     SILENT_S = 3.0  # no PONG for this long: not (or no longer) the ESP's port
@@ -583,11 +585,11 @@ class Projector:
         self.cmd("stop")
 
 
-# =============================================================================== SpinProj (projector by angle)
+# =============================================================================== the player (projector by angle)
 class AngleProjector:
-    """SpinProj runs for the whole life of the service; we talk to it over its stdin/stdout.
+    """The player runs for the whole life of the service; we talk to it over its stdin/stdout.
 
-    Black whenever nothing else is asked for. If SpinPi dies, SpinProj sees its stdin close and
+    Black whenever nothing else is asked for. If the controller dies, the player sees its stdin close and
     goes black; if the angle stops coming for 0.3 s while the light is on, it goes black by itself.
     """
 
@@ -612,13 +614,13 @@ class AngleProjector:
             self.proc = subprocess.Popen(self.cmdline, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                          bufsize=1, encoding="utf-8", errors="replace")
         except OSError as e:
-            self.ok, self.err = False, f"spinproj: {e}"
+            self.ok, self.err = False, f"projector: {e}"
             log("projector:", self.err)
             return
         ready = threading.Event()
         threading.Thread(target=self._read, args=(self.proc, ready), daemon=True).start()
         if not ready.wait(5):
-            log("projector: spinproj did not say READY", self.err)
+            log("projector: player did not say READY", self.err)
 
     def _read(self, proc, ready):
         for line in proc.stdout:
@@ -628,7 +630,7 @@ class AngleProjector:
                 p = rest.split()
                 self.ok, self.err, self.hz = True, "", float(p[3])
                 self.size = (int(p[1]), int(p[2]))
-                log("projector: spinproj", rest)
+                log("projector:", rest)
                 ready.set()
             elif word == "PONG" and self.proc is proc:
                 self.image_ping.set()
@@ -645,8 +647,8 @@ class AngleProjector:
         self.events.put(("ERR", "пропала связь с проектором"))
         if self.proc is proc:
             self.ok, self.stat = False, None
-            self.err = self.err or "spinproj stopped"
-        log("projector: spinproj exited", proc.wait())
+            self.err = self.err or "projector stopped"
+        log("projector: player exited", proc.wait())
         ready.set()
         time.sleep(3)  # e.g. no projector on HDMI yet: try again
         with self.lock:
@@ -675,7 +677,7 @@ class AngleProjector:
         return self.send("IMAGE " + path)
 
     def image_ready(self):
-        # IMAGE has no success reply. SpinProj handles stdin in order, so by PONG a
+        # IMAGE has no success reply. The player handles stdin in order, so by PONG a
         # failed IMAGE has already put its ERR in the queue. Only static targets wait.
         self.image_ping.clear()
         return self.send("PING") and self.image_ping.wait(0.5)
@@ -709,7 +711,7 @@ def write_pgm(path, w, h, row_fn):
 
 
 def _target_file(root, name, w, h, line):
-    # SpinProj reads asynchronously. Every edit replaces a single complete
+    # The player reads asynchronously. Every edit replaces a single complete
     # picture, so dragging the handles never fills the card with test files.
     directory = os.path.join(root, "patterns")
     os.makedirs(directory, exist_ok=True)
@@ -882,14 +884,14 @@ def _num(v, positive=False):
 
 
 def check_spin_meta(meta, names=None):
-    """Raise SpinError unless spin.json describes a print this SpinPi can do. Unknown fields are fine."""
+    """Raise SpinError unless spin.json describes a print this controller can do. Unknown fields are fine."""
     if not isinstance(meta, dict) or meta.get("format") != "spin":
         raise SpinError("это не файл .spin (нет format: spin)")
     v = meta.get("version")
     if not isinstance(v, int) or isinstance(v, bool) or v < 1:
         raise SpinError("в spin.json нет версии формата")
     if v > SPIN_VERSION:
-        raise SpinError(f"файл .spin версии {v}, этот SpinPi читает до {SPIN_VERSION}: обнови SpinPi")
+        raise SpinError(f"Файл .spin версии {v}. Принтер поддерживает до {SPIN_VERSION}. Обнови ПО на Raspberry Pi.")
     video = meta.get("video")
     if not isinstance(video, dict):
         raise SpinError("в spin.json нет раздела video")
@@ -976,7 +978,7 @@ def extract_spin(path, dst):
 
 
 def spin_plan(meta):
-    """spin.json -> the flat plan SpinPi already knows from the MP4 tag and <name>.spin.json."""
+    """spin.json -> the flat plan the controller already knows from the MP4 tag and <name>.spin.json."""
     v = meta.get("video") or {}
     plan = dict(meta.get("plan") or {})
     plan["format"] = "spin"
@@ -995,7 +997,7 @@ def spin_plan(meta):
         if _num(width, positive=True):
             plan["vial_width_px"] = width
     # the centering shift the slicer already put into the frames. video.offset_px since SpinSlicer
-    # 0.9; before, the same number sat in printer.projector.offset_px (and SpinPi shifted it again)
+    # 0.9; before, the same number sat in printer.projector.offset_px (and the controller shifted it again)
     baked = v.get("offset_px")
     if baked is None and isinstance(pr, dict) and isinstance(pr.get("projector"), dict):
         baked = pr["projector"].get("offset_px")
@@ -1038,6 +1040,12 @@ def safe_name(name):
     return name
 
 
+def screen_text(value, limit=60):
+    """Keep each field on one serial line and cut only at a UTF-8 character boundary."""
+    clean = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return clean.encode("utf-8", "replace")[:limit].decode("utf-8", "ignore")
+
+
 def probe(path):
     """frames, fps, width, height of a video (ffprobe)."""
     try:
@@ -1067,7 +1075,7 @@ class Library:
     """Prints uploaded over Wi-Fi ("lib/<name>") + prints on USB sticks ("usb/<stick>/<path>").
 
     A print is a plain video or a .spin file. The video inside a .spin is unpacked once into
-    spin/<hash>/ (SpinProj and ffprobe need a plain file), also for .spin files on a USB stick."""
+    spin/<hash>/ (the player and ffprobe need a plain file), also for .spin files on a USB stick."""
 
     def __init__(self, root, usb_dirs_fn):
         self.root = os.path.join(root, "prints")
@@ -1183,6 +1191,13 @@ class Library:
     def _entry(self, fid, path, source):
         m = self._info(fid, path)
         name = os.path.basename(path)
+        # A stick mounted by another service may already have lost the Cyrillic
+        # letters. Use the job title for display only. The file ID stays intact.
+        if source == "usb" and m.get("format") == "spin" and ("?" in name or "\ufffd" in name):
+            title = m.get("title")
+            if isinstance(title, str) and title.strip():
+                title = " ".join(title.split())
+                name = title if title.lower().endswith(SPIN_EXT) else title + SPIN_EXT
         d = {k: v for k, v in m.items() if k not in ("key", "video")}
         d.update(id=fid, name=name, source=source)
         d.setdefault("format", "video")
@@ -1303,9 +1318,9 @@ class Library:
 
 # =============================================================================== USB sticks
 class UsbWatcher:
-    """Mounts USB sticks read-only under /mnt/spinpi-usb/<dev> (Pi OS Lite does not automount)."""
+    """Mounts USB sticks read-only under /mnt/spinprinter-usb/<dev> (Pi OS Lite does not automount)."""
 
-    def __init__(self, base="/mnt/spinpi-usb", extra_dirs=()):
+    def __init__(self, base="/mnt/spinprinter-usb", extra_dirs=()):
         self.base = base
         self.extra = list(extra_dirs)
         self.mounted = {}  # dev -> mountpoint
@@ -1328,6 +1343,20 @@ class UsbWatcher:
             out += parts or [name]
         return out
 
+    @staticmethod
+    def _mount_options(device):
+        # Some Pi kernels default to a single-byte charset on FAT. Conversion
+        # has to happen at mount time, before listdir() gets "????.spin".
+        options = "ro,noatime"
+        try:
+            probe = subprocess.run(["blkid", "-p", "-s", "TYPE", "-o", "value", device],
+                                   capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return options
+        if probe.returncode == 0:
+            options += {b"vfat": ",utf8=1", b"exfat": ",iocharset=utf8"}.get(probe.stdout.strip(), "")
+        return options
+
     def _run(self):
         os.makedirs(self.base, exist_ok=True)
         while True:
@@ -1335,7 +1364,8 @@ class UsbWatcher:
             for dev in present - set(self.mounted):
                 mp = os.path.join(self.base, dev)
                 os.makedirs(mp, exist_ok=True)
-                r = subprocess.run(["mount", "-o", "ro,noatime", f"/dev/{dev}", mp], capture_output=True, text=True)
+                device = f"/dev/{dev}"
+                r = subprocess.run(["mount", "-o", self._mount_options(device), device, mp], capture_output=True)
                 if r.returncode == 0:
                     self.mounted[dev] = mp
                     log("USB: mounted", dev)
@@ -1422,7 +1452,7 @@ class Printer:
     """Exposure = a whole number of turns, ended exactly on the turn boundary.
 
     The video plays at its own frame rate (every frame the same time on screen) and the
-    motor is the slave: SpinPi trims the motor speed so the vial angle follows the video.
+    motor is the slave: the controller trims the motor speed so the vial angle follows the video.
     Faults (ESP silent, motor off speed, video stalled) switch the light off at once.
     """
 
@@ -1443,7 +1473,7 @@ class Printer:
             prof.setdefault(k, v)
         self.settings["profile"] = prof
         if not self.settings.get("printer_id"):  # made once, stays for the life of the SD card
-            self.settings["printer_id"] = "spinpi-" + uuid.uuid4().hex[:8]
+            self.settings["printer_id"] = "printer-" + uuid.uuid4().hex[:8]
             self.save_settings()
         self.settings.setdefault("printer_name", "")
         # the vial calibration was really made (on the screen, the page or from the slicer): until
@@ -1574,7 +1604,7 @@ class Printer:
         r = self.display_hz() / fps if fps else 0
         return r >= 1.0 - 1e-9 and abs(r - round(r)) < 0.02
 
-    # The light can only go off on a whole turn. With frames by angle (SpinProj) the speed is free, and
+    # The light can only go off on a whole turn. With frames by angle the speed is free, and
     # the dose of a turn grows with its time: the fraction the slicer asked for (5.35 turns) is made
     # up by turning a little slower (5 turns at 4.00 * 5 / 5.35 = 3.74 rpm), so the dose is the plan's.
     SPEED_TRIM = 0.20          # at most this far from the video's own speed
@@ -1698,7 +1728,9 @@ class Printer:
                             {"offset_px": None, "offset_x_px": None, "center_offset_px": None, "vial_width_px": None}),
             "motor": {"gear": p.get("motor_gear"), "direction": self.motor_dir},
             "exposure": {"factor": s["factor"]},
-            "software": {"spinpi": VERSION, "spinscreen": self.esp.version or None,
+            "software": {"controller": VERSION, "firmware": self.esp.version or None,
+                         # Older slicers use these keys to check on-device confirmation support.
+                         "spinpi": VERSION, "spinscreen": self.esp.version or None,
                          "engine": "angle" if self.angle_mode else "mpv"},
             "storage": {"free_gb": free_gb(self.data)},  # SpinSlicer checks there is room before sending
         }
@@ -1778,7 +1810,7 @@ class Printer:
         except PrintError as error:
             return str(error), None, None, None
         if p["reversed"] and not self.angle_mode:
-            return "видео для другого направления вращения: нужен движок angle (SpinProj)", None, None, None
+            return "Видео рассчитано на другое направление вращения. Нужен режим angle", None, None, None
         if not self.RPM_RANGE[0] <= p["rpm"] <= self.RPM_RANGE[1]:
             return "скорость должна быть от 1 до 30 об/мин", None, None, None
         if self.angle_mode:
@@ -1808,7 +1840,7 @@ class Printer:
             need = ".".join(map(str, ASK_FIRMWARE))
             return f"прошивка платы {self.esp.version} не спрашивает «Печатать?»: прошей плату {need} или новее"
         self.expire_request(replaced=True)
-        name = f["name"].encode("utf-8")[:60].decode("utf-8", "ignore")
+        name = screen_text(f["name"])
         lines = [f"ASK {int(p['revs'])} {int(round(p['time_s']))} {name}"]
         lines += [f"ASKW {w}"[:150] for w in self.ask_warnings(f, p)[:2]]
         self.request = {"state": "waiting_confirm", "id": fid, "name": f["name"], "revs": p["revs"],
@@ -1861,7 +1893,7 @@ class Printer:
         return {k: v for k, v in r.items() if k not in ("t", "args", "lines")} if r else None
 
     def ask_warnings(self, f, p):
-        """What the screen should say next to "Print?": only SpinPi knows these."""
+        """What the screen should say next to "Print?": only the controller knows these."""
         out = []
         if p.get("vial_mismatch"):
             out.append("После подгонки нужна новая нарезка")
@@ -1887,7 +1919,7 @@ class Printer:
 
     # ---- which way the vial turns, and the gear: one place
     # The board's screen sets them (Service → Motor, the wizard). Which way "DIR 0" turns the vial
-    # depends on how the motor is wired, so SpinPi keeps the real direction (motor_dir, also set on the
+    # depends on how the motor is wired, so the controller keeps the real direction (motor_dir, also set on the
     # web page) and follows every flip made on the screen: EV CFG DIR <0|1> GEAR <g>, and the GET answer.
     def board_hello(self):
         """What a freshly (re)started board has to hear besides the greeting."""
@@ -1962,7 +1994,7 @@ class Printer:
         self.state, self.msg = "wait", ""  # busy from this moment, not from when the thread runs
         self.stop_flag.clear()
         self.stop_reason = ""
-        threading.Thread(target=self._run_angle if self.angle_mode else self._run, name="spinpi-job",
+        threading.Thread(target=self._run_angle if self.angle_mode else self._run, name="printer-job",
                          daemon=True).start()
         return None
 
@@ -2238,17 +2270,17 @@ class Printer:
         every = self.lib.list()
         good = [f for f in every if f.get("rpm") and not f.get("error")]
         bad = [f for f in every if f.get("error")]  # shown greyed with why, not silently left out
-        files = (good + bad)[:32]  # SpinScreen keeps 32
+        files = (good + bad)[:32]  # the ESP32 keeps 32
         self.esp_list = [f["id"] for f in files]
         s, e = self.settings, self.esp
         e.send(f"FL BEGIN {len(files)} {100 * (s['factor'] - 1):.0f} {s['delay_s']:.0f} {int(s['default_revs'])} "
                f"{1 if self.angle_mode else 0} {len(good) + len(bad)}")  # speed makes up a fraction; all files
         for i, f in enumerate(files):
             if f.get("error"):  # rpm 0 = cannot be printed; the name carries the reason
-                why = f"{f['name']}: {f['error']}".encode("utf-8")[:150].decode("utf-8", "ignore")
+                why = screen_text(f"{f['name']}: {f['error']}", 63)
                 e.send(f"FL {i} 0.00 {1 if f['source'] == 'usb' else 0} -1.00 -1.0 0.000 0 {why}")
                 continue
-            name = f["name"].encode("utf-8")[:60].decode("utf-8", "ignore")
+            name = screen_text(f["name"])
             plan = (f["plan_revs"] * self.resin_factor(f)) if f.get("plan_revs") else -1
             tol = f.get("tolerance_pct") or -1
             cadence = self.plan_for(f)["cadence_ok"]
@@ -2407,7 +2439,7 @@ class Printer:
         for line in lines or ["SHAPE -"]:
             self.esp.send(line)
 
-    # ---- the Raspberry itself: what the System page shows, counters, the board's firmware
+    # ---- the Raspberry Pi service: what the System page shows, counters, the board's firmware
     def tick_counters(self):
         """Adds the projector's on-time; saved every 5 minutes (not every 10 s: the SD card)."""
         self.settings["projector_s"] = float(self.settings.get("projector_s") or 0) + self.warm.take_on_s()
@@ -2470,7 +2502,7 @@ class Printer:
     # ---- updates over the air (Settings → System → "Check for updates")
     def check_updates(self, latest=None, fetch=None):
         """EV UPDCHECK: asks GitHub for the latest release. The Raspberry needs it when it is newer than
-        this SpinPi; the board when it is newer than its firmware and the release's firmware fits it
+        this controller; the board when it is newer than its firmware and the release's firmware fits it
         (downloaded here to check). Tells the screen: UPD AVAIL <version> / UPD NONE / UPD ERR <why>."""
         if self.busy():
             self.esp.send("UPD ERR Сначала дождись конца печати")
@@ -2491,7 +2523,7 @@ class Printer:
             have = version_tuple(self.esp.version)
             if new and have and new > have:
                 os.makedirs(os.path.join(self.data, "fw"), exist_ok=True)
-                path = os.path.join(self.data, "fw", f"spinscreen-{tag}-merged.bin")
+                path = os.path.join(self.data, "fw", f"firmware-{tag}-merged.bin")
                 if not os.path.exists(path):
                     self.esp.send(f"UPD STEP Скачиваю прошивку {ver}…")
                     (fetch or download)(release_firmware_url(tag), path)
@@ -2527,8 +2559,8 @@ class Printer:
             self.esp.send("UPD NONE")
 
     def run_update(self, flash=None, run=None, watch=True):
-        """EV UPDATE: first the board's firmware (SpinPi writes it), then the Raspberry itself (get.sh of
-        the release, outside this service: its install restarts SpinPi)."""
+        """EV UPDATE: first the board's firmware (the controller writes it), then the Raspberry Pi service (get.sh of
+        the release, outside this service: its install restarts the controller)."""
         u = self.update
         with self.lock:
             if not u or self.busy() or self.optics or self.wifi_busy or self.upd_state["state"] == "updating":
@@ -2539,7 +2571,7 @@ class Printer:
                 self.upd_state = {"state": "error", "msg": self.fw_state.get("msg", "")}
                 self.esp.send("UPD ERR Прошивка платы не записана")
                 return
-            # the Raspberry still goes on: a newer SpinPi may write the board where this one could not
+            # the Raspberry still goes on: a newer controller may write the board where this one could not
             # ("Check for updates" again after it restarts)
             log("board firmware failed, updating the Raspberry anyway")
         if not u["pi"]:
@@ -2553,7 +2585,7 @@ class Printer:
         root = hasattr(os, "geteuid") and os.geteuid() == 0
         if not root and not run:
             self.upd_state = {"state": "error", "msg": "not root"}
-            self.esp.send("UPD ERR SpinPi запущен не от root")
+            self.esp.send("UPD ERR Службе нужны права root")
             return
         self.settings["update_pending"] = tag
         self.save_settings()
@@ -2570,7 +2602,7 @@ class Printer:
             threading.Thread(target=self._watch_update, daemon=True).start()
 
     def _watch_update(self):
-        """get.sh restarts SpinPi when it succeeds. Still here after it ended = it failed."""
+        """get.sh restarts the controller when it succeeds. Still here after it ended = it failed."""
         time.sleep(5)
         while True:
             r = subprocess.run(["systemctl", "is-active", "spinprinter-update"], capture_output=True, text=True)
@@ -2618,7 +2650,7 @@ class Printer:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
             self.proj.black()
             self.send_shape(j["id"])
-            e.send("FILE " + j["file"].encode("utf-8")[:60].decode("utf-8", "ignore"))
+            e.send("FILE " + screen_text(j["file"]))
             e.send(f"TURNS {j['revs']}")
             e.send(f"RPM {j['rpm']:.4f}")
             e.send("SPIN 1")
@@ -2684,19 +2716,23 @@ class Printer:
             self.wait = None
             self.save_settings()
 
-    # ---- the job thread, projector by angle (SpinProj)
-    def _feed_angles(self, done):
-        """Ask the ESP for the angle 20 times a second and hand it to SpinProj, for the whole job.
-        A lost answer is asked again at once (SpinProj keeps the light on from its own prediction
-        for up to SpinProj's ANGLE_LOST_NS, but no longer)."""
+    # ---- the job thread, projector by angle
+    def _feed_angles(self, done, feed_lock):
+        """Ask the ESP for the angle 20 times a second and hand it to the player, for the whole job.
+        A lost answer is asked again at once (the player keeps the light on from its own prediction
+        for up to ANGLE_LOST_NS, but no longer)."""
         while not done.is_set():
             p = self.esp.query_pos()
             if p:
                 a, rpm, at_speed, t_mid, rtt = p
-                self.last_pos = (a, rpm, at_speed, t_mid, time.monotonic())
-                self.motor_angle, self.motor_rpm = a, rpm
-                self.proj.angle(a, rpm, int(t_mid * 1e9), int(rtt * 1e9))
-                time.sleep(0.05)
+                # A position query can finish after the job has already gone dark.
+                with feed_lock:
+                    if done.is_set():
+                        return
+                    self.last_pos = (a, rpm, at_speed, t_mid, time.monotonic())
+                    self.motor_angle, self.motor_rpm = a, rpm
+                    self.proj.angle(a, rpm, int(t_mid * 1e9), int(rtt * 1e9))
+                done.wait(0.05)
             else:
                 time.sleep(0.005)  # no answer within 0.15 s: again now, not 50 ms later
 
@@ -2711,6 +2747,17 @@ class Printer:
         e, pr = self.esp, self.proj
         entry = self.history_entry(j, "angle")
         done = threading.Event()
+        feed_lock = threading.Lock()
+
+        def end_projection(stop):
+            # Finish an in-flight write before BLACK, without waiting for a USB reply.
+            with feed_lock:
+                done.set()
+            if stop:
+                pr.stop()
+            pr.black()
+            e.send("SPIN 0")
+
         try:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
             self.last_pos = None
@@ -2720,9 +2767,9 @@ class Printer:
                 log("the video turns the other way than the motor: frames go backwards")
             # unpacks while the motor spins up
             pr.load(j["path"], frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
-            threading.Thread(target=self._feed_angles, args=(done,), daemon=True).start()
+            threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
             self.send_shape(j["id"])
-            e.send("FILE " + j["file"].encode("utf-8")[:60].decode("utf-8", "ignore"))
+            e.send("FILE " + screen_text(j["file"]))
             e.send(f"TURNS {j['revs']}")
             e.send(f"RPM {j['rpm']:.4f}")
             e.send("SPIN 1")
@@ -2770,7 +2817,7 @@ class Printer:
             events_until_loaded()  # catch a projector failure during the dark pause
             if self.stop_flag.is_set():
                 raise InterruptedError
-            # 5) light: SpinProj shows frames by angle for exactly N turns, then goes black itself
+            # 5) light: the player shows frames by angle for exactly N turns, then goes black itself
             pr.arm(j["revs"])
             t_arm = time.monotonic()
             w, rest = None, ""
@@ -2788,8 +2835,7 @@ class Printer:
                 self.settings["display_fps"] = round(pr.hz, 3)
             result = self._watch_light(j, done)
             entry.update(result)
-            pr.black()
-            e.send("SPIN 0")
+            end_projection(stop=False)
             e.send("STATE DONE")
             self.state = "done"
             entry["drops"] = self.drops
@@ -2797,16 +2843,12 @@ class Printer:
             self.history.append(entry)
             self.save_history()
         except InterruptedError:
-            pr.stop()
-            pr.black()
-            e.send("SPIN 0")
+            end_projection(stop=True)
             e.send("STATE IDLE")
             self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
         except Exception as ex:  # noqa: BLE001
             log("print error:", ex, "| turn", j.get("turn"), "of", j.get("revs"))
-            pr.stop()
-            pr.black()
-            e.send("SPIN 0")
+            end_projection(stop=True)
             e.send(f"STATE ERROR {str(ex)[:40]}")
             self.state, self.msg = "error", str(ex)
         finally:
@@ -3234,7 +3276,7 @@ def part_shape(png, size=SHAPE_SIZE):
 
 
 # =============================================================================== the board's firmware
-# A firmware for the board comes from a USB stick (any spinscreen*.bin: your own build) or from a
+# A firmware for the board comes from a USB stick (firmware*.bin: your own build) or from a
 # GitHub release (Settings → System → "Check for updates" downloads it). It goes on only if it fits
 # the board's wiring:
 #  * a release build (SPINBUILD release, 0.8.5 on) takes the wiring the board keeps in its flash, so
@@ -3268,9 +3310,9 @@ def firmware_info(path, source):
             data = fh.read(16 << 20)
     except OSError:
         return None
-    m = re.search(rb"PONG SpinScreen ([0-9][0-9A-Za-z.+\-]*)", data)
+    m = re.search(re.escape(USB_PONG.encode()) + rb"([0-9][0-9A-Za-z.+\-]*)", data)
     if not m:
-        return None  # not a SpinScreen firmware
+        return None  # not printer firmware
     pins = IMAGE_PINS_RE.search(data)
     build = re.search(rb"SPINBUILD (\w+)\x00", data)
     merged = len(data) > APP_OFFSET + 24 and data[0x8000:0x8002] == b"\xaa\x50"  # a partition table at 0x8000
@@ -3297,7 +3339,8 @@ def firmware_files(usb_dirs):
     for d in usb_dirs:
         for p in sorted(glob.glob(os.path.join(d, "*.bin"))):
             name = os.path.basename(p).lower()
-            if "spinscreen" in name or name in ("board.ino.bin", "board.ino.merged.bin"):
+            if (name.startswith("firmware") or "spinscreen" in name or
+                    name in ("board.ino.bin", "board.ino.merged.bin")):
                 out.append(firmware_info(p, "usb"))
     return [i for i in out if i]
 
@@ -3341,7 +3384,7 @@ def flash_firmware(fw, port, timeout=240, run=None):
     with open(fw["path"], "rb") as fh:
         fh.seek(fw["app_offset"])
         app = fh.read(fw["app_len"])
-    tmp = os.path.join(tempfile.gettempdir(), f"spinscreen-app-{os.getpid()}.bin")
+    tmp = os.path.join(tempfile.gettempdir(), f"firmware-app-{os.getpid()}.bin")
     with open(tmp, "wb") as fh:
         fh.write(app)
     try:
@@ -3372,7 +3415,7 @@ def latest_release(timeout=15):
     """The tag of the latest release (github.com/<repo>/releases/latest redirects to .../tag/<tag>)."""
     import urllib.request
     req = urllib.request.Request(f"https://github.com/{REPO}/releases/latest", method="HEAD",
-                                 headers={"User-Agent": "SpinPi"})
+                                 headers={"User-Agent": "SpinPrinter"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         url = r.geturl()
     if "/releases/tag/" not in url:
@@ -3383,7 +3426,7 @@ def latest_release(timeout=15):
 def download(url, dst, timeout=60):
     import urllib.request
     tmp = dst + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "SpinPi"})
+    req = urllib.request.Request(url, headers={"User-Agent": "SpinPrinter"})
     with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as fh:
         shutil.copyfileobj(r, fh)
     os.replace(tmp, dst)
@@ -3391,11 +3434,13 @@ def download(url, dst, timeout=60):
 
 
 def release_firmware_url(tag):
-    return f"https://github.com/{REPO}/releases/download/{tag}/spinscreen-{tag}-merged.bin"
+    # Older tags only published the original update filename.
+    prefix = "firmware" if (version_tuple(tag.lstrip("v")) or ()) >= (0, 8, 14) else "spinscreen"
+    return f"https://github.com/{REPO}/releases/download/{tag}/{prefix}-{tag}-merged.bin"
 
 
 def raspberry_update_cmd(tag):
-    """Runs the release's get.sh outside the spinpi service (its install restarts spinpi), no reboot."""
+    """Runs the release's get.sh outside the service so the installer can restart it."""
     script = (f"curl -fsSL https://raw.githubusercontent.com/{REPO}/{tag}/controller/get.sh | "
               f"SPINPRINTER_REF={tag} SPINPRINTER_NO_REBOOT=1 bash >/var/log/spinprinter-update.log 2>&1")
     return ["systemd-run", "--unit=spinprinter-update", "--collect", "--quiet", "/bin/bash", "-c", script]
@@ -3411,7 +3456,7 @@ def avahi_service(name, printer_id, port):
                   (f"name={name}", f"id={printer_id}", f"api={API_VERSION}", "path=/api/printer"))
     return ("<?xml version=\"1.0\" standalone='no'?>\n"
             "<!DOCTYPE service-group SYSTEM \"avahi-service.dtd\">\n"
-            "<!-- written by SpinPi (spinpi.py) on every start: edits here are lost -->\n"
+            "<!-- generated by SpinPrinter on startup -->\n"
             "<service-group>\n"
             f"  <name replace-wildcards=\"yes\">{xml_escape(name)}</name>\n"
             "  <service>\n"
@@ -3594,6 +3639,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def end_headers(self):
+        # The AP dispatches each request locally or to the Pi. Advertise the
+        # requested close so browsers do not reuse that socket for Wi-Fi setup.
+        if self.close_connection and self.client_address[0] == "esp32":
+            self.send_header("Connection", "close")
+        super().end_headers()
+
     def _json(self, obj, code=200):
         b = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
@@ -3658,6 +3710,9 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         if u.path in ("/", "/index.html"):
             return self._file(os.path.join(HERE, "web", "index.html"), "text/html; charset=utf-8")
+        if u.path == "/api/wifi":
+            # Credentials are accepted only by the board on its own access point.
+            return self._json({"ap": False})
         if u.path == "/api/state":
             return self._json(a.printer.status())
         if u.path == "/api/files":
@@ -3675,7 +3730,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "keep-alive")
+            if not self.close_connection:
+                self.send_header("Connection", "keep-alive")
             self.end_headers()
             try:
                 while True:
@@ -3818,15 +3874,18 @@ class App:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=80)
-    ap.add_argument("--data", default="/var/lib/spinpi")
+    ap.add_argument("--data", default="/var/lib/spinprinter")
     ap.add_argument("--serial", default="", help="ESP serial port (default: auto)")
-    ap.add_argument("--projector", default="1280x800", help="projector resolution, or auto (SpinProj asks the HDMI)")
+    ap.add_argument("--projector", default="1280x800", help="projector resolution, or auto to detect the HDMI mode")
     ap.add_argument("--usb-dir", action="append", default=[], help="extra folder treated like a USB stick (tests)")
     ap.add_argument("--mpv-arg", action="append", default=[], help="extra mpv option, e.g. --mpv-arg=--vo=drm")
     ap.add_argument("--engine", default="angle", choices=["angle", "mpv"],
-                    help="angle: SpinProj shows frames by the vial angle (default); mpv: the old video player")
-    ap.add_argument("--spinproj", default="", help="path to spinproj (default: next to spinpi.py, then $PATH)")
-    ap.add_argument("--spinproj-arg", action="append", default=[], help="extra spinproj option, e.g. --spinproj-arg=--rt")
+                    help="angle: select frames by vial angle (default); mpv: play by time")
+    ap.add_argument("--player", default="", help="path to the projector player")
+    ap.add_argument("--player-arg", action="append", default=[], help="player option, e.g. --player-arg=--rt")
+    # A microSD update leaves the original systemd unit and executable in place.
+    ap.add_argument("--spinproj", dest="player", help=argparse.SUPPRESS)
+    ap.add_argument("--spinproj-arg", dest="player_arg", action="append", help=argparse.SUPPRESS)
     ap.add_argument("--hdmi", default="watch", choices=["watch", "ignore"],
                     help="ignore: do not look at the HDMI connector (tests on a PC)")
     ap.add_argument("--avahi-dir", default=AVAHI_DIR, help="where to put the mDNS service file ('' = do not)")
@@ -3838,13 +3897,14 @@ def main():
     app.usb = UsbWatcher(extra_dirs=args.usb_dir)
     app.lib = Library(args.data, app.usb.dirs)
     if args.engine == "angle":
-        exe = args.spinproj or next((p for p in (os.path.join(HERE, "spinproj"), "/usr/bin/spinproj")
-                                     if os.path.exists(p)), "spinproj")
-        app.proj = AngleProjector(exe, ["--size", args.projector] + args.spinproj_arg)
+        candidates = (os.path.join(HERE, "player"), os.path.join(HERE, "spinproj"),
+                      "/usr/lib/spinprinter/player", "/usr/bin/spinproj")
+        exe = args.player or next((p for p in candidates if os.path.isfile(p)), candidates[0])
+        app.proj = AngleProjector(exe, ["--size", args.projector] + args.player_arg)
         if args.projector == "auto" and app.proj.size:
             pw, ph = app.proj.size
     else:
-        app.proj = Projector(os.path.join("/tmp", f"spinpi-mpv-{os.getpid()}.sock"), args.mpv_arg, pw)
+        app.proj = Projector(os.path.join("/tmp", f"printer-mpv-{os.getpid()}.sock"), args.mpv_arg, pw)
     ref = {}
     app.esp = Esp(args.serial, lambda ev: ref["p"].on_esp_event(ev))
     app.warm = Warmup(watch=args.hdmi == "watch")
@@ -3872,7 +3932,7 @@ def main():
             url = f"http://{ip}" if args.port == 80 else f"http://{ip}:{args.port}"
             s = app.printer.settings
             g = [f"URL {url}", f"NET {wifi_name()}", f"HOST {host}.local", f"CAL {s['offset_px']} {s['vial_px']}",
-                 "UPD IDLE"]  # a fresh SpinPi: the screen's "Updating the Raspberry…" is over
+                 "UPD IDLE"]  # a fresh controller: the screen's "Updating the Raspberry…" is over
             # A slow probe started before JOIN must not overwrite the freshly announced QR address.
             with app.printer.lock:
                 changed = not app.printer.wifi_busy and app.esp.greeting is previous and g != previous
@@ -3901,7 +3961,7 @@ def main():
                     if app.esp.pins is None and app.esp.version:
                         app.esp.pins_asked = app.esp.version
                         app.esp.send("PINS")  # until it answers; firmware before 0.8.5: "ERR unknown command"
-                    app.esp.send(sys_line(pr.system_info()))
+                    app.esp.send(sys_line(pr.system_info()) + " ver=" + VERSION)
                     pr.refresh_firmware()
             except Exception as e:  # noqa: BLE001 - a broken sensor must not stop the rest
                 log("system info:", e)
@@ -3912,7 +3972,7 @@ def main():
     app.esp.web = PrinterWeb(app.esp.send, Handler)
     srv = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     srv.daemon_threads = True
-    log(f"SpinPi {VERSION} on port {args.port}, data in {args.data}, projector: {args.engine}")
+    log(f"SpinPrinter {VERSION} on port {args.port}, data in {args.data}, projector: {args.engine}")
     srv.serve_forever()
 
 

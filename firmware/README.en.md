@@ -1,5 +1,7 @@
 # Display and motor firmware
 
+Firmware: 0.8.14
+
 [Русский](README.md) · **English**
 
 The firmware supports an **ESP32-C3 SuperMini**, a **2.8″ ILI9341 240×320** display in
@@ -87,7 +89,7 @@ the pins stay the board's. A new board with nothing saved takes the release's pi
 written (from 0x10000): settings and pins in the board's flash stay. Rewired? Fix `config.h` and flash
 your own build from a computer.
 
-**Firmware from a USB stick.** Put a release image (`spinscreen*.bin`) or a local build
+**Firmware from a USB stick.** Put a release image (`firmware*.bin`) or a local build
 (`board.ino.bin` or `board.ino.merged.bin`) in the root of the stick. **Update firmware**
 appears for compatible images. The Raspberry Pi checks the `SPINPINS` string for local builds.
 
@@ -171,7 +173,8 @@ to 30 fps when the image is still or the board is busy. DMA transfers only the m
 
 ## Protocol with the Raspberry Pi (USB, 115200, text lines)
 
-At startup the board sends `READY SpinScreen 0.8.13 ili9341_240x320 320x240 encoder`.
+In USB messages, `<board>` stands for the board identifier and `<version>` for the firmware version.
+At startup the board sends `READY <board> <version> ili9341_240x320 320x240 encoder`.
 The `noscreen` suffix indicates an SPI setup or memory allocation failure. On the `TFT boot`
 line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backlight stays on.
 
@@ -249,16 +252,36 @@ SpinSlicer placement for odd widths.
 ### Wi-Fi
 
 The ESP32 supports open and WPA2/WPA3 Personal networks. Use a trusted network.
-Once it gets an IP, it saves the profile in NVS without additional encryption. The password
-stays on the ESP32. A failed attempt restores the last working profile.
+Once it gets an IP, it saves the profile in NVS without additional encryption. A failed attempt restores the last working profile.
+
+When both boards are offline, open **Connect** and scan the QR code to join the printer's
+`Spin-…` access point. Stay on that network even if your phone warns that it has no internet.
+A second code appears on the display. Scan it to open the [printer page](http://192.168.4.1/).
+
+With the Pi service connected over USB, you can upload jobs and monitor prints without a router.
+Without the Pi service, only Wi-Fi setup for the ESP32 is available.
+
+Choose **Connect to Wi-Fi** on the printer page to join your home network. Once the ESP32
+connects, the access point shuts down. Rejoin your home network on the phone and scan the
+new code under **Connect**.
+
+**Settings → System → Share Wi-Fi with Pi** asks for confirmation, then sends the key over USB
+only if the Pi sees the same SSID and security mode. The Pi needs Wi-Fi, NetworkManager and
+service 0.8.12 or later. For SSH, use the Pi address under **System → Network** with SSH enabled on the Pi.
+**System → Check for updates** installs both components without SSH if the Pi has internet access.
+An installed 0.8.12 or 0.8.13 service can also be [updated offline via microSD](../docs/OFFLINE_UPDATE.ru.md).
 
 With 0.8.13 or later on both boards the ESP32 sends `WEB?` over USB. After `WEB READY` it
 listens on port 80 and uses its own IP for the QR code. Up to three clients can reach the Pi's
 printer page and API. Frames carry data as `WEB id seq hex`, acknowledge it as `WEB id seq -`
-and close with `WEB id 0 -`. The ESP32 closes the port when the Pi stops responding.
+and close with `WEB id 0 -`. On the home network, the ESP32 closes the port when the Pi stops responding.
 The Pi handles `spinprinter.local` and needs its own internet connection for updates.
 
-The commands below apply only to **Wi-Fi Pi**.
+In access point mode the ESP32 serves the page and handles `/api/wifi` locally.
+It forwards the other API requests over USB. After editing `controller/web/index.html`,
+run `python firmware/tools/embed_web.py` from the project root and rebuild the firmware.
+
+Both **Wi-Fi Pi** and **Share Wi-Fi with Pi** use these commands.
 
 | Direction | Command | Meaning |
 |---|---|---|
@@ -287,7 +310,7 @@ The commands below apply only to **Wi-Fi Pi**.
 
 | Direction | Command | Meaning |
 |---|---|---|
-| Pi → ESP | `PING` | Reply `PONG SpinScreen 0.8.13`. |
+| Pi → ESP | `PING` | Reply `PONG <board> <version>`. |
 | Pi → ESP | `GET` | Settings in `CFG RPM … SPIN … DIR … MICRO … STEPS … GEAR … ACCEL … LANG …`. |
 | Pi → ESP | `MSG text` | Brief notification. |
 | Pi → ESP | `URL …` · `HOST …` · `NET …` | QR address, host name and Wi-Fi network. |

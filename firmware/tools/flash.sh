@@ -13,9 +13,9 @@ FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,FlashFreq=80,FlashSize=4M,
 PORT="${1:-$(ls /dev/serial/by-id/*Espressif* /dev/ttyACM* 2>/dev/null | head -1 || true)}"
 [ -n "$PORT" ] || { echo "Плата не найдена. Подключи ESP32 USB-кабелем (с данными, не только зарядка)."; exit 1; }
 echo "== собираю прошивку"
-"$CLI" "${CFG[@]}" compile --fqbn "$FQBN" --build-path "${TMPDIR:-/tmp}/spinscreen-build" board
+"$CLI" "${CFG[@]}" compile --fqbn "$FQBN" --build-path "${TMPDIR:-/tmp}/spinprinter-build" board
 echo "== прошиваю $PORT"
-if ! "$CLI" "${CFG[@]}" upload --fqbn "$FQBN" --input-dir "${TMPDIR:-/tmp}/spinscreen-build" -p "$PORT"; then
+if ! "$CLI" "${CFG[@]}" upload --fqbn "$FQBN" --input-dir "${TMPDIR:-/tmp}/spinprinter-build" -p "$PORT"; then
 	echo
 	echo "Не прошилось. Зажми BOOT, нажми и отпусти RESET, отпусти BOOT и запусти снова."
 	echo "Нет доступа к порту? Manjaro/Arch:  sudo usermod -aG uucp \$USER   Ubuntu:  sudo usermod -aG dialout \$USER  (и перезайти)"

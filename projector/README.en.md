@@ -3,10 +3,11 @@
 [Русский](README.md) · **English**
 
 A small C program. On every projector refresh (vsync) it puts up the frame that belongs to the
-vial's current angle. The ESP32 counts the angle from the motor steps, SpinPi forwards it 20 times a second.
+vial's current angle. The ESP32 estimates the angle from the motor steps.
+The service on the Raspberry Pi sends it to the player 20 times a second.
 
 ```
-ESP32 (motor steps) ──USB/UART──► SpinPi ──"A angle rpm time"──► SpinProj ──HDMI──► projector
+ESP32 (motor steps) ──USB──► Pi service ──"A angle rpm time"──► player ──HDMI──► projector
 ```
 
 The program predicts the angle at the next refresh. A missed vsync holds the previous frame
@@ -35,10 +36,13 @@ Needs gcc, make, liblz4 (Raspberry Pi OS: `sudo apt install liblz4-dev libdrm-de
 
 ## Measuring on the Raspberry
 
-Stop the SpinPi service, connect a projector or monitor over HDMI:
+Connect a projector or monitor over HDMI. Stop the printer service before the test and restart it afterwards.
+
 ```bash
-sudo spinproj bench --rt --cpu 3                      # synthetic CAL-like frames
-sudo spinproj bench --rt --cpu 3 --video print.mp4    # your real video
+sudo systemctl stop spinprinter
+sudo /opt/spinprinter/player bench --rt --cpu 3                      # synthetic CAL-like frames
+sudo /opt/spinprinter/player bench --rt --cpu 3 --video print.mp4    # your real video
+sudo systemctl start spinprinter
 ```
 It shows the memory for one turn, how many such frames fit in RAM, the milliseconds to unpack a
 frame, how even the vsyncs are and how many were missed. The last line `RESULT …` has all the numbers.
@@ -46,7 +50,7 @@ frame, how even the vsyncs are and how many were missed. The last line `RESULT �
 **Numbers from a PC say nothing about the Raspberry.** On the development PC a 1280×800 frame takes
 1.5–3 ms; on a Raspberry it will be slower (a Pi 3 more than a Pi 5). Only measuring tells how much.
 
-## Commands (stdin → SpinProj)
+## Player commands (stdin)
 
 | command | does |
 |---|---|
@@ -56,8 +60,8 @@ frame, how even the vsyncs are and how many were missed. The last line `RESULT �
 | `STOP` / `BLACK` | dark |
 | `IMAGE <file.pgm>` | a test picture (grid, center…) |
 | `OFFSET <px>` | shift the picture sideways (centering on the rotation axis) |
-| `PHASE <°>` | the angle that shows frame 0 (default 0; SpinPi sends `frame0_angle_deg` from the `.spin`) |
-| `REVERSE <0\|1>` | 1: the video was sliced for the other turning direction, frames go backwards (frame 0 stays at `PHASE`). SpinPi sends it before `LOAD` |
+| `PHASE <°>` | the angle that shows frame 0 (default 0, the service sends `frame0_angle_deg` from the `.spin`) |
+| `REVERSE <0\|1>` | 1: the video was sliced for the other turning direction, frames go backwards (frame 0 stays at `PHASE`). The service sends this command before `LOAD` |
 | `PING` / `QUIT` | |
 
 | reply (stdout) | when |

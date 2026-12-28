@@ -25,11 +25,11 @@ Changes:
   NVS hardware config and the `CONFIG` serial command go. The other panels (170x320,
   240x240, ILI9341, ST7735, GC9A01), buttons, the KY-040 encoder and the breadboard layout go.
   The UI lays out for 320x240 landscape and the joystick only.
-- The UART link to the Pi (4 wires) goes: USB only, in the firmware, SpinPi and the docs.
+- Remove the four-wire UART link. The firmware, Pi service and documentation support USB only.
 - Flasher: only "Flash". The screen step and `screen.js` go.
-- `SpinOS/` (untested Buildroot image) goes. Raspberry Pi OS + one command stays the only way.
+- Remove the untested Buildroot image. Keep the one-command installer for Raspberry Pi OS.
 - Empty skeleton folders `firmware/`, `pi/`, `system/` go.
-- README, INSTALL, SpinScreen README and the wiring picture describe this one setup (en + ru).
+- README, INSTALL, firmware README and the wiring picture describe this one setup (en + ru).
 
 ## 2. Print started from the slicer, confirmed on the printer
 
@@ -61,12 +61,12 @@ Last step "Print": two big buttons instead of the small link.
 
 ## 4. Prints that stop by themselves (bug)
 
-Reported on the Pi: a print sometimes just stops. Find the cause in SpinPi / SpinScreen and fix
+Reported on the Pi: a print sometimes just stops. Find the cause in the Pi service or board firmware and fix
 it, with a test that reproduces it.
 
 ## Testing
 
-- SpinPi: pending job, GO, NO, timeout, state in `/api/state`.
+- Test pending jobs, GO, NO, timeouts and `/api/state` on the Pi.
 - Firmware: the confirm card in the simulator; `pio`/arduino build of the firmware.
 - Slicer: removable drive search (system calls faked), print flow and profile write against a
   local HTTP server.

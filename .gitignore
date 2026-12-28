@@ -5,10 +5,12 @@ __pycache__/
 .vscode/
 build/
 build-*/
-SpinScreen-*.bin
+firmware-*.bin
 work/
 
 # built programs
+projector/player
+# Local builds from before the player rename
 projector/spinproj
 firmware/sim/virtual_esp
 firmware/sim/sim
