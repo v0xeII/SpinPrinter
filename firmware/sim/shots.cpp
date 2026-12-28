@@ -59,6 +59,8 @@ static void hBuzzer(int pin) { fprintf(stderr, "buzzer on pin %d\n", pin); }
 static const uint32_t FREE = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 14) | (1u << 15) | (1u << 16);
 
 static Canvas* cv;
+static bool strips = false;
+static uint16_t strip[320 * 80];
 static void frames(int ms) {  // run the UI at 60 fps for this long
   for (int end = nowMs + ms; nowMs < end; nowMs += 16) {
     for (auto& l : pending) ui_line(l.c_str(), nowMs);
@@ -66,7 +68,10 @@ static void frames(int ms) {  // run the UI at 60 fps for this long
     if (nowMs % 1000 < 16) ui_line("PING", nowMs);
     curRpm += (tgtRpm - curRpm) * 0.05f;
     angle += curRpm * 6.0 * 0.016;
-    ui_frame(*cv, nowMs);
+    if (strips) {
+      Canvas part(W, H, strip);
+      ui_frame(part, nowMs, 0, 80, [](int y) { memcpy(fb.data() + W * y, strip, sizeof strip); });
+    } else ui_frame(*cv, nowMs);
   }
 }
 static void key(Key k, int wait = 450) { ui_key(k, nowMs); frames(wait); }
@@ -110,6 +115,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "en")) en = true;
     else if (!strcmp(argv[i], "light")) light = true;
+    else if (!strcmp(argv[i], "strips")) strips = true;
     else dir = argv[i];
   }
   fb.assign(W * H, 0);
@@ -118,7 +124,17 @@ int main(int argc, char** argv) {
   UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, nullptr, hBeep, hBuzzer, FREE};
   Settings s{4.0f, en ? 1 : 0, 80, 16, 200, 6.f, 0, 1.0f, HOME_CARD, 0};
   s.theme = light ? 1 : 0;
+  hal.scanWifi = [] {
+    ui_radio_reply("BEGIN");
+    ui_radio_reply("AP 0 95 1 1 Workshop");
+    ui_radio_reply("AP 1 83 1 0 Studio");
+    ui_radio_reply("AP 2 65 0 0 Guest");
+    ui_radio_reply("AP 3 48 3 0 Home");
+    ui_radio_reply("END");
+  };
+  hal.joinWifi = [](const char*, int, const char*) {};
   ui_init(hal, s, 0);
+  ui_station("Workshop", "192.168.1.54", true);
   line("URL http://192.168.1.42");
   line("HOST spinprinter.local");
   line("NET SpinSlicer-5G");

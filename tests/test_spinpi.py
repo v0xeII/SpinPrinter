@@ -3,6 +3,7 @@
 .spin files (reading, checking, unpacking, the library, uploads), the turning direction, the
 printer profile, the print log and the mDNS service file.
 """
+import contextlib
 import hashlib
 import http.client
 import io
@@ -10,6 +11,8 @@ import json
 import os
 import queue
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -460,6 +463,80 @@ class Api(Tmp):
         out = r.read()
         c.close()
         return r.status, json.loads(out)
+
+    def test_esp_web_frames(self):
+        outgoing = queue.Queue()
+        web = spinpi.PrinterWeb(lambda msg: outgoing.put(msg) or True, spinpi.Handler)
+        self.addCleanup(web.reset)
+        web.receive("WEB?")
+        self.assertEqual(outgoing.get(timeout=1), "WEB READY")
+        web.receive("WEB 7 2 00")  # missing first packet
+        self.assertEqual(outgoing.get(timeout=1), "WEB 7 0 -")
+        request = b"GET /api/printer HTTP/1.0\r\nHost: 192.0.2.9\r\n\r\n"
+        web.receive("WEB 9 1 " + request.hex())
+        reply = bytearray()
+        seq = 0
+        while True:
+            msg = outgoing.get(timeout=2)
+            self.assertLess(len(msg), 160)
+            prefix, key, number, chunk = msg.split()
+            self.assertEqual((prefix, key), ("WEB", "9"))
+            if number == "0":
+                break
+            if chunk != "-":
+                seq += 1
+                self.assertEqual(int(number), seq)
+                reply.extend(bytes.fromhex(chunk))
+                web.receive(f"WEB 9 {seq} -")
+        self.assertEqual(json.loads(reply.split(b"\r\n\r\n", 1)[1]), self.pr.profile())
+
+    def test_board_http_link(self):
+        exe = os.path.join(os.path.dirname(__file__), "..", "firmware", "sim", "web_test")
+        if not os.path.isfile(exe):
+            self.skipTest("build firmware/sim/web_test for the ESP transport")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        proc = subprocess.Popen([exe, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        ready, lock = threading.Event(), threading.Lock()
+
+        def send(msg):
+            with lock:
+                if proc.poll() is not None:
+                    return False
+                proc.stdin.write((msg + "\n").encode())
+                proc.stdin.flush()
+                return True
+
+        web = spinpi.PrinterWeb(send, spinpi.Handler)
+
+        def receive():
+            for row in proc.stdout:
+                if row == b"LISTEN\n":
+                    ready.set()
+                else:
+                    web.receive(row.decode().strip())
+
+        rx = threading.Thread(target=receive, daemon=True)
+        rx.start()
+        try:
+            self.assertTrue(ready.wait(5))
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=12)) as c:
+                c.request("GET", "/api/printer")
+                self.assertEqual(json.loads(c.getresponse().read()), self.pr.profile())
+                data = spin_bytes()
+                c.request("PUT", "/api/files/board.spin", data)
+                self.assertTrue(json.loads(c.getresponse().read())["ok"])
+                self.assertEqual(rb(self.pr.lib.lib_path("board.spin")), data)
+                c.request("POST", "/api/stop", "{}", {"Content-Type": "application/json", "Origin": "https://example.org"})
+                self.assertEqual(c.getresponse().status, 403)
+        finally:
+            web.reset()
+            proc.terminate()
+            proc.wait(3)
+            rx.join(2)
+            proc.stdin.close()
+            proc.stdout.close()
 
     def test_fit_web_preview_then_save_uses_slicer_placement(self):
         def fit(action, **bounds):

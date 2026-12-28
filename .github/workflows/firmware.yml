@@ -60,7 +60,7 @@ jobs:
         run: |
           BIN="spinscreen-${GITHUB_REF_NAME}-merged.bin"
           cp build/board.ino.merged.bin "$BIN"
-          NOTES="This version adds board wiring profiles, Wi-Fi setup, projector calibration and exposure settings, and a simpler print screen. Update the Raspberry Pi as well to use the new controls. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
+          NOTES="Choose Wi-Fi ESP32 under Connect to join a 2.4 GHz network. Update the Raspberry Pi service to 0.8.13 as well to upload jobs over USB using the ESP32 address. Enter the displayed IP in SpinSlicer. Wi-Fi Pi remains available separately. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
           gh release create "$GITHUB_REF_NAME" "$BIN" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" --notes "$NOTES" \
             || gh release upload "$GITHUB_REF_NAME" "$BIN" --clobber
           # the flasher follows the latest release: build it again from main's workflow

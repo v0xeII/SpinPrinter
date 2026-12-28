@@ -109,13 +109,19 @@ Wire everything with the power off.
 
 ## 4. Connect to the network
 
-Switch on the printer and wait for "Raspberry connected". The language setting is under
-**Settings → Display → Language**. Once the printer service and NetworkManager are running
-on the Raspberry Pi, you can switch networks on the printer. Open **Connect → Wi-Fi**,
-choose the network, enter the password with the rotary encoder and select **Connect**.
+Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. Use a trusted network since the
+printer page has no password. The ESP32 scans and saves the last working profile locally.
+**Wi-Fi Pi** sets up the Pi's own connection and requires NetworkManager on the Pi.
+To change the language, open **Settings → Display → Language**.
 
-Open `http://spinprinter.local` on a phone or computer on the same network. **Connect**
-also shows a QR code for this page.
+To upload jobs via the ESP32, update both boards to 0.8.13 or later and connect them with a
+USB data cable. The Pi needs internet access for installation and updates, for example over
+Ethernet. Once installed, the printer can use the ESP32 even with Wi-Fi off on the Pi.
+
+Scan the QR code in **Connect** from a phone on the same network. Enter the displayed IP in
+SpinSlicer. The ESP32 address takes priority as soon as the Pi service responds over USB.
+Otherwise the printer shows the Pi address if available. The name `spinprinter.local` belongs
+to the Pi. Large uploads via the ESP32 are slower than a direct connection to the Pi.
 
 ## 5. Fit the projection and print
 

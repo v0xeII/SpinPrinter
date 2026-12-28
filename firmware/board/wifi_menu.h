@@ -1,4 +1,4 @@
-// The ESP is a terminal for the Pi's Wi-Fi adapter. This draft never goes to NVS.
+// Shared keyboard for local Wi-Fi and the explicit Raspberry Pi fallback.
 #pragma once
 
 #include <stdint.h>
@@ -84,7 +84,15 @@ struct WifiMenu {
     return false;
   }
 
-  void join(float t, void (*send)(const char*)) {
+  void join(float t, void (*send)(const char*), void (*station)(const char*, int, const char*)) {
+    stage = JOINING;
+    started = t;
+    if (station) {
+      auto& ap = networks[selected];
+      station(ap.name, ap.mode, password);
+      clearPassword();
+      return;
+    }
     // Whitespace and punctuation cannot break up a serial line. The hex encoding
     // is reversible so the entire command must be excluded from diagnostic logs.
     char cmd[152];
@@ -98,8 +106,6 @@ struct WifiMenu {
     }
     cmd[pos] = 0;
     clearPassword();
-    stage = JOINING;
-    started = t;
     send(cmd);
     volatile char* bytes = cmd;
     while (pos > 0) bytes[--pos] = 0;

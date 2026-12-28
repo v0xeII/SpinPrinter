@@ -7,9 +7,9 @@
 bool display_init(const Board& b);
 int display_width();   // 320 (landscape, config.h TFT_ROTATION)
 int display_height();
-uint16_t* display_buffer();  // draw the next frame here
+constexpr int DISPLAY_ROWS = 80;  // 3 strips in landscape, 4 in portrait
+uint16_t* display_buffer();
 // Send the frame. Only the parts that changed since the last frame go over SPI.
 // Returns the number of bytes sent (for the stats on the About screen).
-uint32_t display_push();
-bool display_double_buffered();
+uint32_t display_push(int y);
 bool display_backlight(int pct);  // false if PWM setup or duty update failed
