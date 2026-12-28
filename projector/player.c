@@ -1,22 +1,22 @@
-// SpinProj: shows the frame that belongs to the vial's angle, on every vsync of the projector.
+// Show the frame for the current vial angle at each projector vsync.
 //
-// The old way (OpenCAL, SpinPi 0.4 with mpv) plays a video by time and hopes the motor keeps up.
-// Here the motor is the clock: the ESP32 counts every step, SpinPi forwards the angle 20 times a
-// second, and at each vsync SpinProj predicts the angle for that moment and puts up the frame for
-// it. The picture cannot drift, and a missed vsync does not shift anything: the next one shows the
+// The earlier mpv setup (0.4) played video at a fixed rate.
+// The ESP32 counts motor steps. The controller forwards the vial angle 20 times a
+// second. At each vsync the player predicts the angle and selects the corresponding
+// frame. A missed vsync does not shift the remaining frames. The next one shows the
 // right frame again.
 //
 // One turn of frames is decoded before the print (ffmpeg: any video, image sequence or lossless
 // file), kept in RAM as 8-bit grey compressed with LZ4, and unpacked into the back buffer right
 // before each flip.
 //
-// Talks to SpinPi over stdin/stdout, one line per command (see README.md):
+// Talks to the controller over stdin/stdout, one line per command (see README.md):
 //   LOAD <frames per turn> <path> | IMAGE <file.pgm> | BLACK | OFFSET <px> | PHASE <deg> | REVERSE <0|1>
 //   A <angle deg> <rpm> <t ns> [round trip ns] | ARM <turns> | STOP | PING | QUIT
 // and answers READY / LOADING / LOADED / LIGHT / STAT / DONE / STOPPED / ERR / INFO lines.
 //
-//   spinproj [--out drm|sdl|null] [--size 1280x800] [--rt] [--cpu 3] [--mem-mb N]
-//   spinproj bench [--video file.mp4] [--frames 360] [--seconds 10] [--out ...]
+//   player [--out drm|sdl|null] [--size 1280x800] [--rt] [--cpu 3] [--mem-mb N]
+//   player bench [--video file.mp4] [--frames 360] [--seconds 10] [--out ...]
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -179,7 +179,7 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
   return f;
 }
 
-// binary PGM (P5, 8 bit), what SpinPi writes for the test patterns
+// The controller writes test patterns as binary PGM (P5, 8 bit).
 static uint8_t* read_pgm(const char* path, int* w, int* h) {
   FILE* fp = fopen(path, "rb");
   if (!fp) return 0;
@@ -363,7 +363,7 @@ static void command(char* line) {
   pthread_mutex_lock(&S.mu);
   int busy = S.mode == M_ARMED || S.mode == M_LIGHT;
   if (!strcmp(line, "PING")) {
-    emit("PONG SpinProj " VERSION);
+    emit("PONG player " VERSION);
   } else if (!strcmp(line, "BLACK")) {
     S.mode = M_BLACK;
   } else if (!strcmp(line, "STOP")) {
@@ -443,7 +443,7 @@ static void* reader(void* arg) {
     memmove(buf, s, n);
     if (n >= (int)sizeof buf - 1) n = 0;  // a line that long is garbage
   }
-  pthread_mutex_lock(&S.mu);  // SpinPi is gone: never leave the light on
+  pthread_mutex_lock(&S.mu);  // The controller disconnected. Turn off the light.
   S.mode = M_BLACK;
   S.quit = 1;
   pthread_mutex_unlock(&S.mu);
@@ -621,7 +621,7 @@ static int cmp_d(const void* a, const void* b) {
 
 static int bench(Out* o, const char* video, int n, double seconds) {
   int w = proj_w, h = proj_h, sz = w * h;
-  printf("== SpinProj %s bench: вывод %s %dx%d %.3f Гц, кадры %dx%d\n", VERSION, o->name, o->w, o->h, o->hz, w, h);
+  printf("== Тест проектора %s · вывод %s %dx%d %.3f Гц, кадры %dx%d\n", VERSION, o->name, o->w, o->h, o->hz, w, h);
   Frames* f;
   uint8_t* g = malloc(sz);
   int64_t t0 = now_ns();
@@ -739,9 +739,9 @@ int main(int argc, char** argv) {
     else if (OPT("--seconds")) seconds = atof(v);
     else if (!strcmp(a, "--rt")) rt = 1;
     else if (!strcmp(a, "--fullscreen")) fullscreen = 1;
-    else if (!strcmp(a, "--version")) { puts("SpinProj " VERSION); return 0; }
+    else if (!strcmp(a, "--version")) { puts("player " VERSION); return 0; }
     else {
-      fprintf(stderr, "usage: spinproj [bench] [--out drm|sdl|null] [--size 1280x800|auto] [--rt] [--cpu N]\n"
+      fprintf(stderr, "usage: player [bench] [--out drm|sdl|null] [--size 1280x800|auto] [--rt] [--cpu N]\n"
                       "       [--mem-mb N] [--hz 60 (null)] [--fullscreen (sdl)] [--card /dev/dri/cardN]\n"
                       "       bench: [--video file] [--frames 360] [--seconds 10]\n");
       return 2;

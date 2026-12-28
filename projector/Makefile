@@ -1,5 +1,5 @@
-# SpinProj: make            (finds SDL2 and libdrm by itself; either can be missing)
-#           make CROSS=aarch64-linux-gnu-   (or Buildroot sets CC / PKG_CONFIG)
+# Build the player with make. SDL2 and libdrm are detected independently.
+# For cross builds, set CC and PKG_CONFIG for the target.
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2
@@ -21,18 +21,18 @@ SP_LIBS += $(shell $(PKG_CONFIG) --libs libdrm)
 endif
 endif
 
-SRC = spinproj.c out_null.c out_sdl.c out_drm.c
+SRC = player.c out_null.c out_sdl.c out_drm.c
 
-spinproj: $(SRC) out.h Makefile
+player: $(SRC) out.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $(SRC) $(SP_LIBS) $(LDLIBS)
 
-install: spinproj
-	install -D -m 755 spinproj $(DESTDIR)/usr/bin/spinproj
+install: player
+	install -D -m 755 player $(DESTDIR)/usr/lib/spinprinter/player
 
-angle_test: ../tests/angle_test.c spinproj.c out.h Makefile
+angle_test: ../tests/angle_test.c player.c out.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(SP_LIBS) $(LDLIBS)
 
 clean:
-	rm -f spinproj angle_test
+	rm -f player angle_test
 
 .PHONY: install clean

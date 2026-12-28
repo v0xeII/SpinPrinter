@@ -38,7 +38,7 @@ static int s_flip(Out* o, int64_t* shown) {
 
 static void s_title(Out* o, const char* t) {
   char b[200];
-  snprintf(b, sizeof b, "SpinProj: проектор  ·  %s", t);
+  snprintf(b, sizeof b, "Проектор · %s", t);
   SDL_SetWindowTitle(((Sdl*)o->priv)->win, b);
 }
 
@@ -63,7 +63,7 @@ Out* out_sdl_open(int w, int h, int fullscreen) {
   while (ww > 960) ww /= 2, wh /= 2;  // a window that fits next to the others
   Uint32 fl = SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
   Sdl* s = calloc(1, sizeof *s);
-  s->win = SDL_CreateWindow("SpinProj: проектор", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, fl);
+  s->win = SDL_CreateWindow("Проектор", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, fl);
   if (!s->win) {
     fprintf(stderr, "sdl: %s\n", SDL_GetError());
     free(s);

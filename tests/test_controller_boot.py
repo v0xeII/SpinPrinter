@@ -42,8 +42,8 @@ class BootTests(unittest.TestCase):
                 port = board.stdout.readline().strip()
                 self.assertTrue(port.startswith("/dev/pts/"))
                 subprocess.run([sys.executable, "-c", """
-import spinpi, sys, time
-esp = spinpi.Esp(sys.argv[1], lambda event: None)
+import server, sys, time
+esp = server.Esp(sys.argv[1], lambda event: None)
 for _ in range(50):
     if esp.connected:
         sys.exit(0)

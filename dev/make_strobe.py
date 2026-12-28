@@ -9,7 +9,7 @@ narrow white vertical bar in the middle. A paper disc with one radial line on th
   * it creeps         -> the phase drifts: note the angle after 30 minutes;
   * it is blurred      -> jitter: blur width minus the flash width is the error in degrees;
   * it jumps           -> dropped frames or skipped steps.
-Needs ffmpeg on the PATH (the Raspberry has it). Writes a .spin that SpinPi prints like any other.
+Needs ffmpeg on the PATH (the Raspberry has it). Writes a standard .spin print file.
 """
 import argparse
 import hashlib

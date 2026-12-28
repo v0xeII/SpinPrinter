@@ -1,4 +1,4 @@
-// SpinScreen UI: screens, menus, animations. Portable (ESP32 + PC simulator).
+// Printer UI: screens, menus, animations. Portable (ESP32 + PC simulator).
 #pragma once
 #include <stdint.h>
 
@@ -45,12 +45,16 @@ struct UiHal {
   bool (*motorMoving)() = nullptr;  // exact move in progress, including the delay before the first step
   void (*scanWifi)() = nullptr;
   void (*joinWifi)(const char* ssid, int mode, const char* password) = nullptr;
+  bool (*shareWifi)(const char* ssid, int mode, char* key) = nullptr;
 };
 
 // Local radio events must never count as a Raspberry Pi heartbeat.
 void ui_radio_reply(const char* line);
 void ui_station(const char* ssid, const char* address, bool web);
 bool ui_radio_idle();
+bool ui_pi_address();
+void ui_access_point(const char* ssid, const char* key, bool client);
+void ui_portal_status(const char* reply);
 void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs);
 void ui_key(Key k, uint32_t nowMs);
 void ui_line(const char* line, uint32_t nowMs);  // a text line received from the Pi

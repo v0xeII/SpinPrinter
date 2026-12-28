@@ -1,4 +1,4 @@
-"""Pretend to be the SpinScreen ESP32 on a pseudo-terminal (for testing SpinPi without hardware)."""
+"""Pretend to be the ESP32 on a pseudo-terminal (for testing the controller without hardware)."""
 import os, pty, time, threading, sys
 master, slave = pty.openpty()
 print(os.ttyname(slave), flush=True)

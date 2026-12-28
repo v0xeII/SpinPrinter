@@ -1,7 +1,7 @@
 #!/bin/bash
 # Raspberry Pi OS settings for the printer (installed system or mounted SD boot partition):
 #   * the projector stays black: no rainbow splash, no boot text, no blinking cursor
-#   * CPU 3 is kept free for SpinProj (isolcpus=3)
+#   * CPU 3 is kept free for the projector (isolcpus=3)
 set -euo pipefail
 BOOT="${1:-/boot/firmware}"
 if [ "$#" = 0 ] && [ ! -f "$BOOT/cmdline.txt" ]; then BOOT=/boot; fi

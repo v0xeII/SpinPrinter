@@ -27,7 +27,7 @@ def publish(profile, binary, site):
     manifest["name"] = f"SpinPrinter · GPIO 5–9 · {order} · STEP {controls.split(',')[-3]}"
     build, = manifest["builds"]
     app, = [part for part in build["parts"] if part["offset"] == 0x10000]
-    app["path"] = f"fw/spinscreen-{profile}.bin"
+    app["path"] = f"fw/firmware-{profile}.bin"
     (site / "fw").mkdir(exist_ok=True)
     shutil.copyfile(binary, site / app["path"])
     (site / f"manifest-{profile}.json").write_text(

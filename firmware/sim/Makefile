@@ -1,5 +1,5 @@
-# PC tools for SpinScreen (they compile the real ../board/ui.cpp):
-#   make virtual_esp   the screen in a window + a serial port for SpinPi (needs SDL2; without it: headless only)
+# PC tools for the printer display (they compile the real ../board/ui.cpp):
+#   make virtual_esp   the screen in a window + a serial port for the controller (needs SDL2; without it: headless only)
 #   make sim bench     the older recorders: frames to stdout / speed per frame
 #   make shots         screenshots of every screen (python ../../dev/make_shots.py ./shots ../screens)
 CXX ?= c++
@@ -40,8 +40,8 @@ pin_test: pin_test.cpp ../board/board.h ../board/config.h
 	  $(CXX) $(CXXFLAGS) $$flags pin_test.cpp -o "$$out"; "$$out"; \
 	done
 
-web_test: web_test.cpp ../board/web_link.h
-	$(CXX) $(CXXFLAGS) web_test.cpp -o $@
+web_test: web_test.cpp ../board/web_link.h ../board/setup_portal.cpp ../board/setup_portal.h ../board/web_page.h
+	$(CXX) $(CXXFLAGS) web_test.cpp ../board/setup_portal.cpp -o $@
 
 dial_test: dial_test.cpp ../board/dial.h
 	$(CXX) $(CXXFLAGS) dial_test.cpp -o $@

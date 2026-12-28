@@ -1,4 +1,4 @@
-// SpinProj outputs: where the frames go.
+// Output backends for the projector.
 //   drm  - the projector on the Raspberry Pi (DRM/KMS page flip on every vsync)
 //   sdl  - a window on a PC (for testing without a projector)
 //   null - nothing on screen, a precise virtual 60 Hz clock (tests, CI)

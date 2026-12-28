@@ -4,9 +4,8 @@
 #
 #     curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/controller/get.sh | sudo bash
 #
-# Downloads SpinPi + SpinProj of the LATEST RELEASE (the same version the flasher puts on the
-# board), installs them as a service, makes the projector stay black, then reboots. Safe to run
-# again: that is how you update.
+# Installs the controller and projector from the same release as the ESP32 flasher.
+# Run again to update an existing printer.
 #
 # Another version:  ... | sudo SPINPRINTER_REF=v0.8.1 bash    (a tag, or a branch such as main)
 set -euo pipefail
@@ -56,7 +55,7 @@ bash "$SRC/$pi/install.sh"
 echo
 echo "== SpinPrinter $REF installed. The board needs the same version: the flasher page flashes the latest release."
 # the update from the printer's screen (Settings → System) runs this with SPINPRINTER_NO_REBOOT=1:
-# install.sh has restarted SpinPi already, a reboot is not needed for an update
+# install.sh has already restarted the printer service.
 if [ -n "${SPINPRINTER_NO_REBOOT:-}" ]; then exit 0; fi
 echo "== Rebooting in 10 s (the projector settings need it). Ctrl+C to stay."
 sleep 10

@@ -1,5 +1,5 @@
 // ============================================================
-//  SpinScreen config: железо принтера.
+//  Настройки платы принтера.
 //    плата    ESP32-C3 SuperMini
 //    экран    ILI9341 2.8" 240x320 (SPI, LED -> 3V3)
 //    ручка    5-пиновый энкодер (CLK / DT / SW, VCC -> 3V3)
@@ -10,7 +10,7 @@
 // ============================================================
 #pragma once
 
-#define FW_VERSION "0.8.13"
+#define FW_VERSION "0.8.14"
 
 // ---------- Экран ILI9341 2.8" 240x320 (SPI, LED -> 3V3) ----------
 #if defined(SPIN_RIBBON) && defined(SPIN_STANDARD)
@@ -38,7 +38,7 @@
 #define TFT_INVERT 0     // ILI9341: без инверсии
 #define TFT_BGR 1        // ILI9341: порядок BGR
 
-// Rotary encoder (5-pin breakout, VCC -> 3V3, GND -> GND). Keep existing NVS and SpinPi pin slots.
+// Rotary encoder (5-pin breakout, VCC -> 3V3, GND -> GND). Keep existing NVS and controller pin slots.
 #ifdef SPIN_RIBBON
 // Right header from USB-C: 5V (unused), GND, 3V3, SW, DT, CLK, spare, STEP.
 #define PIN_JOY_X 2

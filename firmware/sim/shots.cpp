@@ -76,7 +76,7 @@ static void frames(int ms) {  // run the UI at 60 fps for this long
 }
 static void key(Key k, int wait = 450) { ui_key(k, nowMs); frames(wait); }
 static void line(const char* l) { ui_line(l, nowMs); }
-// a lattice cube, as SpinPi sends the silhouette of a .spin preview (SHAPE lines, 8 rows a line)
+// a lattice cube, as the controller sends the silhouette of a .spin preview (SHAPE lines, 8 rows a line)
 static void sendShape() {
   const int W = 56, H = 56, BPR = 7;
   uint8_t bits[H * BPR] = {};
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
   line("URL http://192.168.1.42");
   line("HOST spinprinter.local");
   line("NET SpinSlicer-5G");
-  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1");
+  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14");
   frames(1300);
   shot("boot");
   frames(3500);
@@ -188,6 +188,18 @@ int main(int argc, char** argv) {
   key(K_DOWN);
   key(K_OK, 1000);  // Подключение
   shot("connect");
+  ui_station("", "", false);
+  line("URL http://127.0.0.1");
+  ui_access_point("Spin-AB0123", "ABCDEF234567", false);
+  frames(600);
+  shot("ap_join");
+  ui_access_point("Spin-AB0123", "ABCDEF234567", true);
+  frames(600);
+  shot("ap_web");
+  ui_access_point("", "", false);
+  line("URL http://192.168.1.42");
+  ui_station("Workshop", "192.168.1.54", true);
+  frames(600);
   key(K_OK, 900);
   key(K_DOWN);
   shot("wifi");
@@ -298,7 +310,7 @@ int main(int argc, char** argv) {
   shot("print_stop_ask");
   // an error has a screen of its own until a button
   frames(3000);
-  line("STATE ERROR видео для другого направления вращения: нужен движок angle (SpinProj)");
+  line("STATE ERROR Видео рассчитано на другое направление вращения. Нужен режим angle");
   frames(900);
   shot("error");
   return 0;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Screenshots of every SpinScreen screen, drawn by the real UI (firmware/sim/shots.cpp).
+"""Screenshots of every printer screen, drawn by the firmware (firmware/sim/shots.cpp).
 
     python dev/make_shots.py SHOTS_EXE OUT_DIR
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One version for the whole printer: the firmware, SpinPi and the flasher.
+"""One version for the whole printer: the firmware, controller and flasher.
 
     python3 dev/version.py              # print the version; exit 1 if the places disagree
     python3 dev/version.py 0.8.2        # set it everywhere (then commit, then tag v0.8.2)
@@ -18,10 +18,10 @@ VERSION_RE = r"\d+\.\d+\.\d+"
 # file -> pattern; group 1 is the version. Every match in the file is checked and replaced.
 PLACES = {
     "firmware/board/config.h": rf'#define FW_VERSION "({VERSION_RE})"',
-    "controller/spinpi.py": rf'^VERSION = "({VERSION_RE})"',
+    "controller/server.py": rf'^VERSION = "({VERSION_RE})"',
     "flasher/manifest.json": rf'"version": "({VERSION_RE})"',
-    "firmware/README.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
-    "firmware/README.en.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
+    "firmware/README.md": rf"^Firmware: ({VERSION_RE})",
+    "firmware/README.en.md": rf"^Firmware: ({VERSION_RE})",
 }
 
 

@@ -30,8 +30,9 @@ sudo bash controller/make_sd_card.sh
 Скрипт найдёт карту и спросит «точно?». Спросит имя и пароль твоего Wi-Fi (пароль вводишь ты,
 он не показывается; можно пропустить и подключить Raspberry к роутеру кабелем). Потом сотрёт всё
 старое на карте, запишет Raspberry Pi OS Lite 64-bit, включит вход по SSH-ключу этого компьютера
-(без пароля) и выключит любой текст на экране. Службу принтера и SpinProj Raspberry Pi поставит
-сама при первом включении (10–20 минут, нужен интернет). Дальше: `http://spinprinter.local`.
+(без пароля) и выключит любой текст на экране. При первом включении Raspberry Pi установит
+службу принтера и плеер проектора. Это займёт 10–20 минут. Нужен интернет.
+Затем открой `http://spinprinter.local`.
 
 Пункты 1–3 ниже — для Windows и Mac (или если скрипт не подходит). Подробно с картинками: [docs/INSTALL.ru.md](../docs/INSTALL.ru.md).
 
@@ -57,16 +58,16 @@ ssh твоёимя@spinprinter.local
 ```
 curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/controller/get.sh | sudo bash
 ```
-Она скачает службу принтера и SpinProj, поставит ffmpeg и python3-serial, соберёт SpinProj прямо на Raspberry Pi,
-запустит службу, сделает проектор чёрным до печати и перезагрузит Raspberry Pi
-(10–20 минут). Запустить ещё раз = обновить.
+Установщик скачает службу принтера, установит ffmpeg и python3-serial и соберёт плеер на Raspberry Pi.
+Затем он запустит службу, настроит вывод чёрного кадра до печати и перезагрузит Raspberry Pi.
+Установка занимает 10–20 минут. Для обновления запусти команду ещё раз.
 
 Для установки из локальной копии скопируй папки `controller` и `projector` рядом на Raspberry Pi.
 Из их общей папки запусти `bash controller/install.sh`, затем `sudo reboot`.
 На Pi 3B+ экран HDMI должен показывать чёрный кадр в ожидании печати. Сигнал HDMI остаётся включённым.
-Если на экране осталась консоль или ESP не видит Raspberry Pi, выполни `sudo journalctl -b -u spinpi -n 40`.
+Если на экране осталась консоль или ESP не видит Raspberry Pi, выполни `sudo journalctl -b -u spinprinter -n 40`.
 Строка `waiting for USB CDC` означает, что порт не появился. Проверь кабель с передачей данных
-и подключение к родному USB ESP32-C3. При `no PONG` порт открылся, но SpinScreen не ответил.
+и подключение к родному USB ESP32-C3. При `no PONG` порт открылся, но ESP32 не ответила.
 
 ### 4. Подключить
 - ESP32 с экраном: USB-кабелем в Raspberry ([схема](../docs/wiring.ru.svg)).
@@ -115,7 +116,7 @@ ESP32 передаёт по USB запросы к веб-странице и API
 Принтер:
 - проверяет `spin.json` (формат, версию) и SHA-256 видео, битый файл не принимает, а на флешке
   показывает с ошибкой;
-- один раз распаковывает видео в `/var/lib/spinpi/spin/` (и с флешки тоже), превью показывает
+- один раз распаковывает видео в `/var/lib/spinprinter/spin/` (и с флешки тоже), превью показывает
   на странице и в окне печати;
 - берёт из `plan` обороты и допуск (как раньше из тега MP4 или `имя.spin.json`), из `video` —
   `frames_per_rev` (сколько кадров в обороте), `frame0_angle_deg` (угол кадра 0) и `rotation`;
@@ -130,7 +131,7 @@ ESP32 передаёт по USB запросы к веб-странице и API
 и контраст проектора, диаметр, стенка и стекло колбы, передача и направление мотора.
 Разрешение и частоту сообщает проектор. Ширину и смещение контроллер получает при подгонке.
 До первой калибровки эти поля в `GET /api/printer` равны `null`. Настройки хранятся в
-`settings.json`. У принтера постоянный `id` (`spinpi-…`).
+`settings.json`. У принтера постоянный `id`.
 
 Журнал печатей (`GET /api/history`) хранит файл, расчёт, сколько оборотов было на самом деле,
 поправку экспозиции, смолу и ответ «как получилось». По нему слайсер уточняет дозу смолы.
@@ -182,28 +183,32 @@ ESP32 передаёт по USB запросы к веб-странице и API
 Раз в 10 секунд Raspberry отправляет на экран (Настройки → Система) свой IP, силу Wi-Fi, температуру
 процессора, свободное место на карте и флешке, число печатей и **часы проектора**. Часы считаются,
 пока HDMI видит проектор (у многих проекторов светодиод горит и на чёрной картинке), и хранятся в
-`/var/lib/spinpi/settings.json` (`projector_s`). Во время печати эти строки не отправляются.
+`/var/lib/spinprinter/settings.json` (`projector_s`). Во время печати эти строки не отправляются.
 
 **Обновления по воздуху** (там же, «Проверить обновления» → «Обновить до …»): Raspberry Pi спрашивает
 GitHub о последнем релизе (`github.com/<repo>/releases/latest`), скачивает прошивку платы релиза в
-`/var/lib/spinpi/fw` и, если она подходит плате, пишет её `esptool` (только программу, с 0x10000).
+`/var/lib/spinprinter/fw` и, если она подходит плате, пишет её `esptool` (только программу, с 0x10000).
 Потом запускает `get.sh` релиза отдельной задачей (`systemd-run --unit=spinprinter-update`,
-`SPINPRINTER_NO_REBOOT=1`): установка перезапускает службу `spinpi`, и обновлённая служба пишет на экране, как
+`SPINPRINTER_NO_REBOOT=1`): установка перезапускает службу `spinprinter`, и обновлённая служба пишет на экране, как
 прошло. Журнал: `/var/log/spinprinter-update.log`. Состояние: `GET /api/state` → `update`.
 Нужны интернет, root (служба и так от root) и `esptool` (`sudo apt install esptool`, ставит `install.sh`).
 
 Кнопка **Обновить прошивку** появляется, если на флешке есть подходящая прошивка платы
-в корневой папке (`spinscreen*.bin`, `board.ino.bin` или `board.ino.merged.bin`).
+в корневой папке (`firmware*.bin`, `board.ino.bin` или `board.ino.merged.bin`).
 Ход обновления и ошибки доступны в поле `firmware` ответа `GET /api/state`.
 
 ## Если что-то не так
-- Логи: `journalctl -u spinpi -f`
-- Перезапуск: `sudo systemctl restart spinpi`
+
+Команды ниже подходят для новой установки. После автономного обновления старой карты
+сохраняются прежние имя службы и пути к файлам.
+
+- Логи: `journalctl -u spinprinter -f`
+- Перезапуск: `sudo systemctl restart spinprinter`
 - Проектор не показывает картинку: на странице будет красная строка с ошибкой проектора. Пришли её мне.
-- Разрешение проектора не 1280×800: поменяй `--projector 1280x800` в `/etc/systemd/system/spinpi.service`
+- Разрешение проектора не 1280×800: поменяй `--projector 1280x800` в `/etc/systemd/system/spinprinter.service`
   (или `--projector auto`: взять разрешение, которое сообщает проектор),
-  потом `sudo systemctl daemon-reload && sudo systemctl restart spinpi`.
-- Замер, успевает ли Raspberry: `sudo systemctl stop spinpi && sudo /opt/spinpi/spinproj bench --rt --cpu 3`.
+  потом `sudo systemctl daemon-reload && sudo systemctl restart spinprinter`.
+- Замер, успевает ли Raspberry: `sudo systemctl stop spinprinter && sudo /opt/spinprinter/player bench --rt --cpu 3; sudo systemctl start spinprinter`.
 
 ## Для разработчиков: HTTP API
 
@@ -212,7 +217,7 @@ GitHub о последнем релизе (`github.com/<repo>/releases/latest`),
 | `PUT /api/files/<имя>` | загрузить `.spin` или видео (тело запроса = файл): `curl -T part.spin http://spinprinter.local/api/files/part.spin`. Ответ `{"ok":true,"name":…,"info":…}`; битый `.spin` → 400 `{"ok":false,"error":…}` |
 | `GET /api/files` | библиотека (`id`: `lib/…` загруженные, `usb/…` с флешки): `format` (`spin`/`video`), кадры, fps, об/мин, `plan`, `plan_revs`, `tolerance_pct`, `rotation`, `frames_per_rev`, `frame0_angle_deg`, `reversed`, `other_printer`, `warnings`, `resin`, `preview`, `error` |
 | `GET /api/thumb?id=…` | превью (PNG из `.spin` или кадр из видео, JPEG) |
-| `GET /api/printer` | профиль принтера: `id`, `name`, `projector` (`width`, `height`, `hz`, `irradiance_mw_cm2`, `contrast`), `vial` (`diameter_mm`, `wall_mm`, `n_glass`), `calibration` (`offset_px`, `center_offset_px`, `vial_width_px`), `motor` (`gear`, `direction`), `software`; неизвестное = `null` |
+| `GET /api/printer` | профиль принтера: `id`, `name`, `projector` (`width`, `height`, `hz`, `irradiance_mw_cm2`, `contrast`), `vial` (`diameter_mm`, `wall_mm`, `n_glass`), `calibration` (`offset_px`, `center_offset_px`, `vial_width_px`), `motor` (`gear`, `direction`), `software.controller`, `software.firmware`; неизвестное = `null` |
 | `POST /api/printer` `{"name":"Шкаф","vial_diameter_mm":25,"motor_dir":"cw_from_top"}` | изменить профиль (ещё `irradiance_mw_cm2`, `contrast`, `vial_wall_mm`, `vial_n`, `motor_gear`; `null` = неизвестно) |
 | `GET /api/history` | `{"printer_id":…,"factor":…,"prints":[…]}`: каждая печать с `file`, `plan`, `plan_revs`, `revs`, `factor`, `exposure_pct`, `resin`, `result` (under / ok / over / null), `factor_after` |
 | `POST /api/print` `{"id":"lib/print.mp4","revs":6,"factor":1.05,"per_job":true,"delay_s":3}` | Печатать с экспозицией 105 % только для этого задания. Если `revs` не указан, контроллер рассчитает обороты или возьмёт значение по умолчанию. При превышении предела скорости ответ содержит `ok:false` и `error`. |
@@ -273,7 +278,7 @@ SpinSlicer принимает ширину от 128 до 3840 и смещени�
 Страница и API работают без пароля. Управлять принтером может любой, у кого есть доступ к нему по сети.
 
 **mDNS:** принтер объявляет себя как `_spinprinter._tcp` (порт 80) с TXT `name`, `id`, `api=1`,
-`path=/api/printer`. Файл службы `/etc/avahi/services/spinprinter.service` пишет сам `spinpi.py`
+`path=/api/printer`. Файл службы `/etc/avahi/services/spinprinter.service` пишет сам `server.py`
 (первую копию кладёт установщик). Проверить с компьютера: `avahi-browse -rt _spinprinter._tcp`.
 
 **Тесты без Raspberry:** `python -m unittest discover tests` (Windows, Mac, Linux; ни ESP, ни ffmpeg не нужны).

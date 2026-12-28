@@ -7,9 +7,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "dev", "work")
-SPINPROJ = os.path.join(ROOT, "projector", "spinproj")
+PLAYER = os.path.join(ROOT, "projector", "player")
 VESP = os.path.join(ROOT, "firmware", "sim", "virtual_esp")
-SPINPI = os.path.join(ROOT, "controller", "spinpi.py")
+SERVER = os.path.join(ROOT, "controller", "server.py")
 
 
 def say(*a):
@@ -17,8 +17,8 @@ def say(*a):
 
 
 def build():
-    """Compile SpinProj and the virtual ESP32 (make only rebuilds what changed)."""
-    for d, target in (("projector", "spinproj"), (os.path.join("firmware", "sim"), "virtual_esp")):
+    """Compile the projector player and the virtual ESP32 (make only rebuilds what changed)."""
+    for d, target in (("projector", "player"), (os.path.join("firmware", "sim"), "virtual_esp")):
         r = subprocess.run(["make", "-s", "-C", os.path.join(ROOT, d), target], capture_output=True, text=True)
         if r.returncode:
             print(r.stdout + r.stderr)
@@ -82,7 +82,7 @@ def make_videos(folder, only=None):
 
 
 def data_dir(path, **settings):
-    """A data folder for SpinPi with test-friendly settings (no 5 minute projector warm-up)."""
+    """A data folder for the controller with test-friendly settings (no 5 minute projector warm-up)."""
     os.makedirs(path, exist_ok=True)
     sp = os.path.join(path, "settings.json")
     try:
@@ -104,6 +104,6 @@ def start_esp(extra=(), log=None):
 
 
 def start_pi(tty, port, data, usb, out="sdl", projector="1280x800", log=None):
-    cmd = [sys.executable, SPINPI, "--serial", tty, "--port", str(port), "--data", data, "--usb-dir", usb,
-           "--hdmi", "ignore", "--avahi-dir", "", "--projector", projector, "--spinproj", SPINPROJ, f"--spinproj-arg=--out={out}"]
+    cmd = [sys.executable, SERVER, "--serial", tty, "--port", str(port), "--data", data, "--usb-dir", usb,
+           "--hdmi", "ignore", "--avahi-dir", "", "--projector", projector, "--player", PLAYER, f"--player-arg=--out={out}"]
     return subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)

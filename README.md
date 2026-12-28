@@ -57,6 +57,11 @@ Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. The ESP32 stores the
 To upload jobs via the ESP32, update both the firmware and the Raspberry Pi service to 0.8.13 or later
 and connect the boards by USB. **Wi-Fi Pi** configures the Pi's own connection separately.
 
+When offline, open **Connect**. Scan the first QR code to join the printer’s access point.
+Scan the next code to open the usual printer page with a **Connect to Wi-Fi** button.
+
+[Wi-Fi setup](docs/INSTALL.md#4-connect-to-the-network) · [Offline Pi update (Russian)](docs/OFFLINE_UPDATE.ru.md)
+
 ## Printing
 
 1. Install an **empty vial**. Open **Settings → Projector → Calibration** on the printer

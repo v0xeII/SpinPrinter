@@ -1,6 +1,6 @@
 #!/bin/bash
-# SD-карта для принтера: Raspberry Pi OS Lite 64-bit + SpinPi, которая сама ставится при первом
-# включении Raspberry. Запуск на компьютере (Linux), карта в картридере:
+# Подготовка SD-карты с Raspberry Pi OS Lite 64-bit и установщиком принтера.
+# Запуск на компьютере с Linux и картридером
 #
 #     sudo bash controller/make_sd_card.sh
 #
@@ -9,8 +9,8 @@
 #   2. спрашивает твой Wi-Fi (пароль вводишь сам, он нигде не показывается);
 #   3. стирает всё старое на карте и записывает Raspberry Pi OS Lite 64-bit
 #      (без рабочего стола: ничего не светит на проектор);
-#   4. настраивает: имя spinslicer, вход по SSH-ключу этого компьютера (без пароля), Wi-Fi,
-#      чёрный экран при загрузке, SpinPi + SpinProj, которые поставятся сами при первом включении.
+#   4. задаёт имя spinprinter, настраивает вход по SSH-ключу этого компьютера, Wi-Fi,
+#      чёрный экран при загрузке и установку службы принтера при первом включении.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -168,15 +168,15 @@ bash "$HERE/pi_setup.sh" "$WORK/boot"
 sed -i -E 's/$/ cfg80211.ieee80211_regdom=RU/' "$WORK/boot/cmdline.txt"
 # (the ESP32 is on the USB cable. NOT getty@tty1 here: Raspberry Pi OS switches it back on while
 # cloud-init creates the user, and with it masked the user was never made. install.sh turns the
-# screen login off once SpinPi is there.)
+# screen login off once the printer service is installed.)
 
-# SpinPi + SpinProj: copied now, installed by the Raspberry itself on the first start (needs internet)
+# Copy the sources now. The Raspberry Pi builds them on first boot (needs internet).
 mkdir -p "$WORK/root/opt/spinprinter-src"
 cp -r "$ROOT/controller" "$ROOT/projector" "$WORK/root/opt/spinprinter-src/"
-rm -f "$WORK/root/opt/spinprinter-src/projector/spinproj"
+rm -f "$WORK/root/opt/spinprinter-src/projector/player"
 cat >"$WORK/root/etc/systemd/system/spinprinter-firstboot.service" <<'EOF'
 [Unit]
-Description=SpinPrinter: install SpinPi + SpinProj on the first start
+Description=Install SpinPrinter on first boot
 # not After=cloud-init.target: that one comes after multi-user.target, systemd saw a cycle and
 # dropped this job. firstboot.sh waits for the internet itself.
 After=network-online.target

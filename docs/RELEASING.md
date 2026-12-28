@@ -6,13 +6,15 @@
 | что | откуда |
 |---|---|
 | прошивка платы на [странице флешера](https://v0xeii.github.io/SpinPrinter/flasher/) | CI собирает **последний** тег `v*` (не `main`) |
-| `spinscreen-vX.Y.Z-merged.bin` на странице релиза | CI собирает этот тег |
+| `firmware-vX.Y.Z-merged.bin` на странице релиза | CI собирает этот тег |
 | Установщик Raspberry Pi (`controller/get.sh`) | скачивает последний релиз |
 
 ## Совместимость с Raspberry Pi до 0.8.11 включительно
 
-При обновлении с экрана старая служба запрашивает `SpinPi/get.sh` **из целевого тега**.
-Если там нет файла, прошивка платы может обновиться, а служба останется прежней.
+Старая служба запрашивает `get.sh` в целевом теге по тому же пути, что и в `v0.8.10`.
+Если по этому пути в новом теге нет файла, прошивка платы может обновиться, а служба
+останется прежней.
+
 Для поддержки таких принтеров в релизном коммите нужна копия `controller/get.sh`.
 В следующем коммите её можно убрать из `main`. Тег сохранит копию. Повторяйте этот
 шаг, пока поддерживаете прямое обновление с этих версий. Принтер может пропустить
@@ -24,24 +26,34 @@
 
 ## Шаги
 
+Если вы меняли `controller/web/index.html`, сначала выполните `python3 firmware/tools/embed_web.py`
+и сохраните `firmware/board/web_page.h` в том же коммите. Команды ниже берут старый путь
+к установщику из тега `v0.8.10`. Если этого тега нет локально, скачайте его командой
+`git fetch origin tag v0.8.10`.
+
 ```bash
+set -e
 git checkout main && git pull
-python3 dev/version.py 0.8.12         # пример номера следующего релиза
-python3 -m unittest discover tests    # и python3 dev/selftest.py, если есть время
-mkdir SpinPi && cp controller/get.sh SpinPi/get.sh
-git add SpinPi/get.sh
-git commit -am "Version 0.8.12"
-git tag v0.8.12
-git rm SpinPi/get.sh
+python3 dev/version.py 0.8.14         # пример номера следующего релиза
+python3 firmware/tools/embed_web.py --check
+python3 -m unittest discover tests
+python3 dev/selftest.py
+legacy=$(git ls-tree -r --name-only v0.8.10 | grep '/get[.]sh$')
+test -n "$legacy" && test ! -e "$legacy" || exit 1
+install -D -m 755 controller/get.sh "$legacy"
+git add "$legacy"
+git commit -am "Version 0.8.14"
+git tag v0.8.14
+git rm -- "$legacy"
 git commit -m "Keep the legacy update path only in the release tag"
 git push origin main
-git push origin v0.8.12
+git push origin v0.8.14
 ```
 
 Дальше всё делает CI (`.github/workflows/firmware.yml`):
 
 1. проверяет, что коммит тега входит в историю `main` и что версии совпадают;
-2. собирает прошивку и создаёт релиз на GitHub с `merged.bin`;
+2. собирает прошивку и публикует на GitHub файл `firmware-vX.Y.Z-merged.bin` и его копию под прежним именем для старых служб.
 3. перезапускает себя на `main`, и страница флешера начинает прошивать новую версию.
 
 Если поменялась распиновка, в том же релизе должны быть `config.h`, `docs/wiring*.svg`,

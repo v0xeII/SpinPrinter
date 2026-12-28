@@ -55,7 +55,7 @@ enum Str {
   S_WIZ_HINT, S_WIZ_HINT0, S_WIZ_HINT_NEXT, S_WIZ_HINT_PIC, S_WIZ_HINT_TURN, S_WIZ_HINT_DIR, S_WIZ_HINT_END,
   S_NOT_CONNECTED_M, S_RASP_OLD, S_UPD_ASK, S_UPD_FOUND,
   // the main page's readiness line
-  S_READY, S_NO_RASP, S_NO_PROJ, S_OLD_SPINPI, S_UPD_HAVE,
+  S_READY, S_NO_RASP, S_NO_PROJ, S_OLD_CONTROLLER, S_UPD_HAVE,
   // updates over the air (the Raspberry asks GitHub)
   S_UPD_CHECK, S_UPD_SHORT, S_UPD_DO, S_UPD_NONE, S_UPD_ERR, S_UPD_PI, S_UPD_PI_SUB, S_UPD_LATEST, S_UPD_NOANSWER,
   // theme + sound
@@ -68,7 +68,7 @@ enum Str {
   S_AUTO, S_EXPOSED, S_LIMIT, S_EDGE_L, S_EDGE_R, S_SAVE, S_OF_PLAN, S_FIT_ERROR, S_FIT_RANGE,
   S_RESLICE, S_SCAN, S_RESCAN, S_NO_NET, S_OPEN_NET, S_JOIN, S_JOINING, S_PASSWORD, S_ERASE,
   S_WF_UNAVAILABLE, S_WF_TIMEOUT, S_WF_BUSY, S_WF_AUTH, S_WF_FAILED, S_WF_UNSUPPORTED, S_WF_STALE,
-  S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_COUNT
+  S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_SHARE, S_SHARE_ASK, S_NEED_WIFI, S_AP, S_WEB, S_COUNT
 };
 
 static const char* const STR[2][S_COUNT] = {
@@ -115,8 +115,8 @@ static const char* const STR[2][S_COUNT] = {
         "Нажать: далее · держать: назад", "Крути: язык · держи: пропуск", "Нажать: далее · держать: назад",
         "Крути: тест · нажми: далее", "Вправо: повтор · нажми: далее", "Крути: смена · нажми: далее",
         "Нажать: в меню · держать: назад",
-        "не подключён", "старый SpinPi", "Проверяю обновления…", "Есть %s: нажми ещё раз",
-        "Готов к печати", "Raspberry не подключена", "Проектор не подключён", "Обнови SpinPi на Raspberry",
+        "не подключён", "старое ПО", "Проверяю обновления…", "Есть %s: нажми ещё раз",
+        "Готов к печати", "Raspberry не подключена", "Проектор не подключён", "Обнови ПО на Raspberry Pi",
         "Есть обновление %s",
         "Проверить обновления", "Обновления", "Обновить до", "нет новых", "ошибка", "Обновляю Raspberry…",
         "от 2 до 5 минут, перезапустится сама", "Всё обновлено", "Raspberry не ответила",
@@ -132,6 +132,7 @@ static const char* const STR[2][S_COUNT] = {
         "Подключение…", "Пароль", "Стереть", "Wi-Fi недоступен", "Нет ответа от Wi-Fi", "Принтер занят",
         "Проверьте пароль", "Не удалось подключиться", "Тип сети не поддерживается", "Список сетей устарел",
         "Wi-Fi подключён", "Нет сетевого адреса", "Обновите ПО Raspberry Pi",
+        "Передать Wi-Fi на Pi", "Дать Pi пароль сети?", "Подключи Wi-Fi ESP32", "Точка доступа", "Веб-интерфейс",
     },
     {
         "Print", "Connect", "Settings",
@@ -177,8 +178,8 @@ static const char* const STR[2][S_COUNT] = {
         "Click: next · hold: back", "Turn: language · hold: skip", "Click: next · hold: back",
         "Turn: pattern · click: next", "Clockwise: repeat · click: next", "Turn: switch · click: next",
         "Click: print menu · hold: back",
-        "not connected", "old SpinPi", "Checking for updates…", "%s is out: press again",
-        "Ready to print", "Raspberry not connected", "Projector not connected", "Update SpinPi on the Raspberry",
+        "not connected", "outdated", "Checking for updates…", "%s is out: press again",
+        "Ready to print", "Raspberry not connected", "Projector not connected", "Update the Raspberry Pi software",
         "Update %s available",
         "Check for updates", "Updates", "Update to", "up to date", "error", "Updating the Raspberry…",
         "2 to 5 minutes, it restarts by itself", "Everything is up to date", "No answer from the Raspberry",
@@ -194,5 +195,6 @@ static const char* const STR[2][S_COUNT] = {
         "Connecting…", "Password", "Erase", "Wi-Fi unavailable", "Wi-Fi timed out", "Printer busy",
         "Check the password", "Connection failed", "Unsupported network", "Refresh the network list",
         "Wi-Fi connected", "No network address", "Update Raspberry Pi software",
+        "Share Wi-Fi with Pi", "Send Wi-Fi key to Pi?", "Connect ESP32 Wi-Fi", "Access point", "Web interface",
     },
 };

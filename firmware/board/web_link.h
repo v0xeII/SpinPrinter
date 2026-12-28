@@ -2,6 +2,7 @@
 // direction per client. No TCP operation waits for the network in the USB task.
 #pragma once
 #include <atomic>
+#include <cstdlib>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -18,9 +19,17 @@ class PrinterWeb {
     bool waiting = false;
     unsigned char buf[64];
     int pos = 0, end = 0;
+    unsigned char* prefix = nullptr;
+    size_t sent = 0, length = 0;
   };
   Client clients[3]{};
   unsigned next = 0, seen = 0, asked = 0, cursor = 0;
+  // The AP front end consumes headers before deciding whether the Pi is needed.
+  // Single producer (UI), single consumer (serial). Publish the fd last.
+  std::atomic<int> incoming{-1};
+  unsigned char* prefix = nullptr;
+  size_t prefixSize = 0;
+  bool ap = false;
   int listener = -1;
   bool paired = false, tryListen = false;
   std::atomic<bool> ready{false};
@@ -41,6 +50,7 @@ class PrinterWeb {
   void drop(Client& c, bool notify = true) {
     if (c.fd < 0) return;
     if (notify && c.tx) signalPeer(c, 0);
+    free(c.prefix);
     close(c.fd);
     c = Client{};
   }
@@ -68,6 +78,17 @@ class PrinterWeb {
  public:
   explicit PrinterWeb(Output sendLine) : output(sendLine) {}
   bool available() const { return ready.load(); }
+
+  bool forward(int fd, const char* data, size_t length) {
+    if (!available() || incoming.load() != -1 || length > 2200) return false;
+    auto* p = static_cast<unsigned char*>(malloc(length));
+    if (!p) return false;
+    memcpy(p, data, length);
+    prefix = p;
+    prefixSize = length;
+    incoming.store(fd);
+    return true;
+  }
 
   void receive(const char* line, unsigned now) {
     if (!strcmp(line, "WEB READY")) { paired = tryListen = true; seen = now; return; }
@@ -98,18 +119,26 @@ class PrinterWeb {
   }
 
   void tick(unsigned now, bool connected, bool printing, unsigned port = 80) {
+    // A zero port means that the AP owns the listener, even without a Pi.
+    bool switched = ap != (port == 0);
+    ap = port == 0;
     if (!connected || now - seen > 4000) paired = false;
     if (connected && now - asked >= 1500) {
       asked = now;
       output("WEB?");
     }
-    if (!paired) {
+    if (!paired || switched || !ap) {
+      int fd = incoming.load();
+      if (fd >= 0) { close(fd); free(prefix); incoming.store(-1); }
+    }
+    if (!paired || switched) {
       ready.store(false);
       for (auto& c : clients) drop(c);
       if (listener >= 0) { close(listener); listener = -1; }
       return;
     }
-    if (listener < 0) {
+    if (ap) ready.store(true);
+    else if (listener < 0) {
       if (tryListen) start(port);
       tryListen = false;
       return;
@@ -117,10 +146,19 @@ class PrinterWeb {
     // At most one data packet in between checks for POS, ZERO and STOP.
     auto& c = clients[cursor++ % 3];
     if (c.fd < 0) {
-      int fd = accept(listener, nullptr, nullptr);
-      if (fd < 0) return;
-      if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); return; }
-      c.fd = fd;
+      if (ap) {
+        int fd = incoming.load();
+        if (fd < 0) return;
+        c.fd = fd;
+        c.prefix = prefix;
+        c.length = prefixSize;
+        incoming.store(-1);
+      } else {
+        int fd = accept(listener, nullptr, nullptr);
+        if (fd < 0) return;
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); return; }
+        c.fd = fd;
+      }
       c.id = ++next;
       c.touched = now;
     }
@@ -136,7 +174,14 @@ class PrinterWeb {
     }
     if (c.waiting) return;
     unsigned char block[384];
-    int n = recv(c.fd, block, printing ? 48 : sizeof block, MSG_DONTWAIT);
+    const size_t limit = printing ? 48 : sizeof block;
+    int n;
+    if (c.prefix) {
+      n = (int)(c.length - c.sent < limit ? c.length - c.sent : limit);
+      memcpy(block, c.prefix + c.sent, n);
+      c.sent += n;
+      if (c.sent == c.length) { free(c.prefix); c.prefix = nullptr; }
+    } else n = recv(c.fd, block, limit, MSG_DONTWAIT);
     if (n <= 0) { if (!n || !again()) drop(c); return; }
     char line[sizeof(block) * 2 + 40];
     int i = snprintf(line, sizeof line, "WEB %u %u ", c.id, ++c.tx);

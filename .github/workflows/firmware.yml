@@ -1,4 +1,4 @@
-# Builds the SpinScreen firmware (ESP32-C3) and publishes the browser flasher on GitHub Pages:
+# Builds the firmware (ESP32-C3) and publishes the browser flasher on GitHub Pages:
 #   https://v0xeii.github.io/SpinPrinter/flasher/   (Chrome/Edge, Windows/Linux/Mac, no Arduino IDE)
 # One-time setup in the repository: Settings -> Pages -> Source: GitHub Actions.
 #
@@ -7,7 +7,7 @@
 #  * a tag: the same, plus the tag must be on main; the merged image goes to the GitHub release
 #    and the flasher is published again;
 #  * the flasher always flashes the LATEST RELEASE, not whatever main has today. The flasher, the
-#    release page and SpinPi's get.sh (which installs the latest release on the Pi) agree.
+#    release page and the controller's get.sh (which installs the latest release on the Pi) agree.
 #  * every build here is a release build (-DSPIN_RELEASE=1, board.h): on a board it keeps the wiring
 #    the board saved, so the Raspberry can put it on any board over the air.
 name: firmware
@@ -58,11 +58,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          BIN="spinscreen-${GITHUB_REF_NAME}-merged.bin"
+          BIN="firmware-${GITHUB_REF_NAME}-merged.bin"
           cp build/board.ino.merged.bin "$BIN"
-          NOTES="Choose Wi-Fi ESP32 under Connect to join a 2.4 GHz network. Update the Raspberry Pi service to 0.8.13 as well to upload jobs over USB using the ESP32 address. Enter the displayed IP in SpinSlicer. Wi-Fi Pi remains available separately. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
-          gh release create "$GITHUB_REF_NAME" "$BIN" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" --notes "$NOTES" \
-            || gh release upload "$GITHUB_REF_NAME" "$BIN" --clobber
+          # Controllers up to 0.8.13 download this fixed URL before updating themselves.
+          LEGACY="spinscreen-${GITHUB_REF_NAME}-merged.bin"
+          cp "$BIN" "$LEGACY"
+          NOTES="Update both the Raspberry Pi service and the ESP32 firmware. Under Connect, scan the QR code to open the printer page. Without a router, join the printer’s access point first and scan the next code to open the same page. Choose Connect to Wi-Fi to join a 2.4 GHz network. Enter the displayed IP in SpinSlicer. Wi-Fi Pi remains available separately. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
+          gh release create "$GITHUB_REF_NAME" "$BIN" "$LEGACY#Firmware for older controllers" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" --notes "$NOTES" \
+            || gh release upload "$GITHUB_REF_NAME" "$BIN" "$LEGACY#Firmware for older controllers" --clobber
           # the flasher follows the latest release: build it again from main's workflow
           # (Pages only accepts deployments from main)
           gh workflow run firmware.yml --ref main
@@ -127,7 +130,8 @@ jobs:
           BIN="build/${SKETCH##*/}.ino"
           cp "$BIN.bootloader.bin" site/flasher/fw/bootloader.bin
           cp "$BIN.partitions.bin" site/flasher/fw/partitions.bin
-          cp "$BIN.bin" site/flasher/fw/spinscreen.bin
+          APP=$(python3 -c "import json; print(next(p['path'] for p in json.load(open('flasher/manifest.json'))['builds'][0]['parts'] if p['offset'] == 65536))")
+          cp "$BIN.bin" "site/flasher/$APP"
           cp "$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -1)" site/flasher/fw/boot_app0.bin
           VER=$(sed -n 's/^#define FW_VERSION "\([^"]*\)".*/\1/p' "$SKETCH/config.h")
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" site/flasher/manifest.json
@@ -137,7 +141,7 @@ jobs:
             python3 firmware/tools/build_profiles.py --fqbn "$FQBN" --build build-profiles --site site/flasher
           fi
           cp -r site/flasher/. site/
-          cp "$BIN.merged.bin" site/spinscreen-merged.bin
+          cp "$BIN.merged.bin" site/firmware-merged.bin
           ls -la site site/flasher/fw
       - uses: actions/upload-pages-artifact@v3
         with:

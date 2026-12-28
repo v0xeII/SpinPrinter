@@ -1,4 +1,7 @@
-# План: принтер SpinCAL — сеть, флешка, экран, веб-интерфейс, калибровка
+# Ранний проект SpinPrinter
+
+Здесь описан первоначальный план. В примерах `.zip` обозначает предложенный тогда архив задания.
+Актуальный формат `.spin` описан в [документации принтера](ecosystem.ru.md).
 
 ## Контекст
 
@@ -33,7 +36,7 @@
                                                     ▼
                                    Raspberry Pi 3B+ «мозг»
                                    ├─ HDMI → активный HDMI-VGA → Hitachi (кадры 1024×768@60)
-                                   ├─ USB-флешка (импорт .spincal)
+                                   ├─ USB-флешка (импорт .zip)
                                    ├─ USB-serial → ESP32 «мотор»: TMC2209 + серва-заслонка + датчик дверцы + кнопка СТОП
                                    └─ USB-serial → ESP32-S3 5" «панель»: интерфейс принтера (LVGL)
 ```
@@ -43,13 +46,13 @@
 - **ESP32 «мотор»** — всё, что требует реального времени: шаги мотора, счётчик угла, заслонка, блокировки. Заслонку закрывает **сам**, без участия Pi: при открытой дверце, нажатой кнопке СТОП или если Pi не отвечает дольше 1 секунды.
 - **ESP32-S3 «панель»** — просто ещё один клиент того же API, только по serial вместо HTTP. Логики печати в ней нет.
 
-## Формат задания `.spincal` (v1)
+## Формат задания `.zip` (v1)
 
 Это zip-архив без сжатия, PNG и так сжаты. Одним файлом его удобно и слать по сети, и носить на флешке.
 
 **Содержимое:**
 - `job.json`:
-  - `schema`: `"spincal-job/1"`, `job_id` (uuid), `name`, `created`, `slicer_version`;
+  - `schema`: `"job/1"`, `job_id` (uuid), `name`, `created`, `slicer_version`;
   - `canvas`: `{width, height, offset_x, offset_y}` из `canvas_geometry()`;
   - `frames`: `{count, width, height, angles_deg, angle_direction, angle_offset_deg, sha256: [...]}`;
   - `motion`: `{deg_per_s}` из `ui/speed`;
@@ -60,19 +63,19 @@
 - `preview.png`, 320 px — для списка заданий на панели и в вебе.
 - `manifest.json` — копия манифеста запуска, для истории печатей.
 
-Главный документ протокола будет лежать **в репозитории слайсера**: `docs/printer_protocol.md` и `docs/schemas/spincal-job-1.json`. Репозиторий принтера держит копию схемы и проверяет её общим тестовым файлом (`tests/data/sample.spincal`).
+Главный документ протокола будет лежать **в репозитории слайсера**: `docs/printer_protocol.md` и `docs/schemas/job-1.json`. Репозиторий принтера держит копию схемы и проверяет её общим тестовым файлом (`tests/data/sample.zip`).
 
 ## Протоколы
 
 ### 1. Слайсер и телефон ↔ Pi (HTTP + WebSocket)
 
-**Обнаружение:** mDNS через avahi, сервис `_spincal._tcp`, порт 8080. В TXT-записи: `name`, `api=1`, `model`, `fw`.
+**Обнаружение:** mDNS через avahi, сервис `_spinprinter._tcp`, порт 8080. В TXT-записи: `name`, `api=1`, `model`, `fw`.
 
 | Метод | Путь | Что делает |
 |---|---|---|
 | GET | `/api/info` | Имя, версия API, разрешение проектора, состояние. Без токена. |
 | GET | `/api/profile` | Профиль и калибровка принтера (см. ниже). |
-| GET / POST / DELETE | `/api/jobs` | Список заданий (сеть + флешка), загрузка `.spincal` потоком с проверкой sha256, удаление. |
+| GET / POST / DELETE | `/api/jobs` | Список заданий (сеть + флешка), загрузка `.zip` потоком с проверкой sha256, удаление. |
 | POST | `/api/print` `{job_id}` | Запуск печати. |
 | POST | `/api/stop` | Остановка: заслонка закрывается сразу. |
 | POST | `/api/calib/<шаг>` | Показать тестовую картинку, сдвинуть, сохранить. |
@@ -115,7 +118,7 @@
 
 ## Калибровка (пошаговые мастера на панели и в вебе)
 
-Результаты хранятся в профиле принтера на Pi: `/var/lib/spincal/printer.json`. По структуре он совпадает с `profiles.MachineProfile` ([profiles.py:124](spinslicer/profiles.py:124)) плюс поля оптики.
+Результаты хранятся в профиле принтера на Pi: `/var/lib/spinprinter/printer.json`. По структуре он совпадает с `profiles.MachineProfile` ([profiles.py:124](spinslicer/profiles.py:124)) плюс поля оптики.
 
 1. **Картинка 1:1.** Сетка с шагом 1 px и шахматка. Проверяем, что проектор не масштабирует, и что режим 1024×768@60 включился.
 2. **Колба.** Разметка `alignment_pattern` ([video_tab.py:47](spinslicer/video_tab.py:47)). Кнопками ± подгоняем `vial_px`, `offset_x`, `offset_y` и видим результат сразу.
@@ -148,11 +151,11 @@
   - строка состояния принтера, кнопки «Отправить и печатать» и «Остановить»;
   - на странице настройки — ссылка «Взять настройки с принтера».
 - [app.py:427](spinslicer/app.py:427), `_on_panel_action` — новые действия `send_printer`, `save_usb`, `printer_stop`, `printer_profile`. Данные берутся так же, как для `projector`: `print_duration_s()`, `canvas_geometry()`, `frame_rate_hz_value()`, `brightness_factor()`.
-- **«На флешку».** Диалог сохранения `.spincal`, по умолчанию открывается на съёмном диске (`QStorageInfo`). Галочка «плюс MP4 для OpenCAL» сохраняет имя `<name>_<rpm>rpm.mp4`, обороты = deg_per_s / 6.
+- **«На флешку».** Диалог сохранения `.zip`, по умолчанию открывается на съёмном диске (`QStorageInfo`). Галочка «плюс MP4 для OpenCAL» сохраняет имя `<name>_<rpm>rpm.mp4`, обороты = deg_per_s / 6.
 - [i18n.py](spinslicer/i18n.py) — английские строки для всех новых надписей, иначе не пройдёт `test_i18n.py`.
 - `requirements.txt` и `pyproject.toml` — добавить `zeroconf`.
 - [packaging/SpinSlicer.spec](packaging/SpinSlicer.spec) — скрытые импорты `zeroconf._utils.*` и `PyQt6.QtWebSockets`.
-- Документация: `docs/printer_protocol.md`, `docs/schemas/spincal-job-1.json`, строка в таблице раскладки README, заметки к релизу `docs/releases/v0.7.0.md`.
+- Документация: `docs/printer_protocol.md`, `docs/schemas/job-1.json`, строка в таблице раскладки README, заметки к релизу `docs/releases/v0.7.0.md`.
 
 **Тесты** (`tests/`, pytest, Qt в режиме offscreen):
 - `test_job_package.py`:
@@ -161,7 +164,7 @@
   - подмена кадра обнаруживается по sha256;
   - `duration_s` совпадает с `print_duration_s`.
 - `test_printer_client.py` — работа с поддельным HTTP-сервером (`http.server` в потоке на localhost): загрузка, ошибки, токен.
-- `tests/data/sample.spincal` — общий тестовый файл для репозитория принтера.
+- `tests/data/sample.zip` — общий тестовый файл для репозитория принтера.
 
 ## Часть 2 — новый репозиторий `SpinPrinter`
 
@@ -170,8 +173,8 @@
 ```
 pi/spinprinter/      Python 3.11 (Raspberry Pi OS Bookworm Lite 64-bit)
   main.py config.py state.py     конечный автомат печати
-  jobfile.py                     чтение и проверка .spincal (копия схемы)
-  jobs.py                        хранилище /var/lib/spincal/jobs + наблюдение за флешкой (udisks2)
+  jobfile.py                     чтение и проверка .zip (копия схемы)
+  jobs.py                        хранилище /var/lib/spinprinter/jobs + наблюдение за флешкой (udisks2)
   player.py                      pygame 2, SDL kmsdrm, 1024×768, vsync, кадр по углу
   motion.py panel.py             pyserial, JSON по строкам, переподключение
   api.py                         aiohttp: REST + WS + раздача web/
@@ -181,7 +184,7 @@ firmware/motion-esp32/   PlatformIO, Arduino: FastAccelStepper, TMCStepper (UART
 firmware/panel-s3/       PlatformIO: LVGL 9 + драйвер экрана платы 800×480
 system/              systemd-юниты, avahi-сервис, правило автомонтирования,
                      cmdline.txt: video=HDMI-A-1:1024x768@60, install.sh
-tests/               pytest: jobfile на sample.spincal, автомат с поддельными мотором и плеером, API через тестовый клиент aiohttp
+tests/               pytest: jobfile на sample.zip, автомат с поддельными мотором и плеером, API через тестовый клиент aiohttp
 ```
 
 **Экраны панели (LVGL):**
@@ -200,7 +203,7 @@ tests/               pytest: jobfile на sample.spincal, автомат с по
    - pygame kmsdrm пропускает меньше 0,1% кадровых импульсов при смене полосы на каждом из них.
    - ESP32 отдаёт `pos` 200 Гц, дрейф за 30 минут ≈ 0.
    - Если kmsdrm не тянет, переходим на прямой вывод через DRM (pykms).
-2. **M1. Слайсер:** `.spincal`, «на флешку», документ протокола и схема.
+2. **M1. Слайсер:** `.zip`, «на флешку», документ протокола и схема.
 3. **M2. Pi:** чтение заданий, флешка, плеер по углу, связь с ESP32, конечный автомат. Запускается из командной строки.
 4. **M3. Прошивка «мотор»:** шаги, угол, заслонка, блокировки, сторожевой таймер.
 5. **M4. Pi:** HTTP API, mDNS, веб-интерфейс, PIN и токен.
@@ -214,11 +217,11 @@ M1 и M2/M3 не зависят друг друга. M5 зависит от M4, 
 
 - **Слайсер:**
   - `pytest` (весь набор, включая i18n), `ruff check .`, `mypy`, как в CI;
-  - вручную: сохранить `.spincal`, открыть его `read_job`, отправить на поддельный сервер.
+  - вручную: сохранить `.zip`, открыть его `read_job`, отправить на поддельный сервер.
 - **Pi:**
   - `pytest` в `SpinPrinter/tests`;
   - прогон всего автомата с `FakeMotion` и `FakePlayer` на ПК без железа;
-  - тест совместимости на `sample.spincal` из слайсера.
+  - тест совместимости на `sample.zip` из слайсера.
 - **Прошивки:** `pio run` для обеих (компиляция). Проверку на железе по чек-листу делает пользователь.
 - **Железо, по шагам:**
   1. чёрный экран и закрытая заслонка при пропаже сигнала;

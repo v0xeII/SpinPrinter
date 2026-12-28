@@ -1,13 +1,14 @@
 // Arduino builds with -Os (small code). The drawing code is the hot path, so this file is
 // compiled for speed instead.
 #pragma GCC optimize("O2")
-// SpinScreen UI. Everything on the screen is drawn here, every frame.
+// Printer UI. Everything on the screen is drawn here, every frame.
 //
 //   Печать ──► список видео (флешка + загруженные) ──► подготовка: скорость, экспозиция,
 //              пауза до света + розовая кнопка ПЕЧАТЬ ──► экран печати ──► Готово!
 //   Подключение ──► QR-код страницы принтера
 //   Настройки ──► Проектор ──► Калибровка / Экспозиция
 #include "ui.h"
+#include "usb_identity.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -73,7 +74,7 @@ enum ItemId {
   I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT,
   // System: facts, not buttons (keep them together: infoRow() is a range)
   I_INF_VER, I_INF_RASP, I_INF_NET, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ, I_INF_BOARD,
-  I_FWUP, I_SLEEP, I_UPD,
+  I_FWUP, I_SLEEP, I_UPD, I_SHARE,
   I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
   I_NONE,                          // past the end of a page
@@ -88,7 +89,7 @@ static const Str ITEM_NAME[] = {
     S_P_CALIBRATION, S_SU_FACTOR,
     S_P_FOCUS, S_P_FIT, S_P_CENTER, S_P_COLLIMATION, S_P_RUNOUT,
     S_VERSION, S_PI, S_NET, S_SPACE, S_PRINTS, S_PROJECTOR, S_BOARD,
-    S_FWUP, S_SLEEP, S_UPD_CHECK,
+    S_FWUP, S_SLEEP, S_UPD_CHECK, S_SHARE,
     S_THEME, S_SOUND, S_CLICKS, S_G_SOUND,
     S_FILES,
     S_BACK,
@@ -106,7 +107,7 @@ static const ItemId CALIBRATION_ITEMS[] = {I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_C
 // System shows what the printer is at once (short rows, skipped by the pill), then the buttons.
 // "Update firmware" is there only while the Raspberry offers one (FW line).
 static const ItemId SYSTEM_ITEMS[] = {I_INF_VER,   I_INF_RASP, I_INF_NET, I_INF_SPACE, I_INF_PRINTS,
-                                      I_INF_PROJ,  I_INF_BOARD, I_UPD,    I_FWUP,      I_REBOOT,    I_POWEROFF};
+                                      I_INF_PROJ,  I_INF_BOARD, I_UPD,    I_SHARE, I_FWUP,      I_REBOOT,    I_POWEROFF};
 struct PageDef { const ItemId* items; int n; };
 #define PG_N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static const PageDef PAGES[] = {{MAIN_ITEMS, PG_N(MAIN_ITEMS)},     {SETTINGS_ITEMS, PG_N(SETTINGS_ITEMS)},
@@ -183,15 +184,46 @@ static WifiMenu networks;
 static Str wifiError;
 static bool selectedPi = false, scanOnPi = false, espWeb = false;
 static char espIp[16] = "", espSsid[33] = "", piUrl[96] = "";
+static bool piOk();
+static bool sharing = false;
+static char shareName[33], apName[20], apKey[14];
+static bool apClient;
+static constexpr char AP_URL[] = "http://192.168.4.1/";
+enum QrKind { QR_NONE, QR_WEB, QR_JOIN, QR_AP_WEB };
+static QrKind qrKind;
+bool ui_pi_address() {
+  return piOk() && !strncmp(piUrl, "http://", 7) && strncmp(piUrl, "http://127.", 11) &&
+         strncmp(piUrl, "http://0.0.0.0", 14) && strncmp(piUrl, "http://169.254.", 15);
+}
+
 static void refreshAddress() {
-  char next[sizeof url];
-  if (espWeb && espIp[0]) snprintf(next, sizeof next, "http://%s", espIp);
-  else snprintf(next, sizeof next, "%s", piUrl);
-  if (!strcmp(next, url)) return;
+  char next[sizeof url] = "";
+  QrKind kind = QR_WEB;
+  if (espWeb && espIp[0] && piOk()) snprintf(next, sizeof next, "http://%s", espIp);
+  else if (ui_pi_address()) snprintf(next, sizeof next, "%s", piUrl);
+  else if (apName[0]) {
+    if (apClient) {
+      kind = QR_AP_WEB;
+      strcpy(next, AP_URL);
+    } else {
+      kind = QR_JOIN;
+      // Both values are generated locally from a restricted alphabet.
+      snprintf(next, sizeof next, "WIFI:T:WPA;S:%s;P:%s;;", apName, apKey);
+    }
+  } else kind = QR_NONE;
+  if (kind == qrKind && !strcmp(next, url)) return;
+  qrKind = kind;
+  memset(url, 0, sizeof url);
   strcpy(url, next);
   uint8_t tmp[sizeof qr];
-  qrOk = !strncmp(url, "http://", 7) && strncmp(url, "http://127.", 11) && strncmp(url, "http://0.0.0.0", 14) &&
-         qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true);
+  qrOk = kind != QR_NONE && qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true);
+}
+
+void ui_access_point(const char* ssid, const char* key, bool client) {
+  snprintf(apName, sizeof apName, "%s", ssid);
+  snprintf(apKey, sizeof apKey, "%s", key);
+  apClient = client;
+  refreshAddress();
 }
 
 void ui_station(const char* ssid, const char* address, bool web) {
@@ -203,9 +235,9 @@ void ui_station(const char* ssid, const char* address, bool web) {
 
 // video list from the Pi
 struct FileEntry { char name[64]; float rpm; bool usb; float planRevs; float tol; float revS; bool cadOk; float maxRpm; bool reslice; };
-static const int MAX_FILES = 32;  // SpinPi sends at most this many
+static const int MAX_FILES = 32;  // the controller sends at most this many
 static FileEntry files[MAX_FILES];
-static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of SpinPi's files (it sends 32 at most)
+static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of the controller's files (it sends 32 at most)
 static bool listing = false;
 static int knownVideos = -1;  // from the last list the Pi sent; -1 = not asked yet
 static float listAskedT = -10;
@@ -223,9 +255,9 @@ static bool readExposure(const char* value) {
   return true;
 }
 static int defTurns = 5;
-static bool speedFix = false;  // FL BEGIN: SpinPi shows frames by angle, so the speed makes up a fraction
+static bool speedFix = false;  // FL BEGIN: the controller shows frames by angle, so the speed makes up a fraction
 
-// The same sum as SpinPi's plan_for: the speed that gives `need` turns' dose in `turns` whole turns
+// The same sum as the controller's plan_for: the speed that gives `need` turns' dose in `turns` whole turns
 // (at most 20 % off the video's speed, within the motor's range), or 0 when there is none.
 static float speedFor(const FileEntry& f, int turns, float need) {
   if (!speedFix || need <= 0 || turns < 1 || f.rpm <= 0) return 0;
@@ -302,21 +334,21 @@ static float stopAskT = -10;  // when ← was pressed once on the print screen: 
 static char askName[64] = "";
 static int askTurns = 0, askSec = 0;
 static bool askSent = false;
-static char askWarn[2][72];      // ASKW lines: what SpinPi knows is off about this print
+static char askWarn[2][72];      // ASKW lines: what the controller knows is off about this print
 static int askWarnN = 0;
-static float askT = 0;           // when the question came: it goes after 10 minutes (SpinPi ASK_TIMEOUT_S)
+static float askT = 0;           // when the question came: it goes after 10 minutes (the controller ASK_TIMEOUT_S)
 static char errText[160] = "";   // the error screen's text (STATE ERROR <why>)
-static int mdir = -1;            // MDIR from SpinPi: 1 = the vial turns counter-clockwise seen from above, 0 = clockwise
+static int mdir = -1;            // MDIR from the controller: 1 = the vial turns counter-clockwise seen from above, 0 = clockwise
 
 // what the Raspberry tells about itself (SYS line, every ~10 s); -1 / "" = not known
-static char sysIp[24] = "";
+static char sysIp[24] = "", piVersion[16] = "";
 static int sysWifi = -1;     // signal %, -1 = no Wi-Fi (cable or unknown)
 static float sysTemp = -1;   // CPU °C
 static float sysSd = -1, sysUsb = -1;  // free GB
 static int sysPrints = -1;
 static float sysProjH = -1;  // hours the projector was on (HDMI connected)
 static int sysHdmi = -1;     // the projector on HDMI: 1 / 0, -1 = not known
-static bool sysSeen = false;  // a SYS line came: the Raspberry runs a SpinPi that sends one
+static bool sysSeen = false;  // a SYS line came: the Raspberry runs a service that sends one
 static float piSince = -100;  // when the link to the Raspberry came up
 // a firmware the Raspberry can put on this board (FW <version> <source>), and the update itself
 static char fwVer[16] = "", fwSrc[8] = "";
@@ -398,8 +430,8 @@ static const char* T(Str s) { return STR[S.lang][s]; }
 // the hints about the controls are in lang.h: turn, click, hold
 #define HT T
 static bool piOk() { return everRx && (now - lastRx) * 1000.f < PI_TIMEOUT_MS; }
-// a Raspberry that has been there a while without one SYS line runs an older SpinPi
-static bool oldSpinPi() { return piOk() && !sysSeen && now - piSince > 15; }
+// a Raspberry that has been there a while without one SYS line runs older software
+static bool oldController() { return piOk() && !sysSeen && now - piSince > 15; }
 
 static void say(const char* txt, float secs = 1.8f) {
   strncpy(toastText, txt, sizeof(toastText) - 1);
@@ -447,7 +479,7 @@ static void go(ScreenId s, bool opticsEnded = false) {
     opticsItem = I_NONE;
     if (!opticsEnded) H.send("EV OPTICS STOP");
   }
-  if (prev == SC_WIFI && s != SC_WIFI) networks.clearPassword();
+  if (prev == SC_WIFI && s != SC_WIFI) { networks.clearPassword(); sharing = false; }
   if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
   if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE)) {  // after a print: back to the main menu
     depth = 0;
@@ -597,12 +629,13 @@ static void itemValue(ItemId it, char* b, size_t n) {
       break;
     case I_INF_RASP:
       if (!piOk()) snprintf(b, n, "%s", T(S_NOT_CONNECTED));
-      else if (oldSpinPi()) snprintf(b, n, "%s · %s", T(S_CONNECTED), T(S_RASP_OLD));
-      else if (sysTemp >= 0) snprintf(b, n, "%s · %.0f °C", T(S_CONNECTED), (double)sysTemp);
+      else if (oldController()) snprintf(b, n, "%s · %s", T(S_CONNECTED), T(S_RASP_OLD));
+      else if (sysTemp >= 0) snprintf(b, n, "%s · %.0f °C", piVersion[0] ? piVersion : T(S_CONNECTED), (double)sysTemp);
+      else if (piVersion[0]) snprintf(b, n, "%s", piVersion);
       else snprintf(b, n, "%s", T(S_CONNECTED));
       break;
     case I_INF_NET:
-      if (!piOk() || !sysIp[0]) snprintf(b, n, "—");
+      if (!piOk() || !sysIp[0] || !strncmp(sysIp, "127.", 4) || !strcmp(sysIp, "0.0.0.0")) snprintf(b, n, "—");
       else if (sysWifi >= 0) snprintf(b, n, "%s · Wi-Fi %d%%", sysIp, sysWifi);
       else snprintf(b, n, "%s", sysIp);
       break;
@@ -629,6 +662,7 @@ static void itemValue(ItemId it, char* b, size_t n) {
       fmtTime(r, sizeof r, (int)now);
       snprintf(b, n, "%s · %d fps · %.0f ms", r, capFps, (double)renderMs);
       break;
+    case I_SHARE: b[0] = 0; break;
     case I_FWUP: snprintf(b, n, "%s", fwVer); break;
     case I_UPD:
       if (updState == UPD_CHECKING) snprintf(b, n, "…");
@@ -700,7 +734,7 @@ static void applyMotorCfg() {
   cfgPending = false;
 }
 
-// SpinPi keeps which way the vial turns (it decides from it whether the frames go backwards) and the
+// the controller keeps which way the vial turns (it decides from it whether the frames go backwards) and the
 // gear (SpinSlicer reads both). It hears every change made here, so the two never disagree.
 static void tellPiCfg(bool flipped) {
   if (flipped && mdir >= 0) mdir = !mdir;
@@ -886,7 +920,7 @@ static void activate() {
       if (piOk()) pushPage(PG_FILES);
       else { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
       break;
-    case I_FILE:  // a file SpinPi cannot print (rpm 0) only says why
+    case I_FILE:  // a file the controller cannot print (rpm 0) only says why
       if (nFiles > 0 && files[pv.sel].rpm <= 0) { say(files[pv.sel].name, 5); mood(MOOD_SAD, 1.5f); }
       else if (nFiles > 0) openSetup(pv.sel);
       break;
@@ -944,11 +978,21 @@ static void activate() {
       say(T(S_SAVED), 1.2f);
       break;
     }
+    case I_SHARE:
+      if (!piOk()) say(T(S_NEED_PI));
+      else if (!ui_radio_idle()) say(T(S_WF_BUSY));
+      else if (!H.shareWifi || !espIp[0]) say(T(S_NEED_WIFI));
+      else {
+        strcpy(shareName, espSsid);
+        confirmItem = it;
+        confirm.target = 1;
+      }
+      break;
     case I_FWUP: confirmItem = it; confirm.target = 1; break;
     case I_UPD:
       if (updState == UPD_AVAIL) { confirmItem = it; confirm.target = 1; }
       else if (!piOk()) { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
-      else if (oldSpinPi()) { updState = UPD_ERR; say(T(S_RASP_OLD), 4); mood(MOOD_SAD, 2); }
+      else if (oldController()) { updState = UPD_ERR; say(T(S_RASP_OLD), 4); mood(MOOD_SAD, 2); }
       else if (updState != UPD_CHECKING) {
         updState = UPD_CHECKING;
         updT = now;
@@ -1007,7 +1051,7 @@ bool ui_radio_idle() {
 
 static void scanWifi() {
   if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
-  scanOnPi = !H.scanWifi || !H.joinWifi || (selectedPi && piOk());
+  scanOnPi = sharing || !H.scanWifi || !H.joinWifi || (selectedPi && piOk());
   go(SC_WIFI);
   networks.scan(now);
   if (scanOnPi) H.send("EV WIFI SCAN");
@@ -1026,11 +1070,15 @@ static void wifiReply(const char* line) {
     else if (!strcmp(code, "UNAVAILABLE")) wifiError = S_WF_UNAVAILABLE;
     else if (!strcmp(code, "UNSUPPORTED")) wifiError = S_WF_UNSUPPORTED;
     else if (!strcmp(code, "STALE")) wifiError = S_WF_STALE;
+    if (sharing) { go(SC_MENU); say(T(wifiError), 4); return; }
     m.stage = WifiMenu::FAILED;
   } else if (m.stage == WifiMenu::JOINING) {
     if (!strncmp(line, "OK ", 3)) {
-      if (scanOnPi) snprintf(wifi, sizeof wifi, "%s", m.networks[m.selected].name);
-      go(SC_CONNECT);
+      if (scanOnPi) {
+        snprintf(wifi, sizeof wifi, "%s", m.networks[m.selected].name);
+        snprintf(sysIp, sizeof sysIp, "%s", line + 3);
+      }
+      go(sharing ? SC_MENU : SC_CONNECT);
       say(T(S_WF_ON));
     }
   } else if (!strcmp(line, "BEGIN")) {
@@ -1041,7 +1089,29 @@ static void wifiReply(const char* line) {
   } else if (!strcmp(line, "END") && m.receiving) {
     m.stage = WifiMenu::NETWORKS;
     m.receiving = false;
+    if (sharing) {
+      for (int i = 0; i < m.count; ++i) {
+        const auto& ap = m.networks[i];
+        if (strcmp(ap.name, shareName)) continue;
+        if (ap.active) { go(SC_MENU); say(T(S_WF_ON)); return; }
+        if (!piOk() || !ui_radio_idle() || !H.shareWifi ||
+            !H.shareWifi(shareName, ap.mode, m.password)) break;
+        m.selected = i;
+        m.length = strlen(m.password);
+        m.join(now, H.send, nullptr);
+        return;
+      }
+      go(SC_MENU);
+      say(S.lang ? "Pi cannot see this Wi-Fi" : "Pi не видит эту сеть", 4);
+    }
   }
+}
+
+void ui_portal_status(const char* msg) {
+  Str label = !strcmp(msg, "JOIN") ? S_JOINING : !strcmp(msg, "OK") ? S_WF_ON :
+              !strcmp(msg, "ERROR BUSY") ? S_WF_BUSY :
+              !strcmp(msg, "ERROR AUTH") ? S_WF_AUTH : !strcmp(msg, "ERROR STALE") ? S_WF_STALE : S_WF_TIMEOUT;
+  say(T(label), 5);
 }
 
 void ui_radio_reply(const char* line) {
@@ -1060,7 +1130,7 @@ static void wifiKey(Key k) {
     if (m.stage == WifiMenu::PASSWORD || m.stage == WifiMenu::OPEN_NETWORK) {
       m.clearPassword();
       m.stage = WifiMenu::NETWORKS;
-    } else go(SC_CONNECT);
+    } else go(sharing ? SC_MENU : SC_CONNECT);
     return;
   }
   int dir = k == K_DOWN ? 1 : -1;
@@ -1100,6 +1170,15 @@ void ui_key(Key k, uint32_t nowMs) {
 
   if (confirm.target > 0) {  // "Точно?" dialog
     if (k == K_OK) {
+      if (confirmItem == I_SHARE) {
+        confirm.target = 0;
+        if (!piOk() || !ui_radio_idle() || !espIp[0] || strcmp(shareName, espSsid)) {
+          say(T(S_WF_STALE)); return;
+        }
+        sharing = true;
+        scanWifi();
+        return;
+      }
       if (confirmItem == I_UPD) H.send("EV UPDATE");
       else H.send(confirmItem == I_FWUP ? "EV FWUPDATE" : (confirmItem == I_REBOOT ? "EV REBOOT" : "EV POWEROFF"));
       say(T(S_SENT));
@@ -1253,7 +1332,14 @@ static void copyArg(char* dst, size_t n, const char* src) {
 
 void ui_line(const char* line, uint32_t nowMs) {
   now = (nowMs - bootMs) / 1000.f;
-  if (!piOk()) piSince = now;  // the link comes up (again)
+  if (!piOk()) {
+    piSince = now;
+    piVersion[0] = sysIp[0] = piUrl[0] = wifi[0] = 0;
+    sysSeen = false;
+    sysWifi = -1;
+    sysTemp = -1;
+    refreshAddress();
+  }
   lastRx = now;
   if (!everRx) { everRx = true; say(T(S_PI_HELLO)); }
   char b[112];
@@ -1262,7 +1348,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       !strncmp(line, "FWUP", 4) || !strncmp(line, "UPD ", 4))
     lastInput = now;
   if (!strcmp(line, "PING")) {
-    H.send("PONG SpinScreen " FW_VERSION);
+    H.send(USB_PONG FW_VERSION);
   } else if (!strcmp(line, "PINS")) {  // the wiring in use; "nvs" = the board keeps it (board.h)
     if (H.wiring) { snprintf(b, sizeof b, "SPINPINS %s nvs", H.wiring); H.send(b); }
     else H.send(PIN_SIG);
@@ -1277,6 +1363,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       *v++ = 0;
       bool none = !strcmp(v, "-");
       if (!strcmp(t, "ip")) copyArg(sysIp, sizeof sysIp, none ? "" : v);
+      else if (!strcmp(t, "ver")) copyArg(piVersion, sizeof piVersion, none ? "" : v);
       else if (!strcmp(t, "wifi")) sysWifi = none ? -1 : atoi(v);
       else if (!strcmp(t, "temp")) sysTemp = none ? -1 : (float)atof(v);
       else if (!strcmp(t, "sd")) sysSd = none ? -1 : (float)atof(v);
@@ -1332,7 +1419,13 @@ void ui_line(const char* line, uint32_t nowMs) {
       mood(MOOD_HAPPY, 1.5f);
       hop(5);
     }
-    else if (!strncmp(a, "ERR", 3)) { updState = UPD_ERR; say(a[3] ? a + 4 : T(S_UPD_ERR), 4); mood(MOOD_SAD, 2); }
+    else if (!strncmp(a, "ERR", 3)) {
+      updState = UPD_ERR;
+      if (!strcmp(a, "ERR Нет связи с GitHub") && !ui_pi_address())
+        say(S.lang ? "Pi needs internet" : "На Pi нужен интернет", 5);
+      else say(a[3] ? a + 4 : T(S_UPD_ERR), 4);
+      mood(MOOD_SAD, 2);
+    }
     else if (!strncmp(a, "RUN", 3)) { updRun = true; updRunT = now; confirm.target = 0; }
     else if (!strncmp(a, "IDLE", 4)) { if (updState == UPD_CHECKING || updState == UPD_AVAIL) updState = UPD_IDLE; }
     if (asleep) { asleep = false; H.brightness(S.bright); }
@@ -1485,7 +1578,7 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strncmp(line, "ASKW ", 5)) {  // a warning about the print the question is about (after ASK)
     if (askWarnN < 2) copyArg(askWarn[askWarnN++], sizeof askWarn[0], line + 5);
     return;
-  } else if (!strncmp(line, "MDIR ", 5)) {  // which way the vial turns, as SpinPi knows it: cw / ccw
+  } else if (!strncmp(line, "MDIR ", 5)) {  // which way the vial turns, as the controller knows it: cw / ccw
     mdir = !strncmp(line + 5, "ccw", 3) ? 1 : 0;
     return;
   } else if (!strncmp(line, "TURNS ", 6)) {
@@ -1616,6 +1709,20 @@ static void drawLogo(Canvas& c, float cx, float cy, float sz, float a, float rot
   fillTriangle(c, px, py, 2 * k, INK, a);  // stroke-width 4 with round joins
 }
 
+// Four white modules around the entire symbol, integer scaling on the LCD.
+static void drawQr(Canvas& c, int cx, int cy, int box, float a) {
+  int n = qrcodegen_getSize(qr);
+  int scale = box / (n + 8);
+  if (!scale) return;
+  int side = (n + 8) * scale;
+  int x = cx - side / 2, y = cy - side / 2;
+  c.fillRect(x, y, side, side, WHITE, a);
+  for (int j = 0; j < n; ++j)
+    for (int i = 0; i < n; ++i)
+      if (qrcodegen_getModule(qr, i, j))
+        c.fillRect(x + (i + 4) * scale, y + (j + 4) * scale, scale, scale, INK, a);
+}
+
 // The card, across the top of the main page (shorter on 170 px high screens).
 static void cardRect(float& x, float& y, float& w, float& h) {
   x = 8; y = 32; w = L.W - 16.f; h = 76.f;
@@ -1665,7 +1772,7 @@ static const char* topTitle() {
   } else if (screen == SC_SETUP) {
     snprintf(t, sizeof t, "%s", T(S_T_FILES));
   } else if (screen == SC_CONNECT) {
-    snprintf(t, sizeof t, "%s", T(S_CONNECT));
+    snprintf(t, sizeof t, "%s", T(qrKind == QR_JOIN ? S_AP : qrKind == QR_AP_WEB ? S_WEB : S_CONNECT));
   } else if (screen == SC_WIFI) {
     snprintf(t, sizeof t, "%s", scanOnPi ? "Wi-Fi · Raspberry Pi" : (S.lang ? "Wi-Fi · ESP32 · 2.4 GHz" : "Wi-Fi · ESP32 · 2,4 ГГц"));
   }
@@ -1875,7 +1982,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         char v[24], nm[64];
         const FileEntry& fe = files[i];
         if (fe.rpm <= 0) {
-          snprintf(v, sizeof v, "!");  // a file SpinPi cannot print: OK says why
+          snprintf(v, sizeof v, "!");  // a file the controller cannot print: OK says why
         } else if (fe.planRevs > 0) {
           float need = needTurns(fe, defFactor);
           int tn = bestTurns(fe, need);
@@ -2237,7 +2344,7 @@ static void drawDone(Canvas& c, float dx, float ca) {
 }
 
 // A print sent from SpinSlicer. The yes means "the vial is in place": that is what is asked, next to
-// what SpinPi found off about the file, the part's silhouette and the time the question has left.
+// what the controller found off about the file, the part's silhouette and the time the question has left.
 static void drawAsk(Canvas& c, float dx, float ca) {
   int x = (int)(LIST_X + 6 + dx), r = L.W - 8;
   int textR = shapeOk ? r - 64 : r;
@@ -2269,7 +2376,7 @@ static void drawAsk(Canvas& c, float dx, float ca) {
   c.strokeRoundRect(bx - 3, by - 3, bw + 6, bh + 6, 19, 1.5f, LIGHT, ca * (0.5f + 0.5f * pulse));
   c.textCentered(F_LG, (int)(bx + bw / 2), (int)(by + bh / 2 + 8), T(askSent ? S_ASK_STARTING : S_ASK_BTN), DARK, ca);
   if (!askSent) {
-    // the question goes after 10 minutes (SpinPi): the bar shows how long it has left
+    // the question goes after 10 minutes (the controller): the bar shows how long it has left
     float left = clampf(1.f - (now - askT) / 600.f, 0, 1);
     c.fillRoundRect(bx, by + bh + 6, bw, 2, 1, LINE, ca);
     c.fillRoundRect(bx, by + bh + 6, bw * left, 2, 1, DIM, ca);
@@ -2375,7 +2482,7 @@ static void drawConnect(Canvas& c, float dx, float ca) {
   } else if (piOk() || H.scanWifi) {
     drawChoice(c, 10 + (int)dx, 183, L.W - 20, 45, H.scanWifi ? "Wi-Fi ESP32" : T(S_WIFI), true, true, ca);
   }
-  if (!piOk() || !qrOk) {
+  if (!qrOk) {
     if (espIp[0]) {
       fitText(F_MD, espSsid, fb, sizeof fb, L.W - 24);
       c.textCentered(F_MD, L.W / 2, 73, fb, LIGHT, ca);
@@ -2394,28 +2501,23 @@ static void drawConnect(Canvas& c, float dx, float ca) {
     c.text(F_SM, x, y + 22, fb, DIM, ca);
     return;
   }
-  int n = qrcodegen_getSize(qr);
-  int box = 104;
-  int sc = box / (n + 4);
-  if (sc < 1) sc = 1;
-  int sz = (n + 4) * sc;
-  float qcx = 62;
-  float qcy = 100;
-  float qx = qcx - sz / 2.f, qy = qcy - sz / 2.f;
-  float pop = easeOut((now - enterT) / 0.45f);
-  c.fillRoundRect(qx - 4, qy - 4, sz + 8, sz + 8, 10, WHITE, ca * pop);
-  for (int yy = 0; yy < n; yy++)
-    for (int xx = 0; xx < n; xx++)
-      if (qrcodegen_getModule(qr, xx, yy))
-        c.fillRect((int)qx + (xx + 2) * sc, (int)qy + (yy + 2) * sc, sc, sc, INK, ca * pop);
-  int x = (int)(LIST_X + 6 + dx);
-  int tw = L.W - x - 5;
+  drawQr(c, 76, 104, 132, ca);
+  const int textLeft = 154, x = (int)(textLeft + dx), tw = L.W - textLeft - 8;
+  const uint16_t linkColor = lightTheme ? HOT : PINK;
+  if (qrKind == QR_JOIN || qrKind == QR_AP_WEB) {
+    c.text(F_MD, x, 60, apName, LIGHT, ca);
+    c.text(F_SM, x, 89, T(S_PASSWORD), DIM, ca);
+    c.text(Canvas::textWidth(F_MD, apKey) > tw ? F_SM : F_MD, x, 110, apKey, LIGHT, ca);
+    c.text(F_SM, x, 145, AP_URL, linkColor, ca);
+    return;
+  }
   fitText(F_MD, espWeb ? espSsid : (wifi[0] ? wifi : "SpinPrinter"), fb, sizeof fb, tw);
   c.text(F_MD, x, 70, fb, LIGHT, ca);
-  fitText(F_SM, url, b, sizeof b, tw);
-  c.text(F_SM, x, 98, b, PINK, ca);
+  fitText(F_SM, Canvas::textWidth(F_SM, url) > tw ? url + 7 : url, b, sizeof b, tw);
+  c.text(F_SM, x, 98, b, linkColor, ca);
   if (espWeb || espIp[0] || host[0]) {
-    if (espWeb) snprintf(b, sizeof b, "ESP32 · USB");
+    if (espWeb && ui_pi_address()) snprintf(b, sizeof b, "Pi · %.21s", piUrl + 7);
+    else if (espWeb) snprintf(b, sizeof b, "ESP32 · USB");
     else if (espIp[0]) snprintf(b, sizeof b, "ESP32 · %s", espIp);
     else fitText(F_SM, host, b, sizeof b, tw);
     c.text(F_SM, x, 121, b, DIM, ca);
@@ -2430,10 +2532,12 @@ static void drawConfirm(Canvas& c) {
   c.fillRoundRect(x, y, w, h, 16, PANEL, a);
   c.strokeRoundRect(x, y, w, h, 16, 1.2f, HOT, a);
   char ct[48];
-  if (confirmItem == I_UPD) snprintf(ct, sizeof ct, "%s %s", T(S_UPD_DO), updVer);
+  if (confirmItem == I_SHARE) fitText(F_SM, shareName, ct, sizeof ct, (int)w - 16);
+  else if (confirmItem == I_UPD) snprintf(ct, sizeof ct, "%s %s", T(S_UPD_DO), updVer);
   else snprintf(ct, sizeof ct, "%s", T(ITEM_NAME[confirmItem]));
   c.textCentered(F_SM, L.W / 2, (int)y + 26, ct, DIM, a);
-  c.textCentered(F_LG, L.W / 2, (int)y + 56, T(S_SURE), PINK, a);
+  if (confirmItem == I_SHARE) c.textCentered(F_MD, L.W / 2, (int)y + 56, T(S_SHARE_ASK), PINK, a);
+  else c.textCentered(F_LG, L.W / 2, (int)y + 56, T(S_SURE), PINK, a);
   char hb[48];
   fitText(F_SM, HT(S_SURE_HINT), hb, sizeof hb, (int)w - 16);
   c.textCentered(F_SM, L.W / 2, (int)y + 78, hb, LIGHT, a * 0.7f);
@@ -2591,7 +2695,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   pal::theme(S.theme);
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
   if (screen == SC_WIFI) {
-    if ((scanOnPi && !piOk()) || now - lastInput > 180) go(SC_CONNECT);
+    if ((scanOnPi && !piOk()) || now - lastInput > 180) go(sharing ? SC_MENU : SC_CONNECT);
     else if ((networks.stage == WifiMenu::SCANNING && now - networks.started > 20) ||
              (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) wifiReply("ERROR TIMEOUT");
   }
@@ -2632,7 +2736,9 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
 
   // list geometry (animated between "beside Spinny" and "without him")
   if (!piOk()) selectedPi = false;
-  bool dial = screen == SC_CONNECT && qrOk && piOk();
+  static bool hadPi;
+  if (hadPi != piOk()) { hadPi = piOk(); refreshAddress(); }
+  bool dial = screen == SC_CONNECT && qrOk;
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
   bool artOn = !SHOW_MASCOT && screen == SC_MENU && pv.page == PG_MAIN;
@@ -2686,7 +2792,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
 
   spHide.target = screen == SC_SETUP ? 1 : 0;
 
-  // a check the Raspberry never answered (old SpinPi, no link); an update that never came back
+  // a check the Raspberry never answered (old software, no link); an update that never came back
   if (updState == UPD_CHECKING && now - updT > 40) { updState = UPD_ERR; say(T(S_UPD_NOANSWER), 4); }
   if (updRun && now - updRunT > 15 * 60) { updRun = false; updState = UPD_ERR; }
   // sleep: the backlight goes off after S.sleepMin idle minutes on a quiet screen. Anything that

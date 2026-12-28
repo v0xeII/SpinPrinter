@@ -11,7 +11,9 @@
 #include "input.h"
 #include "motor.h"
 #include "ui.h"
+#include "usb_identity.h"
 #include "station.h"
+#include "setup_portal.h"
 #include "web_link.h"
 
 // The Raspberry talks to the board over the chip's own USB Serial/JTAG port.
@@ -73,11 +75,11 @@ static bool rxJunk = false;  // this line had bytes no Pi sends: dropped
 // On the chip's own USB port (HWCDC) a line goes straight into the 64-byte USB buffer here. The
 // core's Serial.write() hands it to an interrupt that copies chunks into that buffer without
 // checking how much fitted: when the buffer had not been picked up yet, the rest of the line was
-// lost. SpinPi saw a quarter of the PONGs as "PONG SpinScreOK", and an "EV UPDATE" cut the same way
+// lost. The controller saw a quarter of the PONGs as "PONG ...OK", and an "EV UPDATE" cut the same way
 // was a press on the screen that did nothing. Here every byte waits for room instead.
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
 #include "hal/usb_serial_jtag_ll.h"
-static bool usbStalled = false;  // nobody picks the lines up (SpinPi stopped): drop them, do not wait
+static bool usbStalled = false;  // nobody picks the lines up (the controller stopped): drop them, do not wait
 
 static void sendLine(const char* line) {
   static char b[812];
@@ -109,6 +111,9 @@ static void sendLine(const char* line) {
 }
 #endif
 static PrinterWeb printerWeb(sendLine);
+bool portal_forward(int fd, const char* data, size_t length) {
+  return printerWeb.forward(fd, data, length);
+}
 // Lines from the UI go out through the serial task. A USB write can block for ~100 ms when the
 // computer at the other end is not reading (port not opened); in the UI loop that froze the
 // screen and made Spinny jump. Queued, the UI never waits: if nobody reads, lines are dropped.
@@ -172,7 +177,7 @@ static void handleLine(const char* buf) {
     return;
   }
   if (!haveScreen) {  // no UI to hand the rest to: say why
-    if (!strcmp(buf, "PING")) sendLine("PONG SpinScreen " FW_VERSION);  // (SpinPi reads the version as the last word)
+    if (!strcmp(buf, "PING")) sendLine(USB_PONG FW_VERSION);  // (the controller reads the version as the last word)
     else sendLine("ERR no screen: check the screen's wires (config.h)");
     return;
   }
@@ -226,7 +231,9 @@ static void serialTask(void*) {
       rxJunk = false;
       if (ok) handleLine(rxBuf);
     }
-    printerWeb.tick(millis(), station_online(), motor_rpm() > 0 || motor_moving());
+    const auto link = station_link();
+    printerWeb.tick(millis(), link != LinkMode::Offline, motor_rpm() > 0 || motor_moving(),
+                    link == LinkMode::AccessPoint ? 0 : 80);
     vTaskDelay(1);
   }
 }
@@ -234,7 +241,7 @@ static void serialTask(void*) {
 void setup() {
   Serial.setRxBufferSize(2048);
   Serial.begin(SERIAL_BAUD);
-  prefs.begin("spinscreen", false);
+  prefs.begin(BOARD_NVS, false);
   Settings s;
   s.rpm = prefs.getFloat("rpm", RPM_DEFAULT);
   s.lang = prefs.getUChar("lang", 0);
@@ -296,6 +303,7 @@ void setup() {
     UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, boardSig, buzzer_play, buzzer_pin, freePins, motor_moving};
     hal.scanWifi = station_scan;
     hal.joinWifi = station_join;
+    hal.shareWifi = station_share;
     ui_init(hal, s, millis());
   }
   // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.
@@ -303,8 +311,8 @@ void setup() {
            board.tftScl, board.tftSda, board.tftRes, board.tftDc, board.tftCs,
            board.tftBlk == 255 ? -1 : board.tftBlk,
            board.spiMhz, board.spiMode, s.bright, !haveScreen ? "off" : backlightOk ? "ok" : "failed");
-  hSend(haveScreen ? "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder"
-                   : "READY SpinScreen " FW_VERSION " ili9341_240x320 320x240 encoder noscreen");
+  hSend(haveScreen ? USB_GREETING FW_VERSION " ili9341_240x320 320x240 encoder"
+                   : USB_GREETING FW_VERSION " ili9341_240x320 320x240 encoder noscreen");
   hSend(tftBoot);
   // the serial task runs either way: without a screen the Pi still hears why
   xTaskCreatePinnedToCore(serialTask, "serial", 6144, nullptr, 5, nullptr, 0);
