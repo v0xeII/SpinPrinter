@@ -66,8 +66,17 @@ class Bench:
 
     def keys(self, *lines, gap=0.6):
         for line in lines:
-            with open(self.inject, "a") as f:
+            # The simulator consumes and unlinks the file every 100 ms. Publish
+            # a complete command so it cannot read an empty file during open().
+            pending = self.inject + ".tmp"
+            with open(pending, "w") as f:
                 f.write(line + "\n")
+            deadline = time.monotonic() + 3
+            while os.path.exists(self.inject):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Эмулятор не прочитал предыдущую команду")
+                time.sleep(0.01)
+            os.replace(pending, self.inject)
             time.sleep(gap)
 
     def wait(self, cond, timeout, step=0.2):
