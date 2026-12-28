@@ -38,7 +38,7 @@ the vial and the part cures throughout its volume in one exposure. Prepare the m
 
 Supported 64-bit Raspberry Pi models include the 3, 3B+, 4, 400, 5 and Zero 2 W. The control board uses an
 ESP32-C3 SuperMini with a 2.8" ILI9341 screen (240×320, `LED → 3V3`),
-a 5-pin rotary encoder on wires (turn to move, click = OK, double-click or 0.8 s hold = Back), a TMC2209
+a 5-pin rotary encoder with a push button, a TMC2209
 motor driver, and a USB cable to the Raspberry Pi.
 
 ## Getting started
@@ -48,19 +48,35 @@ See the **[installation guide](docs/INSTALL.md)** for Windows, macOS and Linux.
 1. **The board.** Plug it into your computer and open the
    **[flasher page](https://v0xeii.github.io/SpinPrinter/flasher/)** in Chrome or Edge.
    Select "Flash the board". The screen is ready after flashing.
-2. **Raspberry Pi.** Write Raspberry Pi OS Lite to a card with Raspberry Pi Imager, power the Raspberry
-   and run one command from the guide on it.
-3. **Connect** the board to the Raspberry with a USB cable and the projector to the Raspberry with HDMI, and
-   power up. When "Raspberry" lights up on the printer's screen, you are ready.
+2. **Raspberry Pi.** Write Raspberry Pi OS Lite to a card with Raspberry Pi Imager. Connect the Pi
+   to the internet over Wi-Fi or Ethernet and run the installation command from the guide.
+3. Connect the board to the Pi over USB and the projector over HDMI. Switch on the printer
+   and wait for the screen to connect to the Pi.
+
+Once the printer service and NetworkManager are running on the Pi, you can switch networks
+on the printer. Open **Connect → Wi-Fi**, choose the network, enter the password with the
+rotary encoder and select **Connect**.
 
 ## Printing
 
-1. In SpinSlicer, connect the printer once (Settings → Printer: it finds it on the network and
-   takes its projector, vial and calibration). On the last step press **"Print"**.
-2. The printer's screen asks **"Print?"**: put the vial in and click the encoder (double-click or hold to cancel). No
-   network? **"To USB stick"** in SpinSlicer, the stick into the Raspberry Pi, then on the printer's screen
-   **Print** → pick the part → **PRINT**.
-3. When it is done, answer "Under / Good / Over": the printer adjusts the exposure for the next one.
+1. Install an **empty vial**. Open **Settings → Projector → Calibration** on the printer
+   and select **Fit to vial**. Align the bright lines with the vial edges and select **Save**.
+   The web page also offers fitting. Start the other [optical checks](firmware/README.en.md#projector)
+   on the printer screen.
+2. In SpinSlicer, open **Settings → Printer** and load the printer profile. The printer warns
+   if an older `.spin` file uses a different vial width. Slice that model again with the updated
+   profile.
+3. Send the job from SpinSlicer. Install the vial with resin and confirm the print on the screen.
+   To print offline, save the `.spin` to a USB stick, plug it into the Pi and choose the file
+   under **Print**.
+4. After the print you can rate the result to adjust exposure for future jobs.
+
+Under **Settings → Projector → Exposure**, use the rotary encoder to set 30–300% of the planned
+exposure. The Raspberry Pi stores this default. Changes under **Print** apply only to that job.
+
+When starting a file from **Print**, leave the speed on Auto or set it manually for that job.
+The speed limit depends on the number of projections per turn and the projector refresh rate.
+If the speed is too high, the screen shows the limit and blocks the print.
 
 Open **http://spinprinter.local** to upload jobs from a phone and see print progress. The printer's
 Connect screen also has a QR code for the page.
@@ -69,17 +85,17 @@ Connect screen also has a QR code for the page.
 
 | folder | what it is |
 |---|---|
-| [`SpinScreen/`](SpinScreen/README.en.md) | the board's firmware (SpinScreen): screen, controls, motor, protocol with the Raspberry Pi |
-| [`SpinPi/`](SpinPi/README.en.md) | the Raspberry Pi service (`SpinPi/`): printer page, USB sticks, printing, HTTP API |
-| [`SpinProj/`](SpinProj/README.en.md) | projector output (SpinProj): the frame for the vial's angle on every refresh |
+| [`firmware/`](firmware/README.en.md) | ESP32-C3 firmware for the display, rotary encoder and motor |
+| [`controller/`](controller/README.en.md) | Raspberry Pi service, web interface, file library and HTTP API |
+| [`projector/`](projector/README.en.md) | frame selection by vial angle and projector output |
 | [`flasher/`](flasher/index.html) | the board's flash and setup page (GitHub Pages) |
 | [`dev/`](dev/) | the whole printer on a computer without hardware, and the self-test |
 | [`docs/ecosystem.ru.md`](docs/ecosystem.ru.md) | how the slicer and the printer work together, the `.spin` format |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | how a release is made: one version, one tag on main |
 
-The ESP32 counts motor steps to track the vial angle. The Raspberry Pi reads it 20 times a second.
-At each refresh, the projector displays the frame for the current angle. The light switches off
-after the requested number of turns. OpenCAL selects frames by elapsed time.
+The ESP32 estimates the vial angle by counting pulses sent to the motor driver. The Raspberry Pi
+reads the estimate about 20 times a second and selects a frame for the predicted angle at the next
+display refresh. The [strobe test](docs/sync-report.md) can reveal slippage at the vial.
 
 ### Run the printer on a PC
 

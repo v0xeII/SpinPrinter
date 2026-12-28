@@ -16,15 +16,19 @@ jobs:
           sudo apt-get install -y build-essential pkg-config liblz4-dev libdrm-dev libsdl2-dev ffmpeg python3-serial
       - name: build (with and without SDL)
         run: |
-          make -C SpinProj
-          make -C SpinProj NO_SDL=1 clean spinproj && make -C SpinProj clean spinproj
-          make -C SpinScreen/sim virtual_esp dial_test step_clock_test
-      - name: SpinScreen host unit tests (dial, step_clock)
+          make -C projector
+          make -C projector NO_SDL=1 clean spinproj && make -C projector clean spinproj
+          make -C projector angle_test
+          projector/angle_test
+          make -C firmware/sim virtual_esp dial_test step_clock_test setup_test
+      - name: Firmware tests (encoder, step clock, print and fit screens)
         run: |
-          SpinScreen/sim/dial_test
-          SpinScreen/sim/step_clock_test
+          make -C firmware/sim pin_test
+          firmware/sim/dial_test
+          firmware/sim/step_clock_test
+          firmware/sim/setup_test
       - name: SpinProj bench (null output, PC numbers, not the Pi's)
-        run: SpinProj/spinproj bench --out null --seconds 2
+        run: projector/spinproj bench --out null --seconds 2
       - name: SpinPi unit tests (.spin, API, mDNS; no hardware, no ffmpeg needed)
         run: python3 -m unittest discover -v tests
       - name: self-test

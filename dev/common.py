@@ -7,9 +7,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "dev", "work")
-SPINPROJ = os.path.join(ROOT, "SpinProj", "spinproj")
-VESP = os.path.join(ROOT, "SpinScreen", "sim", "virtual_esp")
-SPINPI = os.path.join(ROOT, "SpinPi", "spinpi.py")
+SPINPROJ = os.path.join(ROOT, "projector", "spinproj")
+VESP = os.path.join(ROOT, "firmware", "sim", "virtual_esp")
+SPINPI = os.path.join(ROOT, "controller", "spinpi.py")
 
 
 def say(*a):
@@ -18,7 +18,7 @@ def say(*a):
 
 def build():
     """Compile SpinProj and the virtual ESP32 (make only rebuilds what changed)."""
-    for d, target in (("SpinProj", "spinproj"), (os.path.join("SpinScreen", "sim"), "virtual_esp")):
+    for d, target in (("projector", "spinproj"), (os.path.join("firmware", "sim"), "virtual_esp")):
         r = subprocess.run(["make", "-s", "-C", os.path.join(ROOT, d), target], capture_output=True, text=True)
         if r.returncode:
             print(r.stdout + r.stderr)
@@ -39,8 +39,7 @@ def free_port(start=8080):
 
 
 # A test "print" you can check by eye: an off-axis rod (moves left-right as the vial turns) and,
-# in the corner, a dial whose hand shows the angle the frame belongs to. The dial on the
-# projector window must point the same way as the dial on the virtual ESP32.
+# in the corner, a dial whose hand shows the angle the frame belongs to.
 def _geq(n):
     th = f"(2*PI*N/{n})"
     rod = f"between(X,W/2+0.3*H*cos({th})-0.04*H,W/2+0.3*H*cos({th})+0.04*H)*between(Y,0.2*H,0.8*H)"

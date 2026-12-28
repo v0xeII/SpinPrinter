@@ -9,14 +9,19 @@ SpinScreen-*.bin
 work/
 
 # built programs
-SpinProj/spinproj
-SpinScreen/sim/virtual_esp
-SpinScreen/sim/sim
-SpinScreen/sim/bench
-SpinScreen/sim/spinny_stress
-SpinScreen/sim/shots
-SpinScreen/sim/dirty_test
-SpinScreen/sim/*.ppm
+projector/spinproj
+firmware/sim/virtual_esp
+firmware/sim/sim
+firmware/sim/bench
+firmware/sim/spinny_stress
+firmware/sim/shots
+firmware/sim/dirty_test
+firmware/sim/dial_test
+firmware/sim/step_clock_test
+firmware/sim/setup_test
+projector/angle_test
+firmware/sim/spinny_test
+firmware/sim/*.ppm
 *.o
 # test bench: generated videos, data, logs
 dev/work/
@@ -33,6 +38,8 @@ CLAUDE.md
 
 # the flasher's firmware and pictures: built by CI from the latest release (docs/RELEASING.md)
 flasher/fw/
+flasher/manifest-ribbon.json
+flasher/manifest-standard.json
 flasher/wiring.svg
 flasher/wiring.ru.svg
 

@@ -1,0 +1,410 @@
+// Drive the real menus through the public UI interface. Only the controller and hardware are fake.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "ui.h"
+
+static uint16_t pixels[320 * 240];
+static Canvas canvas(320, 240, pixels);
+static uint32_t nowMs = 0;
+static float motorRpm = 0;
+static bool moving = false;
+static int moves = 0;
+static void motorSpin(bool on, float rpm) {
+  moving = false;
+  motorRpm = on ? rpm : 0.f;
+}
+static void motorMove(double degrees, float rpm) {
+  if (moving || degrees != 360 || rpm != 4.f) {
+    fprintf(stderr, "Unexpected runout move: %.2f degrees at %.2f rpm\n", degrees, (double)rpm);
+    exit(1);
+  }
+  ++moves;
+  moving = true;  // initially stationary while the driver wakes up
+}
+static void checkMotion(int count, bool active, int line) {
+  if (moves != count || moving != active) {
+    fprintf(stderr, "setup_test.cpp:%d unexpected motor state: %d moves, active=%d\n", line, moves, (int)moving);
+    exit(1);
+  }
+}
+#define MOTION(count, active) checkMotion(count, active, __LINE__)
+static std::vector<std::string> events;
+
+static void sent(const char* line) {
+  if (strcmp(line, "OK") && strncmp(line, "PONG ", 5)) events.emplace_back(line);
+}
+
+static void check(const char* expected, int line) {
+  if (expected ? events.size() != 1 || events.front() != expected : !events.empty()) {
+    fprintf(stderr, "setup_test.cpp:%d expected %s, got %zu events\n",
+            line, expected ? expected : "no event", events.size());
+    for (const auto& event : events) fprintf(stderr, "  %s\n", event.c_str());
+    exit(1);
+  }
+  events.clear();
+}
+#define EXPECT(event) check(event, __LINE__)
+
+static void frames(uint32_t duration) {
+  for (uint32_t end = nowMs + duration; nowMs < end; nowMs += 16) {
+    if (nowMs % 1000 < 16) ui_line("PING", nowMs);
+    ui_frame(canvas, nowMs);
+  }
+}
+
+static void keys(std::initializer_list<Key> sequence) {
+  for (Key k : sequence) {
+    ui_key(k, nowMs);
+    frames(320);  // let the menu slide finish, and keep each detent below the acceleration threshold
+  }
+}
+
+static void openSetup(bool speed, bool exposure = false) {
+  keys({K_OK});
+  EXPECT("EV LIST");
+  ui_line("FL BEGIN 1 0 3 5 1 1", nowMs);
+  ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 cube.spin", nowMs);
+  if (speed) ui_line("FL SPEED 0 10.0000", nowMs);
+  if (exposure) ui_line("FL EXPOSURE 101.25", nowMs);
+  ui_line("FL END", nowMs);
+  keys({K_OK});
+  EXPECT(nullptr);
+}
+
+static void returnHome() {
+  ui_line("STATE PRINT", nowMs);
+  frames(160);
+  ui_line("STATE IDLE", nowMs);
+  frames(320);
+  EXPECT(nullptr);
+}
+
+static std::vector<uint16_t> steadyFrame(const char* stage) {
+  frames(2800);  // let the screen transition, progress bar and previous toast settle
+  const std::vector<uint16_t> sample(pixels, pixels + sizeof pixels / sizeof pixels[0]);
+  for (int delay : {96, 304, 688}) {
+    frames(delay);
+    if (memcmp(sample.data(), pixels, sizeof pixels)) {
+      fprintf(stderr, "%s changed with identical telemetry at %u ms\n", stage, nowMs);
+      exit(1);
+    }
+  }
+  return sample;
+}
+
+static void printTelemetry() {
+  ui_line("SHAPE BEGIN 8 8", nowMs);
+  ui_line("SHAPE 0 183c7edbdb7e3c18", nowMs);
+  ui_line("SHAPE END", nowMs);
+  ui_line("FILE cube.spin", nowMs);
+  ui_line("TURNS 6", nowMs);
+  ui_line("RPM 3.9506", nowMs);
+  ui_line("SPIN 1", nowMs);
+  ui_line("STATE PRINT", nowMs);
+  ui_line("WAIT 135 warm", nowMs);
+  const auto warm = steadyFrame("Warm-up");
+  ui_line("PROG 42 51", nowMs);
+  const auto printing = steadyFrame("Printing");
+  for (const char* sample : {"SYNC 2", "SYNC 50"}) {
+    ui_line(sample, nowMs);
+    frames(160);
+    EXPECT(nullptr);
+    if (memcmp(printing.data(), pixels, sizeof pixels)) {
+      fprintf(stderr, "SYNC telemetry changed the print display\n");
+      exit(1);
+    }
+  }
+  ui_line("DROPS 2", nowMs);
+  frames(160);
+  if (!memcmp(printing.data(), pixels, sizeof pixels)) {
+    fprintf(stderr, "Missing dropped-frame warning\n");
+    exit(1);
+  }
+  ui_line("DROPS 0", nowMs);
+  if (warm == printing) {
+    fprintf(stderr, "Display did not react to the change from warm-up to printing\n");
+    exit(1);
+  }
+  // An MP4 without a silhouette used to show a second rotating dial instead.
+  ui_line("SHAPE -", nowMs);
+  ui_line("FILE opencal_style_9rpm.mp4", nowMs);
+  ui_line("PROG 0 90", nowMs);
+  const auto start = steadyFrame("Video start");
+  ui_line("PROG 25 68", nowMs);
+  if (start == steadyFrame("Video")) {
+    fprintf(stderr, "Video progress did not advance\n");
+    exit(1);
+  }
+  ui_line("SPIN 0", nowMs);
+  ui_line("STATE IDLE", nowMs);
+  frames(320);
+  EXPECT(nullptr);
+}
+
+static void printSetup() {
+  openSetup(true, true);
+  keys({K_OK});
+  EXPECT("EV PRINT_JOB 0 6 1.25 3");
+  printTelemetry();
+
+  openSetup(true, true);
+  keys({K_DOWN, K_OK, K_DOWN, K_OK, K_UP, K_OK});  // 3.9506 -> 4.1 rpm
+  EXPECT("EV PRINT_RPM 0 6 1.25 3 4.1000");
+  returnHome();
+
+  // A new list without EXPOSURE must restore the legacy command and clear the correction.
+  openSetup(true);
+  keys({K_OK});  // Print is selected on entry.
+  EXPECT("EV PRINT 0 6 0 3");
+  returnHome();
+
+  openSetup(true);
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel manual RPM
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});    // keep seven turns
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel exposure, including its recalculated turns
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel pause
+  EXPECT(nullptr);
+  keys({K_DOWN, K_OK});
+  EXPECT("EV PRINT 0 7 0 3");
+  returnHome();
+
+  openSetup(true);
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // speed 4.0 -> 4.1
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // seven turns
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // +1% recalculates to round(6 * 1.01 * 4.1 / 4) = 6
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // pause 3 -> 4 seconds
+  EXPECT(nullptr);
+  keys({K_DOWN, K_OK});
+  EXPECT("EV PRINT_RPM 0 6 1 4 4.1000");
+  returnHome();
+
+  // An old controller reuses the same file slot but sends no SPEED. First row must be turns.
+  openSetup(false);
+  keys({K_DOWN, K_OK, K_UP, K_OK});
+  keys({K_UP, K_OK});
+  EXPECT("EV PRINT 0 5 0 3");
+  returnHome();
+}
+
+static void projectorSettings() {
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_OK});  // Settings -> projector
+  EXPECT("EV EXPOSURE GET");
+  ui_line("EXPOSURE 100", nowMs);
+  frames(320);
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // discard 101%, stay on Exposure
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});
+  EXPECT("EV EXPOSURE SET 101.00");
+  ui_line("EXPOSURE SAVED 101.00", nowMs);
+  frames(320);
+  keys({K_OK, K_DOWN, K_OK});  // edit from the value confirmed by the controller
+  EXPECT("EV EXPOSURE SET 102.00");
+  ui_line("EXPOSURE ERROR", nowMs);
+  frames(320);
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});
+  EXPECT("EV EXPOSURE SET 102.00");  // failed write left the confirmed value unchanged
+  frames(4300);
+  EXPECT("EV EXPOSURE GET");         // lost acknowledgement: reload instead of retrying the write
+  ui_line("EXPOSURE 103.25", nowMs);
+  keys({K_OK, K_UP, K_OK});
+  EXPECT("EV EXPOSURE SET 102.25");
+  ui_line("EXPOSURE SAVED 102.25", nowMs);
+  ui_line("EXPOSURE 450", nowMs);   // older software allowed a wider range
+  keys({K_OK, K_DOWN, K_OK});
+  EXPECT("EV EXPOSURE SET 300.00");
+  ui_line("EXPOSURE SAVED 300", nowMs);
+  ui_line("EXPOSURE 31", nowMs);
+  keys({K_OK, K_UP, K_UP, K_OK});
+  EXPECT("EV EXPOSURE SET 30.00");
+  ui_line("EXPOSURE SAVED 30", nowMs);
+  frames(320);
+}
+
+static void fitVial() {
+  keys({K_UP, K_OK});  // Exposure -> Calibration
+  EXPECT(nullptr);     // no light or movement on entry
+  keys({K_OK});
+  EXPECT("EV OPTICS START focus");
+  ui_line("OPTICS START focus", nowMs);
+  keys({K_OK});
+  EXPECT("EV OPTICS STOP");
+  ui_line("OPTICS END", nowMs);
+  keys({K_DOWN, K_OK});  // second item in Calibration: fit to vial
+  EXPECT("EV FIT START");
+  ui_line("FIT 1280 440 840", nowMs);
+  keys({K_OK, K_DOWN});
+  EXPECT("EV FIT PREVIEW 441 840");
+  keys({K_BACK});  // discard this edge, stay in the fit editor
+  EXPECT("EV FIT PREVIEW 440 840");
+  keys({K_BACK});  // outside an edit, Back leaves the fit screen without saving
+  EXPECT("EV FIT CANCEL");
+  ui_line("FIT END", nowMs);
+
+  keys({K_OK});
+  EXPECT("EV FIT START");
+  ui_line("FIT 1280 440 840", nowMs);
+  keys({K_OK, K_UP, K_OK});
+  EXPECT("EV FIT PREVIEW 439 840");
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});
+  EXPECT("EV FIT PREVIEW 439 841");
+  keys({K_UP, K_UP, K_OK});  // right edge -> left edge -> Save (the only footer action)
+  EXPECT("EV FIT SAVE 439 841");
+  keys({K_OK, K_BACK});  // no duplicate save or cancel while waiting for the reply
+  EXPECT(nullptr);
+  ui_line("FIT SAVED", nowMs);
+  keys({K_OK});
+  EXPECT("EV FIT START");
+  keys({K_BACK});  // cancel while still waiting for the initial bounds
+  EXPECT("EV FIT CANCEL");
+}
+
+static void calibration() {
+  keys({K_DOWN, K_OK});
+  EXPECT("EV OPTICS START center");
+  ui_line("OPTICS START center", nowMs);
+  keys({K_BACK});
+  EXPECT("EV OPTICS STOP");
+  ui_line("OPTICS END", nowMs);
+  keys({K_DOWN, K_OK});
+  EXPECT("EV OPTICS START collimation");
+  ui_line("OPTICS ERROR", nowMs);
+  keys({K_OK});
+  EXPECT("EV OPTICS START collimation");
+  ui_line("OPTICS START collimation", nowMs);
+  ui_line("OPTICS END", nowMs);  // auto-off returns to the selected menu row
+  keys({K_DOWN, K_OK, K_OK});
+  EXPECT("EV OPTICS START runout");
+  MOTION(0, false);  // never turn before the projector accepts the target
+  keys({K_BACK});
+  EXPECT("EV OPTICS STOP");
+  ui_line("OPTICS START runout", nowMs);
+  EXPECT("EV OPTICS STOP");  // late start must leave the projector dark
+  ui_line("OPTICS END", nowMs);
+  keys({K_OK});
+  EXPECT("EV OPTICS START runout");
+  frames(4300);
+  EXPECT("EV OPTICS STOP");  // unresponsive controller
+  keys({K_OK});
+  EXPECT("EV OPTICS START runout");
+  ui_line("OPTICS END", nowMs);  // delayed reply to the previous stop
+  ui_line("OPTICS START runout", nowMs);
+  MOTION(0, false);
+  ui_line("RPM 8.00", nowMs);  // high regular setting must still give a slow test
+  keys({K_OK});
+  MOTION(1, true);
+  keys({K_OK});               // stop even before first step
+  MOTION(1, false);
+  keys({K_OK});
+  MOTION(2, true);
+  motorSpin(false, 0);        // target reached
+  keys({K_OK});
+  MOTION(3, true);
+  motorRpm = 4;
+  keys({K_BACK});
+  MOTION(3, false);
+  EXPECT("EV OPTICS STOP");
+  ui_line("OPTICS END", nowMs);
+  keys({K_OK});
+  EXPECT("EV OPTICS START runout");
+  ui_line("OPTICS START runout", nowMs);
+  keys({K_OK});
+  MOTION(4, true);
+  ui_line("OPTICS END", nowMs);
+  MOTION(4, false);
+  EXPECT(nullptr);
+  keys({K_OK});
+  EXPECT("EV OPTICS START runout");
+  ui_line("OPTICS START runout", nowMs);
+  keys({K_OK});
+  MOTION(5, true);
+  nowMs += 4000;  // no heartbeat
+  ui_frame(canvas, nowMs);
+  MOTION(5, false);
+  EXPECT("EV OPTICS STOP");
+  ui_line("PING", nowMs);
+  frames(400);
+
+  // Start turning the dial as soon as Calibration slides back into Projector.
+  ui_line("EXPOSURE 100", nowMs);
+  ui_key(K_BACK, nowMs);
+  frames(32);
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});
+  EXPECT("EV EXPOSURE SET 101.00");
+  ui_line("EXPOSURE SAVED 101", nowMs);
+}
+
+static void wifiScan() {
+  keys({K_OK});  // connection screen -> networks
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 82 1 0 Тестовая сеть", nowMs);
+  ui_line("WIFI AP 1 69 0 0 Guest network", nowMs);
+  ui_line("WIFI AP 2 50 2 0 Enterprise", nowMs);
+  ui_line("WIFI END", nowMs);
+  frames(160);
+  EXPECT(nullptr);
+}
+
+static void wifiSetup() {
+  keys({K_BACK, K_BACK, K_UP, K_OK});  // projector -> settings -> home -> connect
+  EXPECT(nullptr);
+  wifiScan();
+
+  keys({K_OK});  // protected network, cursor starts on '1'
+  for (int i = 0; i < 7; ++i) keys({K_OK});
+  keys({K_UP, K_OK});  // wrap to Connect, reject the seven-character password
+  EXPECT(nullptr);
+  keys({K_BACK, K_BACK, K_BACK});  // discard password -> networks -> QR -> home
+  EXPECT(nullptr);
+
+  keys({K_OK});
+  wifiScan();
+  keys({K_OK});
+  for (int i = 0; i < 7; ++i) keys({K_OK});
+  keys({K_DOWN, K_OK});               // append '2'
+  keys({K_UP, K_UP, K_UP, K_OK});    // '2' -> '1' -> Connect -> Erase
+  for (int i = 0; i < 7; ++i) keys({K_UP});  // Erase (42) -> z (35)
+  keys({K_OK});
+  for (int i = 0; i < 8; ++i) keys({K_DOWN});  // z -> Connect (43)
+  EXPECT(nullptr);
+  keys({K_OK});
+  EXPECT("EV WIFI JOIN 0 313131313131317a");  // seven '1's and 'z', no cancelled or erased input
+  keys({K_OK, K_OK});
+  EXPECT(nullptr);  // only one join until the controller replies
+  ui_line("WIFI OK 192.0.2.11", nowMs);
+  frames(320);
+
+  wifiScan();
+  keys({K_DOWN, K_OK});  // open network still needs confirmation
+  EXPECT(nullptr);
+  keys({K_OK});
+  EXPECT("EV WIFI JOIN 1 -");
+  keys({K_OK});
+  EXPECT(nullptr);
+  ui_line("WIFI OK 192.0.2.12", nowMs);
+  frames(320);
+  EXPECT(nullptr);
+}
+
+int main() {
+  UiHal hal{sent, motorSpin, [](int) {}, [](const Settings&) {},
+            [] { return motorRpm; }, [] { return nowMs * motorRpm * 0.006; }, [](const Settings&) {}, [] {}, motorMove};
+  hal.motorMoving = [] { return moving; };
+  Settings settings{4.f, 0, 80, 16, 200, 6.f, 0, 1.f, HOME_CARD, 0};
+  ui_init(hal, settings, nowMs);
+  frames(3200);
+  printSetup();
+  projectorSettings();
+  fitVial();
+  calibration();
+  wifiSetup();
+  puts("Print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
+  return 0;
+}

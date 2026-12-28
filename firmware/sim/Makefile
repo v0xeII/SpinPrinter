@@ -1,0 +1,59 @@
+# PC tools for SpinScreen (they compile the real ../board/ui.cpp):
+#   make virtual_esp   the screen in a window + a serial port for SpinPi (needs SDL2; without it: headless only)
+#   make sim bench     the older recorders: frames to stdout / speed per frame
+#   make shots         screenshots of every screen (python ../../dev/make_shots.py ./shots ../screens)
+CXX ?= c++
+CC ?= cc
+CXXFLAGS ?= -O2
+CXXFLAGS += -std=c++17 -I../board -Wall -Wno-unused-function
+FW = ../board/ui.cpp ../board/*.h
+
+ifneq ($(shell pkg-config --exists sdl2 && echo y),)
+SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
+SDL_LIBS = $(shell pkg-config --libs sdl2)
+else
+SDL_CFLAGS = -DNO_SDL
+endif
+
+all: virtual_esp
+
+qr.o: ../board/qrcodegen.c
+	$(CC) -O2 -c $< -o $@
+
+virtual_esp: virtual_esp.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) $(SDL_CFLAGS) virtual_esp.cpp ../board/ui.cpp qr.o -o $@ $(SDL_LIBS) -lpthread
+
+sim: sim.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) sim.cpp ../board/ui.cpp qr.o -o $@
+
+bench: bench.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) bench.cpp ../board/ui.cpp qr.o -o $@
+
+clean:
+	rm -f virtual_esp sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
+
+.PHONY: all clean pin_test
+
+pin_test: pin_test.cpp ../board/board.h ../board/config.h
+	@set -e; out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
+	for flags in "" "-DSPIN_RELEASE" "-DSPIN_RELEASE -DSPIN_RIBBON" "-DSPIN_RELEASE -DSPIN_STANDARD"; do \
+	  $(CXX) $(CXXFLAGS) $$flags pin_test.cpp -o "$$out"; "$$out"; \
+	done
+
+dial_test: dial_test.cpp ../board/dial.h
+	$(CXX) $(CXXFLAGS) dial_test.cpp -o $@
+
+step_clock_test: step_clock_test.cpp ../board/step_clock.h
+	$(CXX) $(CXXFLAGS) step_clock_test.cpp -o $@
+
+setup_test: setup_test.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) setup_test.cpp ../board/ui.cpp qr.o -o $@
+
+dirty_test: dirty_test.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) dirty_test.cpp ../board/ui.cpp qr.o -o $@
+
+spinny_stress: spinny_stress.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) -DUI_PROBE spinny_stress.cpp ../board/ui.cpp qr.o -o $@
+
+shots: shots.cpp $(FW) qr.o
+	$(CXX) $(CXXFLAGS) shots.cpp ../board/ui.cpp qr.o -o $@

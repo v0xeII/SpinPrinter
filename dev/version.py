@@ -17,11 +17,11 @@ VERSION_RE = r"\d+\.\d+\.\d+"
 
 # file -> pattern; group 1 is the version. Every match in the file is checked and replaced.
 PLACES = {
-    "SpinScreen/SpinScreen/config.h": rf'#define FW_VERSION "({VERSION_RE})"',
-    "SpinPi/spinpi.py": rf'^VERSION = "({VERSION_RE})"',
+    "firmware/board/config.h": rf'#define FW_VERSION "({VERSION_RE})"',
+    "controller/spinpi.py": rf'^VERSION = "({VERSION_RE})"',
     "flasher/manifest.json": rf'"version": "({VERSION_RE})"',
-    "SpinScreen/README.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
-    "SpinScreen/README.en.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
+    "firmware/README.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
+    "firmware/README.en.md": rf"(?:PONG|READY) SpinScreen ({VERSION_RE})",
 }
 
 

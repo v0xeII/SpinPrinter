@@ -7,29 +7,45 @@
 |---|---|
 | прошивка платы на [странице флешера](https://v0xeii.github.io/SpinPrinter/flasher/) | CI собирает **последний** тег `v*` (не `main`) |
 | `spinscreen-vX.Y.Z-merged.bin` на странице релиза | CI собирает этот тег |
-| SpinPi на Raspberry Pi (`get.sh`) | скачивает последний релиз |
+| Установщик Raspberry Pi (`controller/get.sh`) | скачивает последний релиз |
 
-Изменения в `main` без тега до пользователей не доходят: можно спокойно коммитить.
+## Совместимость с Raspberry Pi до 0.8.11 включительно
+
+При обновлении с экрана старая служба запрашивает `SpinPi/get.sh` **из целевого тега**.
+Если там нет файла, прошивка платы может обновиться, а служба останется прежней.
+Для поддержки таких принтеров в релизном коммите нужна копия `controller/get.sh`.
+В следующем коммите её можно убрать из `main`. Тег сохранит копию. Повторяйте этот
+шаг, пока поддерживаете прямое обновление с этих версий. Принтер может пропустить
+промежуточный релиз.
+
+Новая служба запрашивает `controller/get.sh`. Установщик из `main` понимает обе
+структуры архива. Если тег уже опубликован без копии, на старой Raspberry Pi
+один раз выполните [команду установки по SSH](INSTALL.ru.md#2-подготовить-raspberry-pi).
 
 ## Шаги
 
 ```bash
 git checkout main && git pull
-python3 dev/version.py 0.8.2          # версия в config.h, spinpi.py, manifest.json, README прошивки
+python3 dev/version.py 0.8.12         # пример номера следующего релиза
 python3 -m unittest discover tests    # и python3 dev/selftest.py, если есть время
-git commit -am "Version 0.8.2"
+mkdir SpinPi && cp controller/get.sh SpinPi/get.sh
+git add SpinPi/get.sh
+git commit -am "Version 0.8.12"
+git tag v0.8.12
+git rm SpinPi/get.sh
+git commit -m "Keep the legacy update path only in the release tag"
 git push origin main
-git tag v0.8.2 && git push origin v0.8.2
+git push origin v0.8.12
 ```
 
 Дальше всё делает CI (`.github/workflows/firmware.yml`):
 
-1. проверяет, что тег стоит на `main` и что везде `0.8.2` (иначе падает и релиза нет);
+1. проверяет, что коммит тега входит в историю `main` и что версии совпадают;
 2. собирает прошивку и создаёт релиз на GitHub с `merged.bin`;
-3. перезапускает себя на `main`, и страница флешера начинает прошивать `0.8.2`.
+3. перезапускает себя на `main`, и страница флешера начинает прошивать новую версию.
 
 Если поменялась распиновка, в том же релизе должны быть `config.h`, `docs/wiring*.svg`,
-`docs/INSTALL*.md` и `SpinScreen/README*.md`: флешер показывает схему из того же тега.
+`docs/INSTALL*.md` и `firmware/README*.md`: флешер показывает схему из того же тега.
 
 ## Чего не делать
 
@@ -38,4 +54,4 @@ git tag v0.8.2 && git push origin v0.8.2
   старых коммитах. Если всё же пришлось — перевесить теги на новые коммиты с тем же деревом
   (`git rev-parse <старый>^{tree}` = `git rev-parse <новый>^{tree}`) и `git push --force origin <тег>`.
 - Не коммитить `flasher/fw/*.bin`: их собирает CI. Чтобы попробовать флешер у себя:
-  `bash SpinScreen/tools/update_flasher.sh`.
+  `bash firmware/tools/update_flasher.sh`.

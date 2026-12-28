@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-PI = Path(__file__).resolve().parents[1] / "SpinPi"
+PI = Path(__file__).resolve().parents[1] / "controller"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux boot scripts and PTYs")
