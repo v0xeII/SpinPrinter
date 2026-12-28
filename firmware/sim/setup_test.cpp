@@ -1,4 +1,5 @@
 // Drive the real menus through the public UI interface. Only the controller and hardware are fake.
+#include <cassert>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,9 +52,10 @@ static void check(const char* expected, int line) {
 }
 #define EXPECT(event) check(event, __LINE__)
 
+static bool piPresent = true;
 static void frames(uint32_t duration) {
   for (uint32_t end = nowMs + duration; nowMs < end; nowMs += 16) {
-    if (nowMs % 1000 < 16) ui_line("PING", nowMs);
+    if (piPresent && nowMs % 1000 < 16) ui_line("PING", nowMs);
     ui_frame(canvas, nowMs);
   }
 }
@@ -353,7 +355,7 @@ static void wifiScan() {
 }
 
 static void wifiSetup() {
-  keys({K_BACK, K_BACK, K_UP, K_OK});  // projector -> settings -> home -> connect
+  keys({K_BACK, K_BACK, K_UP, K_OK, K_DOWN});  // choose Raspberry Pi fallback
   EXPECT(nullptr);
   wifiScan();
 
@@ -364,7 +366,7 @@ static void wifiSetup() {
   keys({K_BACK, K_BACK, K_BACK});  // discard password -> networks -> QR -> home
   EXPECT(nullptr);
 
-  keys({K_OK});
+  keys({K_OK, K_DOWN});
   wifiScan();
   keys({K_OK});
   for (int i = 0; i < 7; ++i) keys({K_OK});
@@ -393,13 +395,56 @@ static void wifiSetup() {
   EXPECT(nullptr);
 }
 
+static int localScans, localJoins;
+static void radioSetup() {
+  piPresent = false;
+  keys({K_DOWN, K_OK, K_OK});  // no Pi or NetworkManager
+  assert(localScans == 1);
+  keys({K_OK});
+  for (int i = 0; i < 8; ++i) keys({K_OK});
+  keys({K_UP, K_OK});
+  assert(localJoins == 1);
+  EXPECT(nullptr);  // no credentials or Wi-Fi commands sent over USB
+  ui_station("Workshop", "192.0.2.6", false);
+  ui_radio_reply("OK ESP32");
+  frames(3800);
+  keys({K_OK});
+  assert(localScans == 2);
+  keys({K_BACK});
+  piPresent = true;
+  frames(1200);
+  ui_station("Workshop", "192.0.2.6", true);
+  ui_line("URL http://192.0.2.99", nowMs);
+  keys({K_OK});  // ESP stays first even with a Pi present
+  assert(localScans == 3);
+  EXPECT(nullptr);
+  keys({K_BACK, K_BACK, K_UP});
+  ui_station("", "", false);
+}
+
 int main() {
+  for (const char* start : {"\x80", "\xc2", "\xe2\x80", "\xf0\x9f\x94"}) {
+    const char* p = start;
+    assert(Canvas::nextCp(p) == '?' && p == start + strlen(start));
+  }
   UiHal hal{sent, motorSpin, [](int) {}, [](const Settings&) {},
             [] { return motorRpm; }, [] { return nowMs * motorRpm * 0.006; }, [](const Settings&) {}, [] {}, motorMove};
   hal.motorMoving = [] { return moving; };
+  hal.scanWifi = [] {
+    ++localScans;
+    ui_radio_reply("BEGIN");
+    ui_radio_reply("AP 0 75 1 0 Workshop");
+    ui_radio_reply("END");
+  };
+  hal.joinWifi = [](const char* name, int mode, const char* password) {
+    ++localJoins;
+    assert(!strcmp(name, "Workshop") && mode == 1 && !strcmp(password, "11111111"));
+  };
   Settings settings{4.f, 0, 80, 16, 200, 6.f, 0, 1.f, HOME_CARD, 0};
+  piPresent = false;
   ui_init(hal, settings, nowMs);
   frames(3200);
+  radioSetup();
   printSetup();
   projectorSettings();
   fitVial();

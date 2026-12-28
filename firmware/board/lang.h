@@ -68,7 +68,7 @@ enum Str {
   S_AUTO, S_EXPOSED, S_LIMIT, S_EDGE_L, S_EDGE_R, S_SAVE, S_OF_PLAN, S_FIT_ERROR, S_FIT_RANGE,
   S_RESLICE, S_SCAN, S_RESCAN, S_NO_NET, S_OPEN_NET, S_JOIN, S_JOINING, S_PASSWORD, S_ERASE,
   S_WF_UNAVAILABLE, S_WF_TIMEOUT, S_WF_BUSY, S_WF_AUTH, S_WF_FAILED, S_WF_UNSUPPORTED, S_WF_STALE,
-  S_WF_ON, S_NO_ADDRESS, S_COUNT
+  S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_COUNT
 };
 
 static const char* const STR[2][S_COUNT] = {
@@ -131,7 +131,7 @@ static const char* const STR[2][S_COUNT] = {
         "Поиск сетей…", "Обновить список", "Сети не найдены", "Открытая сеть", "Подключить",
         "Подключение…", "Пароль", "Стереть", "Wi-Fi недоступен", "Нет ответа от Wi-Fi", "Принтер занят",
         "Проверьте пароль", "Не удалось подключиться", "Тип сети не поддерживается", "Список сетей устарел",
-        "Wi-Fi подключён", "Нет сетевого адреса",
+        "Wi-Fi подключён", "Нет сетевого адреса", "Обновите ПО Raspberry Pi",
     },
     {
         "Print", "Connect", "Settings",
@@ -193,6 +193,6 @@ static const char* const STR[2][S_COUNT] = {
         "Scanning…", "Refresh networks", "No networks found", "Open network", "Connect",
         "Connecting…", "Password", "Erase", "Wi-Fi unavailable", "Wi-Fi timed out", "Printer busy",
         "Check the password", "Connection failed", "Unsupported network", "Refresh the network list",
-        "Wi-Fi connected", "No network address",
+        "Wi-Fi connected", "No network address", "Update Raspberry Pi software",
     },
 };

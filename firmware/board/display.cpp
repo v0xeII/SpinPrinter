@@ -2,7 +2,7 @@
 // compiled for speed instead.
 #pragma GCC optimize("O2")
 // Screen driver over SPI with DMA for the ILI9341 2.8" 240x320 panel (config.h), landscape 320x240.
-//  * static primary framebuffer in .bss (single-buffered with tile hashes on ESP32-C3)
+//  * one RGB565 strip in .bss (single-buffered with tile hashes on ESP32-C3)
 //  * pixels go out through small staging buffers, byte-swapped on the way, so drawing the next
 //    frame never waits for the SPI
 //  * only what changed goes over SPI (dirty.h), so a calm screen costs almost nothing
@@ -20,18 +20,17 @@ static int W = 320, H = 240;
 static int pinDC = -1, pinBLK = -1;
 static const int CHUNK_PX = 2048;  // pixels per DMA transaction (4 KB)
 static spi_device_handle_t dev;
-alignas(4) static uint16_t fbStatic[320 * 240];
-static uint16_t* fbs[2] = {nullptr, nullptr};
+alignas(4) static uint16_t fbStatic[320 * DISPLAY_ROWS];
+static_assert(DISPLAY_ROWS % DIRTY_BAND == 0);
 // Staging: a ring of chunks the pixels are copied into (byte-swapped) on their way to the DMA.
-// As many as RAM allows (up to 48 KB), so a whole frame's changes usually fit: display_push()
-// then returns at once and the next frame is drawn while the last one is still going out.
-static const int MAX_RING = 12;
+// Reserve room for the station, DHCP and network traffic.
+static const int MAX_RING = 3;
 static uint16_t* ring[MAX_RING];
 static uint32_t ringSeq[MAX_RING];  // the transaction that last used each chunk
 static int nRing = 0, ringNext = 0;
 static uint32_t qSeq = 0, doneSeq = 0;  // transactions queued / finished (they finish in order)
-static int cur = 0, inflight = 0;
-static bool dbl = false, first = true;
+static int inflight = 0;
+static bool first = true;
 static spi_transaction_t trs[64];
 static int trNext = 0;
 // one buffer only: hashes per tile of the last frame sent (dirty.h: dirtyTiles)
@@ -166,36 +165,25 @@ bool display_init(const Board& b) {
   delay(150);
   cmd(0x13);  // normal display mode
 
-  size_t sz = W * H * 2;
-  if ((size_t)W * H > sizeof(fbStatic) / sizeof(fbStatic[0])) return fail("fbStatic");
-  fbs[0] = fbStatic;
   tileHash = (uint32_t*)heap_caps_calloc(dirtyTileCount(W, H), 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!tileHash) return fail("tileHash");
-  for (nRing = 0; nRing < 2; nRing++) {
+  for (nRing = 0; nRing < MAX_RING; nRing++) {
     ring[nRing] = (uint16_t*)heap_caps_malloc(CHUNK_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!ring[nRing]) return fail("ring");
     ringSeq[nRing] = 0;
   }
-  // more staging chunks while RAM stays comfortable for the rest of the firmware
-  const size_t ringReserve = 24 * 1024;
-  while (nRing < MAX_RING && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > ringReserve) {
-    ring[nRing] = (uint16_t*)heap_caps_malloc(CHUNK_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!ring[nRing]) break;
-    ringSeq[nRing++] = 0;
-  }
-  dbl = fbs[1] != nullptr;
-  memset(fbs[0], 0, sz);
+  memset(fbStatic, 0, sizeof fbStatic);
   first = true;
-  display_push();  // black frame before the backlight comes on
+  for (int y = 0; y < H; y += DISPLAY_ROWS) display_push(y);
   waitAll();
   cmd(0x29);  // display on
   return true;
 }
 
-uint16_t* display_buffer() { return fbs[cur]; }
+uint16_t* display_buffer() { return fbStatic; }
 int display_width() { return W; }
 int display_height() { return H; }
-bool display_double_buffered() { return dbl; }
+
 
 static inline void swapCopy(uint16_t* dst, const uint16_t* src, int n) {
   if (!(((uintptr_t)dst | (uintptr_t)src) & 3)) {  // two pixels at a time
@@ -211,8 +199,8 @@ static inline void swapCopy(uint16_t* dst, const uint16_t* src, int n) {
   }
 }
 
-static uint32_t sendRect(const uint16_t* b, const DirtyRect& r) {
-  window(r.x, r.y, r.w, r.h);
+static uint32_t sendRect(const uint16_t* b, const DirtyRect& r, int top) {
+  window(r.x, top + r.y, r.w, r.h);
   // rows are copied into the staging ring and byte-swapped on the way (the panel wants big-endian
   // pixels). The framebuffers stay untouched, so the next frame can be drawn and compared while
   // these pieces are still going out.
@@ -229,41 +217,27 @@ static uint32_t sendRect(const uint16_t* b, const DirtyRect& r) {
   return (uint32_t)r.w * r.h * 2;
 }
 
-uint32_t display_push() {
-  uint16_t* b = fbs[cur];
-  static const int MAXRECTS = 24;
+uint32_t display_push(int top) {
+  constexpr int MAXRECTS = 24;
   static DirtyRect rects[MAXRECTS];
-  int n;
+  uint32_t* hashes = tileHash + dirtyTileCount(W, top);
+  int n = dirtyTiles(fbStatic, W, DISPLAY_ROWS, hashes, rects, MAXRECTS);
   if (first) {
-    rects[0] = {0, 0, W, H};
+    rects[0] = {0, 0, W, DISPLAY_ROWS};
     n = 1;
-  } else if (dbl) {  // the other buffer = what is on the screen now
-    n = dirtyRects(b, fbs[cur ^ 1], W, H, rects, MAXRECTS);
-  } else {  // one buffer only: compare tile hashes with the last frame sent
-    n = dirtyTiles(b, W, H, tileHash, rects, MAXRECTS);
   }
-  // Self-healing: one band of rows also goes out every frame, round the screen (all of it every
-  // H / 8 frames: half a second on 320x240 at 60 fps). Only changes are sent otherwise, so a pixel
-  // garbled on the wire (long or breadboard wires, a fast SPI clock) would stay on the panel
-  // until that spot changed again. Costs ~5 KB a frame, about 1 ms at 40 MHz, so it rides only on
-  // light frames: a scroll or a page slide is not slowed down, the band goes on right after it.
+  // Periodically refresh one band even if the screen content hasn't changed.
   static int healY = 0;
-  int px = 0;
-  for (int i = 0; i < n; i++) px += rects[i].w * rects[i].h;
-  static uint8_t healTick = 0;
-  bool doHeal = (++healTick & 7) == 0;
-  if (doHeal && !first && n < MAXRECTS && px < 8000) {
-    int hh = H - healY < DIRTY_BAND ? H - healY : DIRTY_BAND;
-    rects[n++] = {0, healY, W, hh};
-    healY = healY + DIRTY_BAND >= H ? 0 : healY + DIRTY_BAND;
+  static unsigned frame = 0;
+  if (!top) ++frame;
+  if (!(frame & 7) && !first && n < MAXRECTS && healY >= top && healY < top + DISPLAY_ROWS) {
+    rects[n++] = {0, healY - top, W, DIRTY_BAND};
+    healY = (healY + DIRTY_BAND) % H;
+    ++frame;
   }
   uint32_t bytes = 0;
-  for (int i = 0; i < n; i++) bytes += sendRect(b, rects[i]);
-  first = false;
-  // The screen now shows (or is about to show) exactly this buffer: draw the next frame into
-  // the other one and compare it against this. The last staging pieces may still be in flight;
-  // that is fine, the DMA never reads the framebuffers.
-  if (dbl) cur ^= 1;
+  for (int i = 0; i < n; ++i) bytes += sendRect(fbStatic, rects[i], top);
+  if (top + DISPLAY_ROWS == H) first = false;
   return bytes;
 }
 

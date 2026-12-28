@@ -42,7 +42,7 @@ except ImportError:  # still serve the web page without the ESP
     serial = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "0.8.12"
+VERSION = "0.8.13"
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 SPIN_EXT = ".spin"  # SpinSlicer's one-file print: a stored ZIP with spin.json, video.mp4, preview.png
 PRINT_EXT = VIDEO_EXT + (SPIN_EXT,)
@@ -127,6 +127,129 @@ PINS_RE = re.compile(PINS_FORMAT + r"( nvs)?$")
 IMAGE_PINS_RE = re.compile(PINS_FORMAT.encode("ascii") + b"\x00")
 
 
+class PrinterWeb:
+    """Three ESP clients, each attached only to our existing HTTP handler via a socket pair.
+
+    WEB id seq hex carries a chunk. A dash acknowledges that sequence, zero closes.
+    No untrusted network bytes reach the serial command parser or the event log.
+    """
+
+    def __init__(self, send, handler):
+        self.send = send
+        self.handler = handler
+        self.clients = {}
+        self.lock = threading.Lock()
+
+    def reset(self):
+        with self.lock:
+            for client in self.clients.values():
+                client.stop()
+            self.clients.clear()
+
+    def receive(self, line):
+        if line == "WEB?":
+            self.send("WEB READY")
+            return
+        fields = line.split()
+        if len(fields) != 4 or not all(re.fullmatch(r"[0-9]{1,10}", v) for v in fields[1:3]):
+            return
+        key, seq, payload = int(fields[1]), int(fields[2]), fields[3]
+        with self.lock:
+            client = self.clients.get(key)
+            if seq == 0:
+                if client:
+                    client.stop()
+                    del self.clients[key]
+                return
+            if payload == "-":
+                if client and client.outgoing == seq:
+                    client.ack.set()
+                return
+            if len(payload) > 768 or not re.fullmatch(r"(?:[a-f0-9]{2})+", payload):
+                data = None
+            else:
+                data = bytes.fromhex(payload)
+            if not client and data and seq == 1 and len(self.clients) < 3:
+                try:
+                    client = self.Stream(self, key)
+                except OSError:
+                    client = None
+                if client:
+                    self.clients[key] = client
+                    client.start()
+            if client and data and seq == client.incoming + 1 and client.pending.empty():
+                client.incoming = seq
+                client.pending.put_nowait((seq, data))
+                return
+            if client:
+                client.stop()
+                del self.clients[key]
+        self.send(f"WEB {key} 0 -")
+
+    class Stream:
+        def __init__(self, web, key):
+            self.web, self.key = web, key
+            self.sock, self.http = socket.socketpair()
+            self.sock.settimeout(90)
+            self.incoming = self.outgoing = 0
+            self.pending = queue.Queue(maxsize=1)
+            self.ack = threading.Event()
+            self.closed = threading.Event()
+
+        def start(self):
+            for target in (self.serve, self.write, self.read):
+                threading.Thread(target=target, daemon=True).start()
+
+        def stop(self):
+            self.closed.set()
+            self.ack.set()
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        def serve(self):
+            try:
+                with self.http:
+                    self.web.handler(self.http, ("esp32", self.key), None)
+            except OSError:
+                pass  # browser closed the stream
+
+        def write(self):
+            while not self.closed.is_set():
+                try:
+                    seq, data = self.pending.get(timeout=1)
+                except queue.Empty:
+                    continue
+                try:
+                    self.sock.sendall(data)
+                    if self.web.send(f"WEB {self.key} {seq} -"):
+                        continue
+                except OSError:
+                    pass
+                self.stop()
+
+        def read(self):
+            try:
+                while not self.closed.is_set():
+                    data = self.sock.recv(64)
+                    if not data:
+                        break
+                    self.outgoing += 1
+                    self.ack.clear()
+                    if not self.web.send(f"WEB {self.key} {self.outgoing} {data.hex()}") or not self.ack.wait(6):
+                        break
+            except OSError:
+                pass
+            finally:
+                self.stop()
+                self.sock.close()
+                with self.web.lock:
+                    if self.web.clients.get(self.key) is self:
+                        del self.web.clients[self.key]
+                        self.web.send(f"WEB {self.key} 0 -")
+
+
 class Esp:
     """Line protocol over the USB cable (see SpinScreen README). Every ESP port is tried in turn
     until one answers PING, and if the ESP goes quiet the search starts again."""
@@ -134,6 +257,7 @@ class Esp:
     SILENT_S = 3.0  # no PONG for this long: not (or no longer) the ESP's port
 
     def __init__(self, port_hint, on_event):
+        self.web = None
         self.port_hint = port_hint
         self.on_event = on_event
         self.ser = None
@@ -186,6 +310,8 @@ class Esp:
 
     def _drop(self, why):
         log("ESP:", why)
+        if self.web:
+            self.web.reset()
         try:
             self.ser.close()
         except Exception:  # noqa: BLE001
@@ -265,7 +391,10 @@ class Esp:
             log("ESP: bad line", type(e).__name__)
 
     def _handle(self, line):
-        if line.startswith("POS "):
+        if line == "WEB?" or line.startswith("WEB "):
+            if self.connected and self.web:
+                self.web.receive(line)
+        elif line.startswith("POS "):
             p = line.split()
             with self.pos_cv:
                 self.pos = (float(p[1]), float(p[2]), p[3] == "1", time.monotonic())
@@ -291,6 +420,8 @@ class Esp:
                 self.pins = m.group(1)
                 self.nvs = bool(m.group(2))
         elif line.startswith("READY"):  # ESP rebooted
+            if self.web:
+                self.web.reset()
             self.hello()
         elif line.startswith("CFG "):  # the answer to GET: handled with the events, in order
             self.events.put(line)
@@ -3778,6 +3909,7 @@ def main():
 
     threading.Thread(target=system_loop, daemon=True).start()
     Handler.app = app
+    app.esp.web = PrinterWeb(app.esp.send, Handler)
     srv = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     srv.daemon_threads = True
     log(f"SpinPi {VERSION} on port {args.port}, data in {args.data}, projector: {args.engine}")

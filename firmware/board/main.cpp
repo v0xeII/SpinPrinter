@@ -11,6 +11,8 @@
 #include "input.h"
 #include "motor.h"
 #include "ui.h"
+#include "station.h"
+#include "web_link.h"
 
 // The Raspberry talks to the board over the chip's own USB Serial/JTAG port.
 #if !ARDUINO_USB_CDC_ON_BOOT
@@ -78,7 +80,7 @@ static bool rxJunk = false;  // this line had bytes no Pi sends: dropped
 static bool usbStalled = false;  // nobody picks the lines up (SpinPi stopped): drop them, do not wait
 
 static void sendLine(const char* line) {
-  char b[160];
+  static char b[812];
   int n = lineOut(b, sizeof b, line);
   const uint8_t* p = (const uint8_t*)b;
   if (usbStalled && !usb_serial_jtag_ll_txfifo_writable()) return;  // a whole line, not a cut one
@@ -101,11 +103,12 @@ static void sendLine(const char* line) {
 }
 #else
 static void sendLine(const char* line) {
-  char b[160];
+  static char b[812];
   int n = lineOut(b, sizeof b, line);
   Serial.write((const uint8_t*)b, n);
 }
 #endif
+static PrinterWeb printerWeb(sendLine);
 // Lines from the UI go out through the serial task. A USB write can block for ~100 ms when the
 // computer at the other end is not reading (port not opened); in the UI loop that froze the
 // screen and made Spinny jump. Queued, the UI never waits: if nobody reads, lines are dropped.
@@ -163,6 +166,7 @@ static void hSend(const char* line) {
 
 // a whole line from the Pi: answer the time-critical ones here, queue the rest for the UI
 static void handleLine(const char* buf) {
+  if (!strncmp(buf, "WEB ", 4)) { printerWeb.receive(buf, millis()); return; }
   if (!strcmp(buf, "TFT")) {
     sendLine(tftBoot);
     return;
@@ -222,11 +226,13 @@ static void serialTask(void*) {
       rxJunk = false;
       if (ok) handleLine(rxBuf);
     }
+    printerWeb.tick(millis(), station_online(), motor_rpm() > 0 || motor_moving());
     vTaskDelay(1);
   }
 }
 
 void setup() {
+  Serial.setRxBufferSize(2048);
   Serial.begin(SERIAL_BAUD);
   prefs.begin("spinscreen", false);
   Settings s;
@@ -288,6 +294,8 @@ void setup() {
   haveScreen = display_init(board);
   if (haveScreen) {
     UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, boardSig, buzzer_play, buzzer_pin, freePins, motor_moving};
+    hal.scanWifi = station_scan;
+    hal.joinWifi = station_join;
     ui_init(hal, s, millis());
   }
   // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.
@@ -318,6 +326,7 @@ void loop() {
   }
   Line l;
   while (xQueueReceive(lines, &l, 0) == pdTRUE) ui_line(l.s, millis());
+  station_tick(printerWeb.available());
   bool pressed = false;
   for (Key k; (k = input_poll(millis())) != K_NONE;) {
     ui_key(k, millis());
@@ -355,14 +364,18 @@ void loop() {
 
   uint32_t t0 = micros();
   Canvas c(display_width(), display_height(), display_buffer());
-  wantFps = ui_frame(c, (uint32_t)(frameT / 1000), (frameT % 1000) / 1000.f);
-  uint32_t t1 = micros();
-  uint32_t bytes = display_push();
+  static uint32_t bytes, pushTime;
+  bytes = pushTime = 0;
+  wantFps = ui_frame(c, (uint32_t)(frameT / 1000), (frameT % 1000) / 1000.f, DISPLAY_ROWS, [](int y) {
+    uint32_t t = micros();
+    bytes += display_push(y);
+    pushTime += micros() - t;
+  });
   uint32_t t2 = micros();
   workMs += ((t2 - t0) / 1000.f - workMs) * 0.05f;
   // 60 needs the work done in 16.7 ms. The way back to 60 is close enough that a page slide
   // (a short burst of heavy frames) does not leave a 320x240 screen stuck at 30 for good.
   if (capFps == 60 && workMs > 18.f) capFps = 30;
   else if (capFps == 30 && workMs < 15.f) capFps = 60;
-  ui_stats((t2 - t0) / 1000.f, bytes / 1024.f, (t1 - t0) / 1000.f, capFps);
+  ui_stats((t2 - t0) / 1000.f, bytes / 1024.f, (t2 - t0 - pushTime) / 1000.f, capFps);
 }

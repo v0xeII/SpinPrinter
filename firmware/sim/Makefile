@@ -30,7 +30,7 @@ bench: bench.cpp $(FW) qr.o
 	$(CXX) $(CXXFLAGS) bench.cpp ../board/ui.cpp qr.o -o $@
 
 clean:
-	rm -f virtual_esp sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
+	rm -f virtual_esp web_test sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
 
 .PHONY: all clean pin_test
 
@@ -39,6 +39,9 @@ pin_test: pin_test.cpp ../board/board.h ../board/config.h
 	for flags in "" "-DSPIN_RELEASE" "-DSPIN_RELEASE -DSPIN_RIBBON" "-DSPIN_RELEASE -DSPIN_STANDARD"; do \
 	  $(CXX) $(CXXFLAGS) $$flags pin_test.cpp -o "$$out"; "$$out"; \
 	done
+
+web_test: web_test.cpp ../board/web_link.h
+	$(CXX) $(CXXFLAGS) web_test.cpp -o $@
 
 dial_test: dial_test.cpp ../board/dial.h
 	$(CXX) $(CXXFLAGS) dial_test.cpp -o $@

@@ -43,10 +43,12 @@ the printer service and SpinProj by itself on the first start (10–20 minutes, 
 4. Connect the ESP32 (USB cable, see the [wiring diagram](../docs/wiring.svg)) and the
    projector (HDMI). The ESP screen → **Connect** shows the QR code with the address.
 
-The Raspberry Pi needs internet access over Wi-Fi or Ethernet for the initial installation.
-Once the printer service and NetworkManager are running on the Pi, you can switch networks
-on the printer. Open **Connect → Wi-Fi**, choose the network, enter the password with the
-rotary encoder and select **Connect**.
+The Raspberry Pi needs internet access over Wi-Fi or Ethernet for installation and updates.
+The ESP32 relays printer web and API requests over USB. It does not provide internet access to the Pi.
+
+Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. The ESP32 stores the password locally.
+To upload jobs via the ESP32, update both the firmware and the Raspberry Pi service to 0.8.13 or later
+and connect the boards by USB. **Wi-Fi Pi** configures the Pi's own connection separately.
 
 ## Fit to vial
 

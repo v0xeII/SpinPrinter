@@ -54,3 +54,4 @@ hardware/**/*.html
 hardware/**/*.glb
 hardware/**/*.hdr
 hardware/**/*.png
+/firmware/sim/web_test

@@ -11,8 +11,9 @@ the pin assignments and motor defaults.
 
 The board opens the main menu at startup. The top bar shows the Raspberry Pi connection,
 projector HDMI status and rotation speed. **Connect** displays a QR code for the printer page.
-**Wi-Fi** lists up to 16 networks with signal strength and security type. The masked keyboard
-supports printable ASCII. NetworkManager on the Raspberry Pi connects and stores the profile.
+**Wi-Fi ESP32** lists up to 16 networks on 2.4 GHz even without the Pi.
+**Wi-Fi Pi** configures the Pi separately via NetworkManager. The password field masks
+printable ASCII input.
 
 [Screens in English](screens/screens_320x240_en.png) · [In Russian](screens/screens_320x240.png) · [Light theme](screens/screens_320x240_light.png)
 
@@ -170,7 +171,7 @@ to 30 fps when the image is still or the board is busy. DMA transfers only the m
 
 ## Protocol with the Raspberry Pi (USB, 115200, text lines)
 
-At startup the board sends `READY SpinScreen 0.8.12 ili9341_240x320 320x240 encoder`.
+At startup the board sends `READY SpinScreen 0.8.13 ili9341_240x320 320x240 encoder`.
 The `noscreen` suffix indicates an SPI setup or memory allocation failure. On the `TFT boot`
 line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backlight stays on.
 
@@ -247,6 +248,18 @@ SpinSlicer placement for odd widths.
 
 ### Wi-Fi
 
+The ESP32 supports open and WPA2/WPA3 Personal networks. Use a trusted network.
+Once it gets an IP, it saves the profile in NVS without additional encryption. The password
+stays on the ESP32. A failed attempt restores the last working profile.
+
+With 0.8.13 or later on both boards the ESP32 sends `WEB?` over USB. After `WEB READY` it
+listens on port 80 and uses its own IP for the QR code. Up to three clients can reach the Pi's
+printer page and API. Frames carry data as `WEB id seq hex`, acknowledge it as `WEB id seq -`
+and close with `WEB id 0 -`. The ESP32 closes the port when the Pi stops responding.
+The Pi handles `spinprinter.local` and needs its own internet connection for updates.
+
+The commands below apply only to **Wi-Fi Pi**.
+
 | Direction | Command | Meaning |
 |---|---|---|
 | ESP → Pi | `EV WIFI SCAN` | Request nearby networks from the Pi. |
@@ -274,7 +287,7 @@ SpinSlicer placement for odd widths.
 
 | Direction | Command | Meaning |
 |---|---|---|
-| Pi → ESP | `PING` | Reply `PONG SpinScreen 0.8.12`. |
+| Pi → ESP | `PING` | Reply `PONG SpinScreen 0.8.13`. |
 | Pi → ESP | `GET` | Settings in `CFG RPM … SPIN … DIR … MICRO … STEPS … GEAR … ACCEL … LANG …`. |
 | Pi → ESP | `MSG text` | Brief notification. |
 | Pi → ESP | `URL …` · `HOST …` · `NET …` | QR address, host name and Wi-Fi network. |

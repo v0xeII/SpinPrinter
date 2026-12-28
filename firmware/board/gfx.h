@@ -84,9 +84,10 @@ class Canvas {
  public:
   int W, H;
   uint16_t* buf;
+  int bandY = 0, bandEnd;
   int cx0 = 0, cy0 = 0, cx1, cy1;  // clip rect [x0,x1) [y0,y1)
 
-  Canvas(int w, int h, uint16_t* mem) : W(w), H(h), buf(mem), cx1(w), cy1(h) {}
+  Canvas(int w, int h, uint16_t* mem) : W(w), H(h), buf(mem), bandEnd(h), cx1(w), cy1(h) {}
 
   // Optional transform for the shape functions (used by Spinny: turn around, tilt).
   // A point p on screen samples the shape at q = c + S^-1 R(-a) (p - c).
@@ -102,21 +103,27 @@ class Canvas {
   }
   void noTransform() { xf = false; }
 
-  void clip(int x0, int y0, int x1, int y1) {
-    cx0 = x0 < 0 ? 0 : x0; cy0 = y0 < 0 ? 0 : y0;
-    cx1 = x1 > W ? W : x1; cy1 = y1 > H ? H : y1;
+  // Keep drawing coordinates absolute while reusing RAM for successive strips.
+  void band(int y, int rows) {
+    bandY = y;
+    bandEnd = y + rows;
+    noClip();
   }
-  void noClip() { cx0 = 0; cy0 = 0; cx1 = W; cy1 = H; }
+  void clip(int x0, int y0, int x1, int y1) {
+    cx0 = x0 < 0 ? 0 : x0; cy0 = y0 < bandY ? bandY : y0;
+    cx1 = x1 > W ? W : x1; cy1 = y1 > bandEnd ? bandEnd : y1;
+  }
+  void noClip() { cx0 = 0; cy0 = bandY; cx1 = W; cy1 = bandEnd; }
 
   void clear(uint16_t c) {
-    GSTAT(fill, W * H);
-    uint32_t v = c | ((uint32_t)c << 16), *p = (uint32_t*)buf, n = (uint32_t)(W * H) / 2;
+    GSTAT(fill, W * (bandEnd - bandY));
+    uint32_t v = c | ((uint32_t)c << 16), *p = (uint32_t*)buf, n = (uint32_t)(W * (bandEnd - bandY)) / 2;
     for (uint32_t i = 0; i < n; i++) p[i] = v;
-    if ((W * H) & 1) buf[W * H - 1] = c;
+    if ((W * (bandEnd - bandY)) & 1) buf[W * (bandEnd - bandY) - 1] = c;
   }
   inline void blend(int x, int y, uint16_t c, uint32_t a) {
     if (x < cx0 || y < cy0 || x >= cx1 || y >= cy1 || a == 0) return;
-    uint16_t& p = buf[y * W + x];
+    uint16_t& p = buf[(y - bandY) * W + x];
     p = mix565(p, c, a);
   }
 
@@ -125,7 +132,7 @@ class Canvas {
     if (x0 < cx0) x0 = cx0;
     if (x1 > cx1) x1 = cx1;
     if (x0 >= x1) return;
-    uint16_t* row = buf + y * W;
+    uint16_t* row = buf + (y - bandY) * W;
     if (a >= 256) {
       for (int x = x0; x < x1; x++) row[x] = c;
     } else {
@@ -141,13 +148,13 @@ class Canvas {
     if (a == 0) return;
     if (a >= 256) {
       for (int yy = y0; yy < y1; yy++) {
-        uint16_t* row = buf + yy * W;
+        uint16_t* row = buf + (yy - bandY) * W;
         for (int xx = x0; xx < x1; xx++) row[xx] = c;
       }
       return;
     }
     for (int yy = y0; yy < y1; yy++)
-      for (int xx = x0; xx < x1; xx++) buf[yy * W + xx] = mix565(buf[yy * W + xx], c, a);
+      for (int xx = x0; xx < x1; xx++) buf[(yy - bandY) * W + xx] = mix565(buf[(yy - bandY) * W + xx], c, a);
   }
 
   // Vertical gradient (used for backgrounds / glows)
@@ -193,7 +200,7 @@ class Canvas {
 #endif
     for (int y = y0; y < y1; y++) {
       float py = y + 0.5f;
-      uint16_t* row = buf + y * W;
+      uint16_t* row = buf + (y - bandY) * W;
       int x = x0;
       while (x < x1) {
         GSTAT(sdf, 1);
@@ -512,7 +519,7 @@ class Canvas {
     auto solid = [&](int xa, int ya, int xb, int yb) {
       GSTAT(fill, (xb - xa) * (yb - ya));
       for (int y = ya; y < yb; y++) {
-        uint16_t* row = buf + y * W;
+        uint16_t* row = buf + (y - bandY) * W;
         if (Ai >= 256) for (int x = xa; x < xb; x++) row[x] = c;
         else for (int x = xa; x < xb; x++) row[x] = mix565(row[x], c, Ai);
       }
@@ -524,7 +531,7 @@ class Canvas {
       for (int x = x0; x < x1; x++) {
         float d = 1e9f;
         for (int k = 0; k < n; k++) d = fmn(d, segDist(sg[k], x + 0.5f, y + 0.5f));
-        uint16_t& p = buf[y * W + x];
+        uint16_t& p = buf[(y - bandY) * W + x];
         if (d < 0.5f) p = mix565(p, c, d <= -0.5f ? Ai : (uint32_t)((0.5f - d) * A));
       }
     return;
@@ -539,7 +546,7 @@ class Canvas {
         // edge block: march along each row against the pieces near this block only
         for (int y = by; y < ey; y++) {
           float py = y + 0.5f;
-          uint16_t* row = buf + y * W;
+          uint16_t* row = buf + (y - bandY) * W;
           int x = bx;
           while (x < ex) {
             float d = 1e9f;
@@ -615,7 +622,7 @@ class Canvas {
         float dx = x + 0.5f - cx, dy = y + 0.5f - cy, u = 1.f - (dx * dx + dy * dy) / (r * r);
         if (u <= 0) continue;
         uint32_t a = (uint32_t)(u * u * u * u * Ai);
-        buf[y * W + x] = mix565(buf[y * W + x], c, a);
+        buf[(y - bandY) * W + x] = mix565(buf[(y - bandY) * W + x], c, a);
       }
     return;
 #endif
@@ -641,7 +648,7 @@ class Canvas {
         if (xb[L] > cx1 - 1) xb[L] = cx1 - 1;
         n = L;
       }
-      uint16_t* row = buf + y * W;
+      uint16_t* row = buf + (y - bandY) * W;
       for (int L = 1; L <= n; L++) {
         uint32_t a = (uint32_t)(L * 8);
         int ia = L < n ? xa[L + 1] : xb[L] + 1;  // the next ring inside takes over there
@@ -657,12 +664,15 @@ class Canvas {
   static uint32_t nextCp(const char*& s) {
     uint8_t c = (uint8_t)*s++;
     if (c < 0x80) return c;
-    if ((c & 0xE0) == 0xC0) { uint32_t r = (c & 0x1F) << 6; r |= (*s++ & 0x3F); return r; }
-    if ((c & 0xF0) == 0xE0) {
-      uint32_t r = (c & 0x0F) << 12; r |= (*s++ & 0x3F) << 6; r |= (*s++ & 0x3F); return r;
+    // A scanned SSID can contain arbitrary bytes, including incomplete UTF-8.
+    if (c < 0xC2 || c > 0xF4) return '?';
+    int more = c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+    uint32_t cp = c & (0x3F >> more);
+    for (int i = 0; i < more; ++i) {
+      if (((uint8_t)*s & 0xC0) != 0x80) return '?';
+      cp = (cp << 6) | (*s++ & 0x3F);
     }
-    s += 3;
-    return '?';
+    return more == 3 || (more == 2 && cp < 0x800) ? '?' : cp;
   }
   static const Glyph* find(const Font& f, uint32_t cp) {
     int lo = 0, hi = f.n - 1;
@@ -712,7 +722,7 @@ class Canvas {
         int ys = gy < cy0 ? cy0 - gy : 0, ye = gy + g->h > cy1 ? cy1 - gy : g->h;
         for (int yy = ys; yy < ye; yy++) {
           const uint8_t* row = p + yy * rowBytes;
-          uint16_t* dst = buf + (gy + yy) * W + gx;
+          uint16_t* dst = buf + ((gy + yy) - bandY) * W + gx;
           for (int xx = xs; xx < xe; xx++) {
             uint8_t b = row[xx >> 1];
             if (!b) { xx |= 1; continue; }  // two empty pixels

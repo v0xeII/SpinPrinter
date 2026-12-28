@@ -20,13 +20,20 @@ jobs:
           make -C projector NO_SDL=1 clean spinproj && make -C projector clean spinproj
           make -C projector angle_test
           projector/angle_test
-          make -C firmware/sim virtual_esp dial_test step_clock_test setup_test
+          make -C firmware/sim virtual_esp web_test dial_test step_clock_test setup_test
       - name: Firmware tests (encoder, step clock, print and fit screens)
         run: |
           make -C firmware/sim pin_test
           firmware/sim/dial_test
           firmware/sim/step_clock_test
           firmware/sim/setup_test
+      - name: Compare full frames with ESP32 strip rendering
+        run: |
+          make -C firmware/sim shots
+          mkdir -p "$RUNNER_TEMP/full" "$RUNNER_TEMP/strips"
+          firmware/sim/shots "$RUNNER_TEMP/full"
+          firmware/sim/shots strips "$RUNNER_TEMP/strips"
+          diff -qr "$RUNNER_TEMP/full" "$RUNNER_TEMP/strips"
       - name: SpinProj bench (null output, PC numbers, not the Pi's)
         run: projector/spinproj bench --out null --seconds 2
       - name: SpinPi unit tests (.spin, API, mDNS; no hardware, no ffmpeg needed)

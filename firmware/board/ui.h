@@ -43,12 +43,18 @@ struct UiHal {
   void (*buzzer)(int pin) = nullptr;             // the buzzer moved to this pin (-1 = none)
   uint32_t freePins = 0;  // bit n = GPIO n is free for the buzzer (not in the wiring, not USB or strapping)
   bool (*motorMoving)() = nullptr;  // exact move in progress, including the delay before the first step
+  void (*scanWifi)() = nullptr;
+  void (*joinWifi)(const char* ssid, int mode, const char* password) = nullptr;
 };
 
+// Local radio events must never count as a Raspberry Pi heartbeat.
+void ui_radio_reply(const char* line);
+void ui_station(const char* ssid, const char* address, bool web);
+bool ui_radio_idle();
 void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs);
 void ui_key(Key k, uint32_t nowMs);
 void ui_line(const char* line, uint32_t nowMs);  // a text line received from the Pi
 // draw one frame; returns the frame rate it wants next (60 or 30). subMs: fraction of a millisecond,
 // for even motion. The screen is 320x240 (config.h).
-int ui_frame(Canvas& c, uint32_t nowMs, float subMs = 0);
+int ui_frame(Canvas& c, uint32_t nowMs, float subMs = 0, int stripRows = 0, void (*flush)(int) = nullptr);
 void ui_stats(float frameMs, float kbPerFrame, float drawMs = -1, int capFps = 0);  // for System: speed, the board's 60/30 cap

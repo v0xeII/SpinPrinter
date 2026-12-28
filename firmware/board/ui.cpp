@@ -181,6 +181,25 @@ static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(8)];
 static bool qrOk = false;
 static WifiMenu networks;
 static Str wifiError;
+static bool selectedPi = false, scanOnPi = false, espWeb = false;
+static char espIp[16] = "", espSsid[33] = "", piUrl[96] = "";
+static void refreshAddress() {
+  char next[sizeof url];
+  if (espWeb && espIp[0]) snprintf(next, sizeof next, "http://%s", espIp);
+  else snprintf(next, sizeof next, "%s", piUrl);
+  if (!strcmp(next, url)) return;
+  strcpy(url, next);
+  uint8_t tmp[sizeof qr];
+  qrOk = !strncmp(url, "http://", 7) && strncmp(url, "http://127.", 11) && strncmp(url, "http://0.0.0.0", 14) &&
+         qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true);
+}
+
+void ui_station(const char* ssid, const char* address, bool web) {
+  snprintf(espIp, sizeof espIp, "%s", address);
+  snprintf(espSsid, sizeof espSsid, "%s", ssid);
+  espWeb = web && espIp[0];
+  refreshAddress();
+}
 
 // video list from the Pi
 struct FileEntry { char name[64]; float rpm; bool usb; float planRevs; float tol; float revS; bool cadOk; float maxRpm; bool reslice; };
@@ -429,6 +448,7 @@ static void go(ScreenId s, bool opticsEnded = false) {
     if (!opticsEnded) H.send("EV OPTICS STOP");
   }
   if (prev == SC_WIFI && s != SC_WIFI) networks.clearPassword();
+  if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
   if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE)) {  // after a print: back to the main menu
     depth = 0;
     pv = PageView();
@@ -980,10 +1000,18 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
   H.brightness(S.bright);
 }
 
+bool ui_radio_idle() {
+  return !motorOn && !turnPending && !moveActive() && !fwFlashing && !updRun &&
+         screen != SC_PRINT && screen != SC_ASK && screen != SC_OPTICS && screen != SC_FIT;
+}
+
 static void scanWifi() {
+  if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
+  scanOnPi = !H.scanWifi || !H.joinWifi || (selectedPi && piOk());
   go(SC_WIFI);
   networks.scan(now);
-  H.send("EV WIFI SCAN");
+  if (scanOnPi) H.send("EV WIFI SCAN");
+  else H.scanWifi();
 }
 
 static void wifiReply(const char* line) {
@@ -1001,7 +1029,7 @@ static void wifiReply(const char* line) {
     m.stage = WifiMenu::FAILED;
   } else if (m.stage == WifiMenu::JOINING) {
     if (!strncmp(line, "OK ", 3)) {
-      snprintf(wifi, sizeof wifi, "%s", m.networks[m.selected].name);
+      if (scanOnPi) snprintf(wifi, sizeof wifi, "%s", m.networks[m.selected].name);
       go(SC_CONNECT);
       say(T(S_WF_ON));
     }
@@ -1014,6 +1042,15 @@ static void wifiReply(const char* line) {
     m.stage = WifiMenu::NETWORKS;
     m.receiving = false;
   }
+}
+
+void ui_radio_reply(const char* line) {
+  if (screen == SC_WIFI && !scanOnPi) wifiReply(line);
+}
+
+static void joinNetwork() {
+  if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
+  networks.join(now, H.send, scanOnPi ? nullptr : H.joinWifi);
 }
 
 static void wifiKey(Key k) {
@@ -1041,9 +1078,9 @@ static void wifiKey(Key k) {
   } else if (m.stage == WifiMenu::PASSWORD) {
     int n = (int)strlen(m.keys()) + 4;
     if (k != K_OK) m.key = (m.key + n + dir) % n;
-    else if (m.typeKey()) m.join(now, H.send);
+    else if (m.typeKey()) joinNetwork();
   } else if (k == K_OK && m.stage == WifiMenu::OPEN_NETWORK) {
-    m.join(now, H.send);
+    joinNetwork();
   } else if (k == K_OK && m.stage == WifiMenu::FAILED) scanWifi();
 }
 
@@ -1200,8 +1237,9 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     case SC_CONNECT:
-      if (k == K_BACK || !piOk()) go(SC_MENU);
+      if (k == K_BACK || (!H.scanWifi && !piOk())) go(SC_MENU);
       else if (k == K_OK) scanWifi();
+      else if (H.scanWifi && piOk()) selectedPi = !selectedPi;
       break;
     case SC_WIFI: wifiKey(k); break;
     default: break;
@@ -1481,13 +1519,11 @@ void ui_line(const char* line, uint32_t nowMs) {
       beep(SND_ERR);
     }
   } else if (!strncmp(line, "WIFI ", 5)) {
-    if (screen == SC_WIFI) wifiReply(line + 5);
+    if (screen == SC_WIFI && scanOnPi) wifiReply(line + 5);
     return;
   } else if (!strncmp(line, "URL ", 4)) {
-    copyArg(url, sizeof url, line + 4);
-    uint8_t tmp[sizeof qr];
-    qrOk = strncmp(url, "http://127.", 11) && strncmp(url, "http://0.0.0.0", 14) &&
-           qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true);
+    copyArg(piUrl, sizeof piUrl, line + 4);
+    refreshAddress();
   } else if (!strncmp(line, "HOST ", 5)) {
     copyArg(host, sizeof host, line + 5);
   } else if (!strncmp(line, "NET ", 4)) {
@@ -1631,7 +1667,7 @@ static const char* topTitle() {
   } else if (screen == SC_CONNECT) {
     snprintf(t, sizeof t, "%s", T(S_CONNECT));
   } else if (screen == SC_WIFI) {
-    snprintf(t, sizeof t, "Wi-Fi");
+    snprintf(t, sizeof t, "%s", scanOnPi ? "Wi-Fi · Raspberry Pi" : (S.lang ? "Wi-Fi · ESP32 · 2.4 GHz" : "Wi-Fi · ESP32 · 2,4 ГГц"));
   }
   return t;
 }
@@ -2176,14 +2212,16 @@ static void drawPrint(Canvas& c, float dx, float a) {
   }
 }
 
-static void drawDone(Canvas& c, float dx, float ca, float dt) {
+static void updateConfetti(float dt) {
   for (auto& p : conf) {
     p.vy += 160 * dt;
     p.vx *= 1 - dt * 0.8f;
     p.x += p.vx * dt + sinf(now * 4 + p.r * 9) * 0.3f;
     p.y += p.vy * dt;
-    if (p.y < L.H + 5) c.fillCircle(p.x, p.y, p.r, p.c, 0.9f);
   }
+}
+static void drawDone(Canvas& c, float dx, float ca) {
+  for (const auto& p : conf) if (p.y < L.H + 5) c.fillCircle(p.x, p.y, p.r, p.c, 0.9f);
   static const Str OPT[4] = {S_R_UNDER, S_R_OK, S_R_OVER, S_R_SKIP};
   int x = (int)(LIST_X + 20 + dx);
   c.text(F_LG, x, 56, T(S_DONE), PINK, ca);
@@ -2330,8 +2368,22 @@ static void drawWifi(Canvas& c, float dx, float a) {
 
 static void drawConnect(Canvas& c, float dx, float ca) {
   char b[64], fb[64];
-  if (piOk()) drawChoice(c, 10 + (int)dx, 183, L.W - 20, 45, T(S_WIFI), true, true, ca);
+  if (H.scanWifi && piOk()) {
+    int w = (L.W - 28) / 2;
+    drawChoice(c, 10 + (int)dx, 183, w, 45, "Wi-Fi ESP32", !selectedPi, !selectedPi, ca);
+    drawChoice(c, 18 + w + (int)dx, 183, w, 45, "Wi-Fi Pi", selectedPi, selectedPi, ca);
+  } else if (piOk() || H.scanWifi) {
+    drawChoice(c, 10 + (int)dx, 183, L.W - 20, 45, H.scanWifi ? "Wi-Fi ESP32" : T(S_WIFI), true, true, ca);
+  }
   if (!piOk() || !qrOk) {
+    if (espIp[0]) {
+      fitText(F_MD, espSsid, fb, sizeof fb, L.W - 24);
+      c.textCentered(F_MD, L.W / 2, 73, fb, LIGHT, ca);
+      snprintf(b, sizeof b, "ESP32 · %s", espIp);
+      c.textCentered(F_SM, L.W / 2, 100, b, PINK, ca);
+      c.textCentered(F_SM, L.W / 2, 132, T(piOk() ? S_WF_UPDATE : S_NOPI1), DIM, ca);
+      return;
+    }
     int x = 14 + (int)dx, y = 74;
     if (piOk()) {
       c.textCentered(F_MD, L.W / 2, 103, T(S_NO_ADDRESS), DIM, ca);
@@ -2358,12 +2410,14 @@ static void drawConnect(Canvas& c, float dx, float ca) {
         c.fillRect((int)qx + (xx + 2) * sc, (int)qy + (yy + 2) * sc, sc, sc, INK, ca * pop);
   int x = (int)(LIST_X + 6 + dx);
   int tw = L.W - x - 5;
-  fitText(F_MD, wifi[0] ? wifi : "SpinPrinter", fb, sizeof fb, tw);
+  fitText(F_MD, espWeb ? espSsid : (wifi[0] ? wifi : "SpinPrinter"), fb, sizeof fb, tw);
   c.text(F_MD, x, 70, fb, LIGHT, ca);
   fitText(F_SM, url, b, sizeof b, tw);
   c.text(F_SM, x, 98, b, PINK, ca);
-  if (host[0]) {
-    fitText(F_SM, host, b, sizeof b, tw);
+  if (espWeb || espIp[0] || host[0]) {
+    if (espWeb) snprintf(b, sizeof b, "ESP32 · USB");
+    else if (espIp[0]) snprintf(b, sizeof b, "ESP32 · %s", espIp);
+    else fitText(F_SM, host, b, sizeof b, tw);
     c.text(F_SM, x, 121, b, DIM, ca);
   }
 }
@@ -2527,7 +2581,7 @@ static void think(float dt, bool visible, float s) {
 }
 
 // ================================================================ frame
-int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
+int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush)(int)) {
   if (c.W != L.W || c.H != L.H) layout(c.W, c.H);
   now = ((nowMs - bootMs) + subMs) / 1000.f;
   float dt = clampf(now - last, 0.001f, 0.07f);
@@ -2537,7 +2591,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   pal::theme(S.theme);
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
   if (screen == SC_WIFI) {
-    if (!piOk() || now - lastInput > 180) go(SC_CONNECT);
+    if ((scanOnPi && !piOk()) || now - lastInput > 180) go(SC_CONNECT);
     else if ((networks.stage == WifiMenu::SCANNING && now - networks.started > 20) ||
              (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) wifiReply("ERROR TIMEOUT");
   }
@@ -2577,7 +2631,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   if (pv.sel >= pageCount(pv)) pv.sel = pageCount(pv) - 1;
 
   // list geometry (animated between "beside Spinny" and "without him")
-  bool dial = screen == SC_CONNECT && qrOk;
+  if (!piOk()) selectedPi = false;
+  bool dial = screen == SC_CONNECT && qrOk && piOk();
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
   bool artOn = !SHOW_MASCOT && screen == SC_MENU && pv.page == PG_MAIN;
@@ -2659,69 +2714,75 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs) {
   if (SHOW_MASCOT) think(dt, sa > 0.5f, spS.v);
 #endif
 
-  c.noClip();
-  c.clear(BG);
+  if (screen == SC_DONE) updateConfetti(dt);
   float ce = easeOut((now - enterT) / 0.4f);
-  float dx = (1 - ce) * 26, ca = ce;
+  if (stripRows <= 0 || !flush) stripRows = c.H;
+  for (int y = 0; y < c.H; y += stripRows) {
+    c.band(y, stripRows < c.H - y ? stripRows : c.H - y);
+    c.clear(BG);
+    float dx = (1 - ce) * 26, ca = ce;
 
-  // Spinny first: menus, cards and text are drawn over him
-  if (B.food && sa > 0.01f) {  // the pellet
-    c.fillCircle(B.fx, B.fy, 2.2f, hex(0xE0B070), B.fa * sa);
-    c.fillCircle(B.fx - 0.6f, B.fy - 0.7f, 0.8f, WHITE, 0.6f * B.fa * sa);
-  }
-  if (sa > 0.01f && !(screen == SC_CONNECT && qrOk))
-    drawSpinny(c, B.body, now, m, spinnyPalette(S.axoColor, now), clampf(squash.v, -1, 1), sa);
-  if (m == MOOD_SLEEPY && sa > 0.5f) {
-    for (int i = 0; i < 3; i++) {
-      float u = fmodf(now * 0.4f + i / 3.f, 1.f);
-      float hx, hy;
-      spinnyHeadXY(B.body, hx, hy);
-      float zx = hx + (spinnyFacingRight(B.body) ? 4 : -14) * spS.v;
-      c.text(F_SM, (int)(zx + u * 10), (int)(B.y - 22 - u * 26), "z", LIGHT, sinf(u * 3.14159f) * 0.7f);
+    // Spinny first: menus, cards and text are drawn over him
+    if (B.food && sa > 0.01f) {  // the pellet
+      c.fillCircle(B.fx, B.fy, 2.2f, hex(0xE0B070), B.fa * sa);
+      c.fillCircle(B.fx - 0.6f, B.fy - 0.7f, 0.8f, WHITE, 0.6f * B.fa * sa);
     }
-  }
-
-  if (screen != SC_BOOT) drawTopBar(c);
-  switch (screen) {
-    case SC_BOOT: {
-      float pop = easeOut(now / 0.6f), fade = 1 - clampf((now - 2.3f) / 0.3f, 0, 1);
-      float sz = 84.f;
-      float cy = (L.H - 34) / 2.f;
-      int ty = L.H - 24, sy = L.H - 6;
-      drawLogo(c, L.W / 2.f, cy, sz * (0.7f + 0.3f * pop), pop * fade, (easeOut(now / 1.8f) - 1) * 6.2832f);
-      float a = easeOut((now - 0.9f) / 0.6f) * fade;
-      char tl[64];
-      fitText(F_SM, T(S_TAGLINE), tl, sizeof tl, L.W - 8);
-      c.textCentered(*FBIG, L.W / 2, (int)(ty + (1 - a) * 8), "SpinPrinter", PINK, a);
-      c.textCentered(F_SM, L.W / 2, (int)(sy + (1 - a) * 8), tl, DIM, a);
-      break;
-    }
-    case SC_MENU:
-      if (homeArt.v > 0.08f) drawHomeCard(c, homeArt.v * ca, cardSel.v);
-      drawMenu(c, dx, ca);
-      if (pv.page == PG_MOTOR && edit.v < 0.5f)
-        drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
-      if (pv.page == PG_FILES && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
-        char mb[64], mf[64];
-        snprintf(mb, sizeof mb, T(S_MORE_FILES), nTotal - nFiles);
-        fitText(F_SM, mb, mf, sizeof mf, (int)LIST_W - 8);
-        c.text(F_SM, (int)(LIST_X + 8 + dx), L.H - 8, mf, DIM, ca);
+    if (sa > 0.01f && !(screen == SC_CONNECT && qrOk))
+      drawSpinny(c, B.body, now, m, spinnyPalette(S.axoColor, now), clampf(squash.v, -1, 1), sa);
+    if (m == MOOD_SLEEPY && sa > 0.5f) {
+      for (int i = 0; i < 3; i++) {
+        float u = fmodf(now * 0.4f + i / 3.f, 1.f);
+        float hx, hy;
+        spinnyHeadXY(B.body, hx, hy);
+        float zx = hx + (spinnyFacingRight(B.body) ? 4 : -14) * spS.v;
+        c.text(F_SM, (int)(zx + u * 10), (int)(B.y - 22 - u * 26), "z", LIGHT, sinf(u * 3.14159f) * 0.7f);
       }
-      break;
-    case SC_SETUP: drawSetup(c, dx, ca); break;
-    case SC_FIT: drawFit(c, dx, ca); break;
-    case SC_OPTICS: drawOptics(c, dx, ca); break;
-    case SC_PRINT: drawPrint(c, dx, ca); break;
-    case SC_DONE: drawDone(c, dx, ca, dt); break;
-    case SC_CONNECT: drawConnect(c, dx, ca); break;
-    case SC_WIFI: drawWifi(c, dx, ca); break;
-    case SC_ASK: drawAsk(c, dx, ca); break;
-    case SC_ERR: drawErr(c, dx, ca); break;
-  }
+    }
 
-  drawConfirm(c);
-  drawFlashing(c);
-  drawToast(c);
+    if (screen != SC_BOOT) drawTopBar(c);
+    switch (screen) {
+      case SC_BOOT: {
+        float pop = easeOut(now / 0.6f), fade = 1 - clampf((now - 2.3f) / 0.3f, 0, 1);
+        float sz = 84.f;
+        float cy = (L.H - 34) / 2.f;
+        int ty = L.H - 24, sy = L.H - 6;
+        drawLogo(c, L.W / 2.f, cy, sz * (0.7f + 0.3f * pop), pop * fade, (easeOut(now / 1.8f) - 1) * 6.2832f);
+        float a = easeOut((now - 0.9f) / 0.6f) * fade;
+        char tl[64];
+        fitText(F_SM, T(S_TAGLINE), tl, sizeof tl, L.W - 8);
+        c.textCentered(*FBIG, L.W / 2, (int)(ty + (1 - a) * 8), "SpinPrinter", PINK, a);
+        c.textCentered(F_SM, L.W / 2, (int)(sy + (1 - a) * 8), tl, DIM, a);
+        break;
+      }
+      case SC_MENU:
+        if (homeArt.v > 0.08f) drawHomeCard(c, homeArt.v * ca, cardSel.v);
+        drawMenu(c, dx, ca);
+        if (pv.page == PG_MOTOR && edit.v < 0.5f)
+          drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
+        if (pv.page == PG_FILES && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
+          char mb[64], mf[64];
+          snprintf(mb, sizeof mb, T(S_MORE_FILES), nTotal - nFiles);
+          fitText(F_SM, mb, mf, sizeof mf, (int)LIST_W - 8);
+          c.text(F_SM, (int)(LIST_X + 8 + dx), L.H - 8, mf, DIM, ca);
+        }
+        break;
+      case SC_SETUP: drawSetup(c, dx, ca); break;
+      case SC_FIT: drawFit(c, dx, ca); break;
+      case SC_OPTICS: drawOptics(c, dx, ca); break;
+      case SC_PRINT: drawPrint(c, dx, ca); break;
+      case SC_DONE: drawDone(c, dx, ca); break;
+      case SC_CONNECT: drawConnect(c, dx, ca); break;
+      case SC_WIFI: drawWifi(c, dx, ca); break;
+      case SC_ASK: drawAsk(c, dx, ca); break;
+      case SC_ERR: drawErr(c, dx, ca); break;
+    }
+
+    drawConfirm(c);
+    drawFlashing(c);
+    drawToast(c);
+
+    if (flush) flush(y);
+  }
 
   // frame rate: a steady 60 whenever anything is alive on screen (changing it on the fly is what
   // looks like stutter). Only a fully still screen or a sleeping Spinny drops to 30.

@@ -53,9 +53,9 @@ See the **[installation guide](docs/INSTALL.md)** for Windows, macOS and Linux.
 3. Connect the board to the Pi over USB and the projector over HDMI. Switch on the printer
    and wait for the screen to connect to the Pi.
 
-Once the printer service and NetworkManager are running on the Pi, you can switch networks
-on the printer. Open **Connect → Wi-Fi**, choose the network, enter the password with the
-rotary encoder and select **Connect**.
+Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. The ESP32 stores the password locally.
+To upload jobs via the ESP32, update both the firmware and the Raspberry Pi service to 0.8.13 or later
+and connect the boards by USB. **Wi-Fi Pi** configures the Pi's own connection separately.
 
 ## Printing
 
@@ -78,8 +78,8 @@ When starting a file from **Print**, leave the speed on Auto or set it manually 
 The speed limit depends on the number of projections per turn and the projector refresh rate.
 If the speed is too high, the screen shows the limit and blocks the print.
 
-Open **http://spinprinter.local** to upload jobs from a phone and see print progress. The printer's
-Connect screen also has a QR code for the page.
+Scan the QR code under **Connect** to upload jobs from a phone and see print progress.
+Enter the displayed IP in SpinSlicer. The name `spinprinter.local` belongs to the Raspberry Pi.
 
 ## For developers
 
