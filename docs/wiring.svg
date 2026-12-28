@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" viewBox="0 0 800 1068" width="800" height="1068" font-family="'Segoe UI', Arial, sans-serif" font-size="20" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" viewBox="0 0 800 1670" width="800" height="1670" font-family="'Segoe UI', Arial, sans-serif" font-size="20" role="img" aria-labelledby="title description">
   <title id="title">SpinPrinter wiring</title>
-  <desc id="description">The projector connects over HDMI and the ESP32-S3 Super Mini connects over USB. Below are the pin mappings for the screen, joystick and motor driver.</desc>
+  <desc id="description">The projector connects over HDMI and the ESP32-C3 SuperMini connects over USB. Below are the pin mappings for the screen, encoder and motor driver.</desc>
   <style>
     text { fill: #242526; }
     .title { font-size: 41px; font-weight: 700; }
@@ -21,7 +21,7 @@
     .power { fill: #823e32; font-weight: 700; }
   </style>
 
-  <rect width="800" height="1068" fill="#fbfaf6"/>
+  <rect width="800" height="1670" fill="#fbfaf6"/>
   <text x="40" y="71" class="title">SpinPrinter wiring</text>
   <path d="M40 95H760" class="rule"/>
 
@@ -43,8 +43,8 @@
     <text class="centre device" x="124" y="181">Projector</text>
     <text class="centre device" x="400" y="169">Raspberry Pi</text>
     <text class="centre caption" x="400" y="195">5 V · 2.5–5 A</text>
-    <text class="centre device" x="682" y="169">ESP32-S3</text>
-    <text class="centre caption" x="682" y="195">Super Mini</text>
+    <text class="centre device" x="682" y="169">ESP32-C3</text>
+    <text class="centre caption" x="682" y="195">SuperMini</text>
     <text class="centre column" x="256" y="160">HDMI</text>
     <text class="centre column usb-label" x="550" y="160">USB</text>
     <text class="centre caption usb-label" x="550" y="199">data cable</text>
@@ -54,93 +54,169 @@
   </g>
 
   <path d="M40 282H760" class="rule"/>
-  <text class="heading" x="40" y="326">ESP32-S3 pin connections</text>
-  <text class="caption" x="40" y="355">Numbers refer to GPIO pins. Check them against the markings on your board.</text>
+  <text class="heading" x="40" y="326">ESP32-C3 pin connections</text>
+  <text class="caption" x="40" y="355">With USB-C at the top and components facing you, read GPIO 5–9 down the left.</text>
 
   <g>
-    <text class="device" x="40" y="405">ST7789 screen</text>
-    <text class="caption" x="40" y="432">2.4″ · 240 × 320</text>
-    <text class="column" x="40" y="457">Module pin</text>
-    <text class="column end" x="376" y="457">ESP32-S3 pin</text>
-    <path d="M40 468H376" class="rule"/>
-    <text x="40" y="493" class="pin">SCL</text>
-    <text x="376" y="493" class="pin end">43</text>
-    <path d="M40 504H376" class="rule"/>
-    <text x="40" y="529" class="pin">SDA</text>
-    <text x="376" y="529" class="pin end">44</text>
-    <path d="M40 540H376" class="rule"/>
-    <text x="40" y="565" class="pin">RES</text>
-    <text x="376" y="565" class="pin end">1</text>
-    <path d="M40 576H376" class="rule"/>
-    <text x="40" y="601" class="pin">DC</text>
-    <text x="376" y="601" class="pin end">2</text>
-    <path d="M40 612H376" class="rule"/>
-    <text x="40" y="637" class="pin">CS</text>
-    <text x="376" y="637" class="pin end">3</text>
-    <path d="M40 648H376" class="rule"/>
-    <text x="40" y="673" class="pin">BLK</text>
-    <text x="376" y="673" class="pin end">4</text>
-    <rect x="32" y="685" width="352" height="35" class="power-row"/>
-    <path d="M40 684H376" class="rule"/>
-    <text x="40" y="709" class="pin power">VCC</text>
-    <text x="376" y="709" class="pin end power">3V3</text>
-    <path d="M40 720H376" class="rule"/>
-    <text x="40" y="745" class="pin">GND</text>
-    <text x="376" y="745" class="pin end">GND</text>
-    <path d="M40 756H376" class="rule"/>
+    <text class="device" x="40" y="405">ILI9341 display · 2.8″</text>
+    <text x="40" y="443" class="column">GPIO</text>
+    <text x="192" y="443" class="column centre">Standard</text>
+    <text x="376" y="443" class="column end">Ribbon</text>
+    <path d="M40 454H376" class="rule"/>
+    <text x="40" y="479" class="pin">5</text>
+    <text x="192" y="479" class="pin centre">SCK</text>
+    <text x="376" y="479" class="pin end">CS</text>
+    <path d="M40 490H376" class="rule"/>
+    <text x="40" y="515" class="pin">6</text>
+    <text x="192" y="515" class="pin centre">MOSI</text>
+    <text x="376" y="515" class="pin end">RESET</text>
+    <path d="M40 526H376" class="rule"/>
+    <text x="40" y="551" class="pin">7</text>
+    <text x="192" y="551" class="pin centre">RESET</text>
+    <text x="376" y="551" class="pin end">DC</text>
+    <path d="M40 562H376" class="rule"/>
+    <text x="40" y="587" class="pin">8</text>
+    <text x="192" y="587" class="pin centre">DC</text>
+    <text x="376" y="587" class="pin end">MOSI</text>
+    <path d="M40 598H376" class="rule"/>
+    <text x="40" y="623" class="pin">9</text>
+    <text x="192" y="623" class="pin centre">CS</text>
+    <text x="376" y="623" class="pin end">SCK</text>
+    <path d="M40 634H376" class="rule"/>
   </g>
 
   <g>
-    <text class="device" x="424" y="405">KY-023 joystick</text>
-    <text class="column" x="424" y="457">Module pin</text>
-    <text class="column end" x="760" y="457">ESP32-S3 pin</text>
-    <path d="M424 468H760" class="rule"/>
-    <text x="424" y="493" class="pin">VRx</text>
-    <text x="760" y="493" class="pin end">13</text>
-    <path d="M424 504H760" class="rule"/>
-    <text x="424" y="529" class="pin">VRy</text>
-    <text x="760" y="529" class="pin end">11</text>
-    <path d="M424 540H760" class="rule"/>
-    <text x="424" y="565" class="pin">SW</text>
-    <text x="760" y="565" class="pin end">12</text>
-    <rect x="416" y="577" width="352" height="35" class="power-row"/>
-    <path d="M424 576H760" class="rule"/>
-    <text x="424" y="601" class="pin power">+5V</text>
-    <text x="760" y="601" class="pin end power">3V3</text>
-    <path d="M424 612H760" class="rule"/>
-    <text x="424" y="637" class="pin">GND</text>
-    <text x="760" y="637" class="pin end">GND</text>
-    <path d="M424 648H760" class="rule"/>
+    <text class="device" x="424" y="405">Rotary encoder</text>
+    <text x="424" y="443" class="column">Pin</text>
+    <text x="576" y="443" class="column centre">Standard</text>
+    <text x="760" y="443" class="column end">Ribbon</text>
+    <path d="M424 454H760" class="rule"/>
+    <text x="424" y="479" class="pin">CLK</text>
+    <text x="576" y="479" class="pin centre">GPIO 0</text>
+    <text x="760" y="479" class="pin end">GPIO 2</text>
+    <path d="M424 490H760" class="rule"/>
+    <text x="424" y="515" class="pin">DT</text>
+    <text x="576" y="515" class="pin centre">GPIO 1</text>
+    <text x="760" y="515" class="pin end">GPIO 3</text>
+    <path d="M424 526H760" class="rule"/>
+    <text x="424" y="551" class="pin">SW</text>
+    <text x="576" y="551" class="pin centre">GPIO 3</text>
+    <text x="760" y="551" class="pin end">GPIO 4</text>
+    <path d="M424 562H760" class="rule"/>
+    <text x="424" y="587" class="pin">VCC</text>
+    <text x="576" y="587" class="pin centre">3V3</text>
+    <text x="760" y="587" class="pin end">3V3</text>
+    <path d="M424 598H760" class="rule"/>
+    <text x="424" y="623" class="pin">GND</text>
+    <text x="576" y="623" class="pin centre">GND</text>
+    <text x="760" y="623" class="pin end">GND</text>
+    <path d="M424 634H760" class="rule"/>
   </g>
 
   <g>
-    <text class="device" x="424" y="695">TMC2209 driver</text>
-    <text class="column" x="424" y="729">Module pin</text>
-    <text class="column end" x="760" y="729">ESP32-S3 pin</text>
-    <path d="M424 740H760" class="rule"/>
-    <text x="424" y="765" class="pin">STEP</text>
-    <text x="760" y="765" class="pin end">5</text>
-    <path d="M424 776H760" class="rule"/>
-    <text x="424" y="801" class="pin">DIR</text>
-    <text x="760" y="801" class="pin end">6</text>
-    <path d="M424 812H760" class="rule"/>
-    <text x="424" y="837" class="pin">EN</text>
-    <text x="760" y="837" class="pin end">7</text>
-    <path d="M424 848H760" class="rule"/>
-    <text x="424" y="873" class="pin">GND</text>
-    <text x="760" y="873" class="pin end">GND</text>
-    <path d="M424 884H760" class="rule"/>
-    <text class="caption" x="424" y="918">NEMA17 · separate 12–24 V supply to VM</text>
+    <text class="device" x="424" y="690">TMC2209 driver</text>
+    <text x="424" y="728" class="column">Pin</text>
+    <text x="576" y="728" class="column centre">Standard</text>
+    <text x="760" y="728" class="column end">Ribbon</text>
+    <path d="M424 739H760" class="rule"/>
+    <text x="424" y="764" class="pin">STEP</text>
+    <text x="576" y="764" class="pin centre">GPIO 4</text>
+    <text x="760" y="764" class="pin end">GPIO 0</text>
+    <path d="M424 775H760" class="rule"/>
+    <text x="424" y="800" class="pin">DIR</text>
+    <text x="576" y="800" class="pin centre">GPIO 10</text>
+    <text x="760" y="800" class="pin end">GPIO 10</text>
+    <path d="M424 811H760" class="rule"/>
+    <text x="424" y="836" class="pin">EN</text>
+    <text x="576" y="836" class="pin centre">GPIO 21</text>
+    <text x="760" y="836" class="pin end">GPIO 21</text>
+    <path d="M424 847H760" class="rule"/>
+    <text x="424" y="872" class="pin">VIO</text>
+    <text x="576" y="872" class="pin centre">3V3</text>
+    <text x="760" y="872" class="pin end">3V3</text>
+    <path d="M424 883H760" class="rule"/>
+    <text x="424" y="908" class="pin">GND</text>
+    <text x="576" y="908" class="pin centre">GND</text>
+    <text x="760" y="908" class="pin end">GND</text>
+    <path d="M424 919H760" class="rule"/>
   </g>
 
   <g>
-    <rect class="power-note" x="32" y="794" width="352" height="128" rx="6"/>
-    <text x="48" y="826" class="power">Screen and joystick · 3.3 V</text>
-    <text class="caption" x="48" y="863">Connect VCC and +5V to 3V3.</text>
-    <text class="caption" x="48" y="891">Do not supply 5 V to either module.</text>
+    <rect class="power-note" x="32" y="666" width="352" height="142" rx="6"/>
+    <text x="48" y="698" class="power">Display power · 3.3 V</text>
+    <text x="48" y="730" class="pin">VCC, LED → 3V3</text>
+    <text x="48" y="759" class="pin">GND → GND</text>
+    <text x="48" y="790" class="caption">MOSI is labelled SDI on the module.</text>
+    <text x="48" y="855" class="device">Stepper motor</text>
+    <text x="48" y="888" class="caption">Coil 1 → OA1, OA2</text>
+    <text x="48" y="918" class="caption">Coil 2 → OB1, OB2</text>
   </g>
 
   <path d="M40 962H760" class="rule"/>
-  <text x="40" y="1000" class="caption">Turn off power before wiring.</text>
-  <text x="40" y="1028" class="caption">Leave the joystick centred at power-on.</text>
+  <text x="40" y="1000" class="caption">VM → separate 12–24 V supply. Connect its negative terminal to driver GND.</text>
+  <text x="40" y="1028" class="caption">Disconnect USB and motor power before wiring.</text>
+  <g id="supermini" transform="translate(0 1060)">
+    <path d="M40 0H760" class="rule"/>
+    <text class="heading" x="40" y="46">ESP32-C3 SuperMini</text>
+    <text class="caption end" x="760" y="44">Top view · USB-C at the top</text>
+    <text x="40" y="80" class="caption">Ribbon profile · STEP at bottom right, GPIO 1 is free.</text>
+    <rect x="273" y="134" width="254" height="396" rx="14" fill="#192928"/>
+    <rect x="348" y="109" width="104" height="74" rx="9" fill="#d2d7d6" stroke="#7b8680" stroke-width="2"/>
+    <text class="centre" x="400" y="153" font-weight="700">USB-C</text>
+    <g fill="#647473">
+      <rect x="344" y="209" width="40" height="39" rx="6"/><rect x="416" y="209" width="40" height="39" rx="6"/>
+      <rect x="348" y="284" width="104" height="104" rx="4" fill="#101819"/>
+      <rect x="344" y="479" width="112" height="27" rx="3" fill="#bd5350"/>
+    </g>
+    <g style="font:600 16px Consolas,monospace;text-anchor:middle">
+      <text x="364" y="232" style="fill:white">B</text><text x="436" y="232" style="fill:white">R</text>
+      <text x="400" y="330" style="fill:#cedbd9">ESP32</text><text x="400" y="353" style="fill:#cedbd9">C3</text>
+    </g>
+    <path d="M291 170H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="177" style="text-anchor:end;fill:#585752;font-weight:500">CS</text>
+    <circle cx="291" cy="170" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="177" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">5</text>
+    <path d="M291 216H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="223" style="text-anchor:end;fill:#585752;font-weight:500">RESET</text>
+    <circle cx="291" cy="216" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="223" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">6</text>
+    <path d="M291 262H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="269" style="text-anchor:end;fill:#585752;font-weight:500">DC</text>
+    <circle cx="291" cy="262" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="269" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">7</text>
+    <path d="M291 308H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="315" style="text-anchor:end;fill:#585752;font-weight:500">SDI / MOSI</text>
+    <circle cx="291" cy="308" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="315" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">8</text>
+    <path d="M291 354H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="361" style="text-anchor:end;fill:#585752;font-weight:500">SCK</text>
+    <circle cx="291" cy="354" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="361" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">9</text>
+    <path d="M291 400H247" stroke="#145ba3" stroke-width="2"/>
+    <text x="236" y="407" style="text-anchor:end;fill:#145ba3;font-weight:700">TMC2209 · DIR</text>
+    <circle cx="291" cy="400" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="407" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">10</text>
+    <path d="M291 446H247" stroke="#585752" stroke-width="2"/>
+    <text x="236" y="453" style="text-anchor:end;fill:#585752;font-weight:500">Buzzer</text>
+    <circle cx="291" cy="446" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="453" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">20</text>
+    <path d="M291 492H247" stroke="#145ba3" stroke-width="2"/>
+    <text x="236" y="499" style="text-anchor:end;fill:#145ba3;font-weight:700">TMC2209 · EN</text>
+    <circle cx="291" cy="492" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="311" y="499" style="fill:#fff;text-anchor:start;font:700 20px Consolas,monospace">21</text>
+    <circle cx="509" cy="170" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="177" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">5V</text>
+    <path d="M509 216H553" stroke="#585752" stroke-width="2"/>
+    <text x="564" y="223" style="text-anchor:start;fill:#585752;font-weight:500">Common GND</text>
+    <circle cx="509" cy="216" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="223" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">GND</text>
+    <path d="M509 262H553" stroke="#a03235" stroke-width="2"/>
+    <text x="564" y="269" style="text-anchor:start;fill:#a03235;font-weight:500">VCC, LED and VIO</text>
+    <circle cx="509" cy="262" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="269" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">3V3</text>
+    <path d="M509 308H553" stroke="#007856" stroke-width="2"/>
+    <text x="564" y="315" style="text-anchor:start;fill:#007856;font-weight:700">Encoder · SW</text>
+    <circle cx="509" cy="308" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="315" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">4</text>
+    <path d="M509 354H553" stroke="#007856" stroke-width="2"/>
+    <text x="564" y="361" style="text-anchor:start;fill:#007856;font-weight:700">Encoder · DT</text>
+    <circle cx="509" cy="354" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="361" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">3</text>
+    <path d="M509 400H553" stroke="#007856" stroke-width="2"/>
+    <text x="564" y="407" style="text-anchor:start;fill:#007856;font-weight:700">Encoder · CLK</text>
+    <circle cx="509" cy="400" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="407" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">2</text>
+    <circle cx="509" cy="446" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="453" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">1</text>
+    <path d="M509 492H553" stroke="#145ba3" stroke-width="2"/>
+    <text x="564" y="499" style="text-anchor:start;fill:#145ba3;font-weight:700">TMC2209 · STEP</text>
+    <circle cx="509" cy="492" r="8" fill="#182421" stroke="#e4cc89" stroke-width="4"/><text x="489" y="499" style="fill:#fff;text-anchor:end;font:700 20px Consolas,monospace">0</text>
+    <text x="40" y="568" class="caption">3V3 → display VCC and LED, encoder VCC and driver VIO. Use a common ground.</text>
+    <text x="40" y="594" class="caption">Motor coils → driver outputs. VM → separate motor supply.</text>
+  </g>
 </svg>

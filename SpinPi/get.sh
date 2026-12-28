@@ -2,7 +2,7 @@
 # SpinPrinter on a Raspberry Pi with Raspberry Pi OS Lite (written by Raspberry Pi Imager on
 # Windows, Mac or Linux). Run on the Pi (over SSH):
 #
-#     curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.sh | sudo bash
+#     curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/controller/get.sh | sudo bash
 #
 # Downloads SpinPi + SpinProj of the LATEST RELEASE (the same version the flasher puts on the
 # board), installs them as a service, makes the projector stay black, then reboots. Safe to run
@@ -35,12 +35,24 @@ esac
 echo "== SpinPrinter $REF: downloading $REPO"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-curl -fsSL "$URL" | tar -xz -C "$TMP"
+curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$TMP"
+# The installer on main can fetch a release from before the directory rename.
+# Keep both names together because install.sh builds from its sibling directory.
+if [ -f "$TMP/controller/install.sh" ] && [ -f "$TMP/projector/Makefile" ]; then
+	pi=controller
+	proj=projector
+elif [ -f "$TMP/SpinPi/install.sh" ] && [ -f "$TMP/SpinProj/Makefile" ]; then
+	pi=SpinPi
+	proj=SpinProj
+else
+	echo "!! missing installer or projector sources in $REF" >&2
+	exit 1
+fi
 rm -rf "$SRC"
 mkdir -p "$SRC"
-cp -r "$TMP"/*/SpinPi "$TMP"/*/SpinProj "$SRC/"
+cp -r "$TMP/$pi" "$TMP/$proj" "$SRC/"
 echo "$REF" >"$SRC/REF"
-bash "$SRC/SpinPi/install.sh"
+bash "$SRC/$pi/install.sh"
 echo
 echo "== SpinPrinter $REF installed. The board needs the same version: the flasher page flashes the latest release."
 # the update from the printer's screen (Settings → System) runs this with SPINPRINTER_NO_REBOOT=1:

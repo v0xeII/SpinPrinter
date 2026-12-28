@@ -52,15 +52,15 @@ jobs:
             echo "core install failed, retry $i in $((i * 30)) s"; sleep $((i * 30))
           done
       - name: compile (ESP32-C3)
-        run: arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build SpinScreen/SpinScreen
+        run: arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build firmware/board
       - name: release files (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           BIN="spinscreen-${GITHUB_REF_NAME}-merged.bin"
-          cp build/SpinScreen.ino.merged.bin "$BIN"
-          NOTES="SpinScreen firmware ${GITHUB_REF_NAME#v}. Flash it from the browser at https://v0xeii.github.io/SpinPrinter/flasher/ or write the merged image at 0x0. Wiring: docs/INSTALL.md of this release. The Pi: get.sh installs this release."
+          cp build/board.ino.merged.bin "$BIN"
+          NOTES="This version adds board wiring profiles, Wi-Fi setup, projector calibration and exposure settings, and a simpler print screen. Update the Raspberry Pi as well to use the new controls. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
           gh release create "$GITHUB_REF_NAME" "$BIN" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" --notes "$NOTES" \
             || gh release upload "$GITHUB_REF_NAME" "$BIN" --clobber
           # the flasher follows the latest release: build it again from main's workflow
@@ -110,23 +110,34 @@ jobs:
             ESP32-S3) FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc" ;;
             *) echo "::error::$CHIP: unknown chipFamily in flasher/manifest.json"; exit 1 ;;
           esac
-          echo "compile $CHIP with $FQBN"
-          arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build SpinScreen/SpinScreen
+          # Pages can still be building a tag from before the directory rename.
+          SKETCH=firmware/board
+          if [ ! -f "$SKETCH/board.ino" ]; then SKETCH=SpinScreen/SpinScreen; fi
+          echo "SKETCH=$SKETCH" >> "$GITHUB_ENV"
+          echo "compile $SKETCH for $CHIP with $FQBN"
+          arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build "$SKETCH"
       - name: flasher site (page + wiring + firmware parts + manifest, all from the release)
         run: |
           # served at /flasher/ and, for Actions-mode Pages, at /
           rm -rf site && mkdir -p site/flasher/fw
           cp flasher/index.html flasher/manifest.json site/flasher/
+          # The install command in older releases downloads from main.
+          sed -i 's|/main/SpinPi/get.sh|/main/controller/get.sh|g; s|SpinPi/make_sd_card.sh|controller/make_sd_card.sh|g' site/flasher/index.html
           cp docs/wiring.svg docs/wiring.ru.svg site/flasher/
-          cp build/SpinScreen.ino.bootloader.bin site/flasher/fw/bootloader.bin
-          cp build/SpinScreen.ino.partitions.bin site/flasher/fw/partitions.bin
-          cp build/SpinScreen.ino.bin site/flasher/fw/spinscreen.bin
+          BIN="build/${SKETCH##*/}.ino"
+          cp "$BIN.bootloader.bin" site/flasher/fw/bootloader.bin
+          cp "$BIN.partitions.bin" site/flasher/fw/partitions.bin
+          cp "$BIN.bin" site/flasher/fw/spinscreen.bin
           cp "$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -1)" site/flasher/fw/boot_app0.bin
-          VER=$(sed -n 's/#define FW_VERSION "\(.*\)"/\1/p' SpinScreen/SpinScreen/config.h)
+          VER=$(sed -n 's/^#define FW_VERSION "\([^"]*\)".*/\1/p' "$SKETCH/config.h")
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" site/flasher/manifest.json
           python3 -m json.tool site/flasher/manifest.json > /dev/null
+          # A main push can still be publishing the previous release.
+          if [ -f firmware/tools/build_profiles.py ]; then
+            python3 firmware/tools/build_profiles.py --fqbn "$FQBN" --build build-profiles --site site/flasher
+          fi
           cp -r site/flasher/. site/
-          cp build/SpinScreen.ino.merged.bin site/spinscreen-merged.bin
+          cp "$BIN.merged.bin" site/spinscreen-merged.bin
           ls -la site site/flasher/fw
       - uses: actions/upload-pages-artifact@v3
         with:

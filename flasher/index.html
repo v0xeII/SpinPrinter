@@ -72,7 +72,21 @@ button {
 }
 button:hover { border-color: var(--muted); }
 button:active { transform: translateY(1px); }
-:where(a, button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:where(a, button, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.screen-profile { max-width: 39rem; display: grid; gap: 8px; }
+.screen-profile label { font-weight: 650; }
+.screen-profile select {
+  font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; min-height: 44px;
+  padding: 6px 8px; width: 100%; cursor: pointer;
+}
+.screen-profile select:hover { border-color: var(--muted); }
+.screen-profile select:active { border-color: var(--accent); }
+.pin-order { display: grid; grid-template-columns: repeat(5,1fr); margin: 0; text-align: center; }
+.pin-order[hidden] { display: none; }
+.pin-order div + div { border-inline-start: 1px solid var(--line); }
+.pin-order dt { font: .8125rem/1.5 var(--mono); color: var(--muted); }
+.pin-order dd { margin: 0; font: 650 .9375rem/1.6 var(--mono); }
 .flash-button {
   background: var(--accent);
   color: var(--on-accent);
@@ -177,6 +191,29 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
         </div>
         <p data-l="ru">Подключи ESP32-C3 SuperMini к компьютеру кабелем USB с передачей данных. В Chrome или Edge нажми «Прошить плату» и выбери порт <code>USB JTAG/serial debug unit</code> (в Windows он может называться <code>COM…</code>).</p>
         <p data-l="en">Connect the ESP32-C3 SuperMini to your computer with a USB data cable. In Chrome or Edge, select “Flash the board” and choose <code>USB JTAG/serial debug unit</code>. On Windows, it may appear as <code>COM…</code>.</p>
+        <div class="screen-profile">
+          <label for="screen"><span data-l="ru">Распиновка платы</span><span data-l="en">Board wiring</span></label>
+          <select id="screen" aria-describedby="screen-hint">
+            <option value="keep" data-ru="Сохранить текущую" data-en="Keep current wiring">Сохранить текущую</option>
+            <option value="ribbon" data-ru="Шлейф · STEP на GPIO0" data-en="Ribbon cable · STEP on GPIO0">Шлейф · STEP на GPIO0</option>
+            <option value="standard" data-ru="Стандартная · STEP на GPIO4" data-en="Standard · STEP on GPIO4">Стандартная · STEP на GPIO4</option>
+          </select>
+          <p id="screen-hint" class="muted" role="status"></p>
+          <dl class="pin-order" hidden>
+            <div><dt>GPIO 5</dt><dd></dd></div>
+            <div><dt>GPIO 6</dt><dd></dd></div>
+            <div><dt>GPIO 7</dt><dd></dd></div>
+            <div><dt>GPIO 8</dt><dd></dd></div>
+            <div><dt>GPIO 9</dt><dd></dd></div>
+          </dl>
+          <p id="controls-order" class="muted" hidden></p>
+          <div id="rewire" hidden>
+            <p data-l="ru">Перед сменой распиновки отключи USB и питание мотора, сними шлейф энкодера. Прошей плату по USB. Снова отключи USB и подключи энкодер.</p>
+            <p data-l="en">Before changing the wiring, disconnect USB and motor power, then unplug the encoder. Flash over USB. Unplug USB again before reconnecting the encoder.</p>
+          </div>
+        </div>
+        <p class="notice" data-l="ru">Чтобы сохранить настройки, оставь флажок <b>Erase device</b> снятым.</p>
+        <p class="notice" data-l="en">Leave <b>Erase device</b> unchecked to keep your settings.</p>
         <esp-web-install-button manifest="manifest.json">
           <button type="button" slot="activate" class="flash-button"><span data-l="ru">Прошить плату</span><span data-l="en">Flash the board</span></button>
           <p slot="unsupported" class="notice"><span data-l="ru">Для прошивки открой страницу в Chrome или Edge на компьютере.</span><span data-l="en">To flash the board, open this page in Chrome or Edge on a computer.</span></p>
@@ -206,13 +243,13 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
             <p data-l="ru">Выполни команду на Raspberry Pi. Установка займёт 10–20 минут, затем Pi перезагрузится.</p>
             <p data-l="en">Run this command on the Raspberry Pi. Setup takes 10–20 minutes, then the Pi reboots.</p>
             <div class="command">
-              <code id="install-command">curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.sh | sudo bash</code>
+              <code id="install-command">curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/controller/get.sh | sudo bash</code>
               <button type="button" id="copy-command"><span data-l="ru">Копировать</span><span data-l="en">Copy</span></button>
             </div>
             <p id="copy-status" class="muted" role="status"></p>
           </li>
         </ol>
-        <p class="muted"><span data-l="ru">С компьютера на Linux можно подготовить карту скриптом <code>sudo bash SpinPi/make_sd_card.sh</code> из папки репозитория.</span><span data-l="en">On Linux, you can prepare the card by running <code>sudo bash SpinPi/make_sd_card.sh</code> from the repository folder.</span></p>
+        <p class="muted"><span data-l="ru">С компьютера на Linux можно подготовить карту скриптом <code>sudo bash controller/make_sd_card.sh</code> из папки репозитория.</span><span data-l="en">On Linux, you can prepare the card by running <code>sudo bash controller/make_sd_card.sh</code> from the repository folder.</span></p>
       </section>
 
       <section class="section" id="wiring">
@@ -232,8 +269,8 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
           <p class="muted" data-l="en">Pi 4 and Pi 5 use micro-HDMI. The USB cable powers the ESP32 and carries data.</p>
           <div class="pinouts">
             <div>
-              <table class="pinout">
-                <caption><span data-l="ru">Экран ILI9341 2.8"</span><span data-l="en">ILI9341 2.8" screen</span></caption>
+              <table class="pinout" id="screen-table">
+                <caption>ILI9341 2.8″ · <span id="screen-order"></span></caption>
                 <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                 <tbody>
                   <tr><th scope="row">SCK</th><td>GPIO 5</td></tr>
@@ -252,9 +289,9 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
                 <caption><span data-l="ru">Энкодер (5 пинов)</span><span data-l="en">Rotary encoder (5-pin)</span></caption>
                 <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">CLK</th><td>GPIO 0</td></tr>
-                  <tr><th scope="row">DT</th><td>GPIO 1</td></tr>
-                  <tr><th scope="row">SW</th><td>GPIO 3</td></tr>
+                  <tr><th scope="row">CLK</th><td id="pin-CLK">GPIO 0</td></tr>
+                  <tr><th scope="row">DT</th><td id="pin-DT">GPIO 1</td></tr>
+                  <tr><th scope="row">SW</th><td id="pin-SW">GPIO 3</td></tr>
                   <tr class="power"><th scope="row">VCC</th><td>3V3</td></tr>
                   <tr><th scope="row">GND</th><td>GND</td></tr>
                 </tbody>
@@ -264,7 +301,7 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
                   <caption><span data-l="ru">Драйвер TMC2209</span><span data-l="en">TMC2209 driver</span></caption>
                   <thead><tr><th scope="col"><span data-l="ru">На модуле</span><span data-l="en">Module pin</span></th><th scope="col">ESP32-C3</th></tr></thead>
                   <tbody>
-                    <tr><th scope="row">STEP</th><td>GPIO 4</td></tr>
+                    <tr><th scope="row">STEP</th><td id="pin-STEP">GPIO 4</td></tr>
                     <tr><th scope="row">DIR</th><td>GPIO 10</td></tr>
                     <tr><th scope="row">EN</th><td>GPIO 21</td></tr>
                     <tr><th scope="row">GND</th><td>GND</td></tr>
@@ -274,8 +311,8 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
               </div>
             </div>
           </div>
-          <p class="notice" data-l="ru">Подключай при выключенном питании. Экран и энкодер получают 3,3 В от вывода <code>3V3</code>. Управление: поворот — выбор, нажатие — OK, двойное нажатие или удержание 0,8 с — Назад.</p>
-          <p class="notice" data-l="en">Turn off power before wiring. Power the screen and encoder from the <code>3V3</code> pin. Controls: turn to move, click = OK, double-click or 0.8 s hold = Back.</p>
+          <p class="notice" data-l="ru">Подключай при выключенном питании. Экран и энкодер получают 3,3 В от вывода <code>3V3</code>.</p>
+          <p class="notice" data-l="en">Turn off power before wiring. Power the screen and encoder from the <code>3V3</code> pin.</p>
           <a class="wiring-link" data-l="ru" href="wiring.ru.svg">Схема для печати (SVG)</a>
           <a class="wiring-link" data-l="en" href="wiring.svg">Printable diagram (SVG)</a>
         </div>
@@ -290,6 +327,48 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
   const themeButton = document.querySelector("#theme");
   const langButton = document.querySelector("#lang");
   const copyStatus = document.querySelector("#copy-status");
+  const profile = document.querySelector("#screen");
+  const profiles = {
+    standard: ["SCK", "MOSI", "RESET", "DC", "CS"],
+    ribbon: ["CS", "RESET", "DC", "MOSI", "SCK"],
+  };
+  const requested = new URLSearchParams(location.search).get("screen");
+  profile.value = Object.hasOwn(profiles, requested) ? requested : "keep";
+
+  function showProfile() {
+    for (const option of profile.options) option.textContent = option.dataset[lang];
+    const keep = profile.value === "keep";
+    const ribbon = profile.value === "ribbon";
+    const controls = ribbon ? {SW: 4, DT: 3, CLK: 2, STEP: 0} : {SW: 3, DT: 1, CLK: 0, STEP: 4};
+    const lines = Object.entries(controls).map(([name, pin]) => {
+      document.getElementById("pin-" + name).textContent = "GPIO " + pin;
+      return name + " → " + pin;
+    });
+    const details = document.querySelector("#controls-order");
+    details.hidden = keep;
+    document.querySelector("#rewire").hidden = keep;
+    details.textContent = (lang === "ru" ? "Справа · " : "Right side · ") + lines.join(" · ");
+    const order = keep ? profiles.standard : profiles[profile.value];
+    const manifest = keep ? "manifest.json" : "manifest-" + profile.value + ".json";
+    document.querySelector("esp-web-install-button").setAttribute("manifest", manifest);
+    document.querySelector("#screen-hint").textContent = keep
+      ? (lang === "ru" ? "Для новой платы и таблиц ниже используется стандартная распиновка." : "New boards and the tables below use standard wiring.")
+      : (lang === "ru" ? "USB-C сверху, компоненты к тебе. Контакты слева, сверху вниз." : "With USB-C at the top and the components facing you, read the left pins from top to bottom.");
+    document.querySelector(".pin-order").hidden = keep;
+    document.querySelectorAll(".pin-order dd").forEach((el, i) => el.textContent = order[i]);
+    document.querySelector("#screen-order").textContent = lang === "ru"
+      ? (ribbon ? "Шлейф" : "Стандартная") : (ribbon ? "Ribbon cable" : "Standard");
+    document.querySelectorAll("#screen-table tbody tr:nth-child(-n+5) th").forEach((el, i) => {
+      el.textContent = order[i] === "MOSI" ? "SDI (MOSI)" : order[i];
+    });
+  }
+  profile.addEventListener("change", () => {
+    showProfile();
+    const url = new URL(location.href);
+    if (profile.value === "keep") url.searchParams.delete("screen");
+    else url.searchParams.set("screen", profile.value);
+    history.replaceState(null, "", url);
+  });
   let lang = navigator.language.startsWith("ru") ? "ru" : "en";
   try {
     const saved = localStorage.getItem("spinprinter-lang");
@@ -298,6 +377,7 @@ html[lang=ru] [data-l=ru], html[lang=en] [data-l=en] { display: revert; }
 
   function applyPreferences() {
     root.lang = lang;
+    showProfile();
     const light = root.dataset.theme === "light";
     themeButton.textContent = light ? (lang === "ru" ? "Тёмная" : "Dark") : (lang === "ru" ? "Светлая" : "Light");
     langButton.textContent = lang === "ru" ? "EN" : "RU";

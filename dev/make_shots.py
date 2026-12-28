@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Screenshots of every SpinScreen screen, drawn by the real UI (SpinScreen/sim/shots.cpp).
+"""Screenshots of every SpinScreen screen, drawn by the real UI (firmware/sim/shots.cpp).
 
     python dev/make_shots.py SHOTS_EXE OUT_DIR
 
-The 320x240 screen (ST7789 2.4", KY-023 joystick), with the card and with Spinny on the main page,
-on one sheet: OUT_DIR/screens_320x240.png (and the English one: screens_320x240_en.png). Needs Pillow.
+The 320x240 ILI9341 display and rotary encoder. Produces Russian and English
+contact sheets plus a light theme preview. Needs Pillow.
 """
 import subprocess
 import sys
@@ -14,23 +14,17 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 LAYOUTS = [  # name, extra args, title
-    ("screens_320x240", [], "SpinScreen 320x240 · ST7789 2.4\" · KY-023"),
-    ("screens_320x240_en", ["en"], "SpinScreen 320x240 · ST7789 2.4\" · KY-023 (English)"),
-    ("screens_320x240_light", ["light"], "SpinScreen 320x240 · ST7789 2.4\" · KY-023 (светлая тема)"),
+    ("screens_320x240", [], "SpinPrinter 320×240 · ILI9341 2.8\" · Энкодер"),
+    ("screens_320x240_en", ["en"], "SpinPrinter 320×240 · ILI9341 2.8\" · Rotary encoder"),
+    ("screens_320x240_light", ["light"], "SpinPrinter 320×240 · ILI9341 2.8\" · Энкодер · Светлая тема"),
 ]
 SCALE = 2
 BG = (10, 8, 11)
 
 
 def shots(exe, extra, tmp):
-    a, b = tmp / "card", tmp / "axo"
-    a.mkdir(parents=True)
-    b.mkdir(parents=True)
-    subprocess.run([exe, *extra, str(a)], check=True)
-    subprocess.run([exe, *extra, "axo", str(b)], check=True)
-    files = sorted(a.glob("*.ppm"))
-    files[2:2] = sorted(b.glob("*.ppm"))[1:]  # Spinny's main page and settings list after the card's
-    return files
+    subprocess.run([exe, *extra, str(tmp)], check=True)
+    return sorted(tmp.glob("*.ppm"))
 
 
 def sheet(files, title, cols=4):

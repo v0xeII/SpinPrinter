@@ -1,0 +1,291 @@
+# Display and motor firmware
+
+[Русский](README.md) · **English**
+
+The firmware supports an **ESP32-C3 SuperMini**, a **2.8″ ILI9341 240×320** display in
+landscape orientation, a five-pin rotary encoder with a push button and a **TMC2209** motor
+driver. The board connects to the Raspberry Pi over USB. [config.h](board/config.h) defines
+the pin assignments and motor defaults.
+
+## Interface
+
+The board opens the main menu at startup. The top bar shows the Raspberry Pi connection,
+projector HDMI status and rotation speed. **Connect** displays a QR code for the printer page.
+**Wi-Fi** lists up to 16 networks with signal strength and security type. The masked keyboard
+supports printable ASCII. NetworkManager on the Raspberry Pi connects and stores the profile.
+
+[Screens in English](screens/screens_320x240_en.png) · [In Russian](screens/screens_320x240.png) · [Light theme](screens/screens_320x240_light.png)
+
+### Printing
+
+**Print** lists up to 32 files from USB storage and network uploads. The full list is available
+on the printer page. A job sent from SpinSlicer waits up to 10 minutes for confirmation
+on the printer.
+
+- **Exposure** appears for files with an exposure plan. 100% is the planned exposure adjusted
+  for the resin. The value in seconds is the target light time. Changes on this screen apply
+  only to the current job.
+- **Turns** sets the number of full vial rotations. Changing exposure recalculates the turn
+  count. **Dark spin-up** is separate from exposure.
+- **Speed** is available when the projector selects frames by angle. In Auto mode, the
+  controller can vary vial speed by up to 20% from the video's nominal rpm to match the target light time
+  over whole turns. A manual speed applies only to the current job.
+- **Light time** shows how long the selected speed and turns will take. For example, 5 turns
+  at 10 rpm take 30 seconds. The screen shows any difference from the target and blocks
+  printing above the speed limit for the file.
+
+During printing the time remaining updates in place. The screen also shows a progress bar,
+speed and turn number. Afterwards you can rate the result or skip the rating.
+
+### Settings
+
+- **Motor**. Test rotation, speed, direction, acceleration, microsteps, steps per turn, gear
+  ratio, a single-turn test and angle reset.
+- **Projector**. Calibration and the exposure default.
+- **Display**. Light or dark theme, Russian or English.
+- **Sound**. Volume and button clicks for the optional buzzer.
+- **System**. Firmware version, Raspberry Pi and network status, available storage, print
+  count, projector hours, board statistics, updates, restart and shutdown.
+
+### Projector
+
+**Settings → Projector → Calibration** offers five visual checks. Use a projection screen
+or an empty vial without resin.
+
+1. **Focus**. The grid contains horizontal and vertical lines of different widths.
+   Check how clearly the fine lines resolve at the centre and edges.
+2. **Fit to vial**. Align the two bright lines with the vial edges. **Save** writes the width
+   and offset to the profile. **Back** closes fitting without saving.
+3. **Centering**. Check whether the vertical line matches the vial's rotation axis. The line
+   falls midway between the saved bounds. The cross mark indicates half the frame height.
+4. **Collimation**. Compare the width and height of the marked frame in two planes. Move
+   the screen along the beam while keeping the screen angle and projector scale unchanged.
+5. **Vial runout**. Two fixed lines show the saved bounds. Select **One turn** and watch
+   whether the vial edges move relative to the lines. The board uses the configured motor
+   speed, capped at 4 rpm. **Stop** or **Back** stops the motor during rotation. You can
+   repeat the turn once the vial has stopped.
+
+**Back** blanks the target on exit. The target times out after 300 seconds. Printing is
+unavailable during a check. The web page offers vial fitting and shows which check is active
+on the printer.
+
+Under **Settings → Projector → Exposure**, use the rotary encoder to set 30–300% of the planned
+exposure. The Raspberry Pi stores this default for future jobs. For example, a 40-second plan
+at 110% gives a target light time of 44 seconds.
+
+## Updates
+
+**Check for updates** under System queries the latest GitHub release. After confirmation,
+the Raspberry Pi installs the firmware using `esptool` and updates its own software using
+`get.sh`. Updates are unavailable during a print.
+
+**The pins live on the board** (`board.h`). Your own build (Arduino IDE, arduino-cli) takes the pins from
+`config.h` and saves them in the board's flash. A release build (made by GitHub with `-DSPIN_RELEASE=1`)
+takes the pins the board saved, so a release over the air also fits a board wired differently, and
+the pins stay the board's. A new board with nothing saved takes the release's pins. Only the app is
+written (from 0x10000): settings and pins in the board's flash stay. Rewired? Fix `config.h` and flash
+your own build from a computer.
+
+**Firmware from a USB stick.** Put a release image (`spinscreen*.bin`) or a local build
+(`board.ino.bin` or `board.ino.merged.bin`) in the root of the stick. **Update firmware**
+appears for compatible images. The Raspberry Pi checks the `SPINPINS` string for local builds.
+
+## Source and simulator
+
+- Open [board/board.ino](board/board.ino) in the Arduino IDE. [board/ui.cpp](board/ui.cpp)
+  implements the menus and display protocol. [board/motor.cpp](board/motor.cpp) drives the motor.
+- In [sim/](sim/), `make virtual_esp` builds the simulator with a virtual serial port for the
+  controller. [shots.cpp](sim/shots.cpp) and [make_shots.py](../dev/make_shots.py) generate the
+  screenshots in [screens/](screens/).
+- [tools/pi_test.py](tools/pi_test.py) emulates the Raspberry Pi to test the board connection.
+- `board/qrcodegen.*` contains the Project Nayuki library (MIT). [gen/make_fonts.py](gen/make_fonts.py)
+  generates Cyrillic fonts from [Onest](https://fonts.google.com/specimen/Onest) (SIL OFL).
+  From `firmware`, run `python gen/make_fonts.py Onest[wght].ttf board/fonts.h`.
+
+## Wiring
+
+The ESP32-C3 SuperMini supports two wiring options for the 2.8″ ILI9341.
+Connect VCC and LED to **3V3** and GND to GND.
+
+| Display wiring | GPIO 5 | GPIO 6 | GPIO 7 | GPIO 8 | GPIO 9 |
+|---|---|---|---|---|---|
+| [Standard](https://v0xeii.github.io/SpinPrinter/flasher/?screen=standard) | SCK | MOSI | RESET | DC | CS |
+| [Ribbon cable](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon) | CS | RESET | DC | MOSI | SCK |
+
+Select the wiring in the flasher and leave **Erase device** unchecked.
+The board saves the new order on startup. Boards using other GPIO numbers
+keep their existing configuration. For future updates, choose “Keep current wiring”.
+With the ribbon profile the USB command `TFT` reports `SCL=9 SDA=8 RES=6 DC=7 CS=5`.
+
+| Signal | Standard | Ribbon cable |
+|---|---|---|
+| Button SW | GPIO3 | GPIO4 |
+| DT | GPIO1 | GPIO3 |
+| CLK | GPIO0 | GPIO2 |
+| Driver STEP | GPIO4 | GPIO0 |
+
+In the ribbon profile the encoder connector runs down the right side from GND in the order **GND, 3V3, SW, DT, CLK**. Leave GPIO1 free. STEP is at the bottom right. Before switching profiles, disconnect USB and motor power and unplug the encoder. Reconnect it with power off after flashing.
+
+Power the encoder from 3V3 and GND. Connect TMC2209 DIR to GPIO10, EN to GPIO21, VIO to 3V3 and GND to the shared ground. VM needs a separate 12–24 V supply.
+
+Buzzer (optional): a **passive** 3 V buzzer, `+` → GPIO **20**, `−` → GND.
+
+To the Raspberry Pi: a USB cable that carries data (the board's USB-C to any Raspberry USB port).
+
+Set `ENC_REVERSE` to 1 to reverse rotation. Use `ENC_EDGES 2` if two detents move one row.
+The `ENC` command over USB shows what the board reads.
+
+## Flashing
+
+**Easiest: from the browser** (Windows, Mac, Linux): https://v0xeii.github.io/SpinPrinter/flasher/ in Chrome or Edge.
+
+**One command** (board on USB, Arduino IDE 2 with the esp32 core installed): `bash firmware/tools/flash.sh`
+
+Or in the Arduino IDE: Boards Manager → **esp32** (Espressif) → Install; Board: **ESP32C3 Dev Module** (`Flash Mode: DIO`);
+**USB CDC On Boot: Enabled**; open `board/board.ino`, Upload. Not found: hold BOOT, press and
+release RESET, release BOOT, Upload again.
+
+## If the screen looks wrong
+
+All of it is in `config.h`, then flash again:
+- Nothing / white: the screen's wires, the BLK backlight, 3V3 power.
+- Colours like a negative: `TFT_INVERT 0`.
+- Red and blue swapped: `TFT_BGR 1`.
+- Upside down: `TFT_ROTATION 3`.
+- For stripes or corrupted pixels, check the clock with `TFT`. The default in `config.h` is 40 MHz. Changing the pin order preserves the saved clock speed.
+
+## Rotation and projection
+
+A 10 MHz hardware timer generates `STEP` pulses independently of the menu. The board calculates
+the vial angle from the pulse count, microstep setting and gear ratio. The panel encoder controls
+the menu. There is no shaft sensor, so `POS` cannot detect missed motor steps or a slipping vial.
+
+The Raspberry Pi polls `POS`. In angle mode, the [projector program](../projector/README.en.md)
+predicts the angle at the next refresh and selects the corresponding projection. `SYNC` reports
+the difference between the prediction and board samples in milliseconds. It does not measure
+the projector's optical latency.
+
+The ESP32 display refreshes independently of the projector. The UI targets 60 fps and drops
+to 30 fps when the image is still or the board is busy. DMA transfers only the modified areas.
+
+## Protocol with the Raspberry Pi (USB, 115200, text lines)
+
+At startup the board sends `READY SpinScreen 0.8.12 ili9341_240x320 320x240 encoder`.
+The `noscreen` suffix indicates an SPI setup or memory allocation failure. On the `TFT boot`
+line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backlight stays on.
+
+### Files and print requests
+
+| Direction | Command | Meaning |
+|---|---|---|
+| ESP → Pi | `EV LIST` | Request the file list. |
+| Pi → ESP | `FL BEGIN n delta delay turns angle total` | File count in this batch, rounded exposure change, default delay and turns, angle mode (1/0) and total file count. |
+| Pi → ESP | `FL i rpm usb plan tolerance rev_s cadence_ok name` | Zero-based index, source rpm, USB flag, planned turns adjusted for resin, tolerance in %, seconds per turn, even cadence (1/0) and name. |
+| Pi → ESP | `FL SPEED i max_rpm` | Speed limit sent after the file row in angle mode. |
+| Pi → ESP | `FL RESLICE i` | The projection width in the file differs from the saved calibration. |
+| Pi → ESP | `FL EXPOSURE pct` | Precise exposure default before `FL END`. This line also signals support for `EV PRINT_JOB`. |
+| Pi → ESP | `FL END` | End of list. |
+| ESP → Pi | `EV PRINT_JOB i turns delta delay` | Automatic speed. Exposure applies only to this job. |
+| ESP → Pi | `EV PRINT_RPM i turns delta delay rpm` | Manual speed in angle mode. Exposure and speed apply only to this job. |
+| ESP → Pi | `EV PRINT i turns delta delay` | Legacy command. Starts a print and changes the exposure default. |
+| Pi → ESP | `ASK turns seconds name` · `ASKW text` · `ASK END` | SpinSlicer confirmation request, up to two warnings, dismissal. |
+| ESP → Pi | `EV GO` · `EV NO` | Accept or decline. |
+| ESP → Pi | `EV STOP` | Confirmed print stop. |
+| ESP → Pi | `EV RESULT under/ok/over` | Print rating. Skipping the rating sends no event. |
+
+`pct` is an absolute percentage. Print commands use `delta` for the difference from 100%.
+For example, at 103.25% exposure the controller sends `FL EXPOSURE 103.25`. The board requests
+five turns with a three-second delay by sending `EV PRINT_JOB 0 5 3.25 3`.
+
+`turns` counts whole rotations and `delay` is in seconds. A `plan` or `tolerance` of `-1` means
+that value is missing. When `rpm = 0` the file cannot print and `name` includes the reason.
+
+The controller rounds `max_rpm = min(30, 60 × Hz / frames_per_turn)` down to four decimal places.
+A limit below 1 rpm leaves no usable speed. The controller checks the job again at startup.
+
+### Exposure default
+
+| Direction | Command | Meaning |
+|---|---|---|
+| ESP → Pi | `EV EXPOSURE GET` | Read the default from the Raspberry Pi. |
+| Pi → ESP | `EXPOSURE pct` | Current value. The controller also sends this after a change to the default. |
+| ESP → Pi | `EV EXPOSURE SET pct` | Store a percentage from 30 to 300 inclusive. Use a decimal point. |
+| Pi → ESP | `EXPOSURE SAVED pct` | Write confirmation with the stored value. |
+| Pi → ESP | `EXPOSURE ERROR` | Invalid value, printer busy or write failed. |
+
+### Projector checks
+
+| Direction | Command | Meaning |
+|---|---|---|
+| ESP → Pi | `EV OPTICS START mode` | Display one target. Valid modes are `focus`, `center`, `collimation` and `runout`. |
+| Pi → ESP | `OPTICS START mode` · `OPTICS ERROR` | Confirm the mode or report an error. |
+| ESP → Pi | `EV OPTICS STOP` | Blank the target. |
+| Pi → ESP | `OPTICS END` | The check ended or timed out. |
+
+In `runout` mode, the ESP32 firmware controls the motor. The `EV OPTICS START runout`
+command only displays the target. Vial fitting uses the separate `FIT` protocol.
+
+### Fit to vial
+
+| Direction | Command | Meaning |
+|---|---|---|
+| ESP → Pi | `EV FIT START` | Request fitting from the printer screen. |
+| Pi → ESP | `FIT width left right` | Projector frame width and current bounds. |
+| ESP → Pi | `EV FIT PREVIEW left right` | Preview without saving. |
+| ESP → Pi | `EV FIT SAVE left right` | Save both bounds together. |
+| Pi → ESP | `FIT SAVED` | Profile updated and projector blanked. |
+| Pi → ESP | `FIT RANGE` | Outside SpinSlicer limits. The editor stays open. |
+| ESP → Pi | `EV FIT CANCEL` | Cancel without saving. |
+| Pi → ESP | `FIT END` | Cancelled, projector blanked or timed out. |
+| Pi → ESP | `FIT ERROR` | Fitting unavailable or interrupted by an error. |
+| Pi → ESP | `CAL offset vial` | Notification for older boards. Current firmware reads the bounds from `FIT` and ignores `CAL`. |
+
+The bounds span `[left, right)` in a projector frame of `width` pixels. A preview needs a span
+of at least 20 pixels. Saving requires `vial_px = right - left` between 128 and 3840 and
+`offset_px = left - (width - vial_px) // 2` within ±2000. Integer division rounds down to match
+SpinSlicer placement for odd widths.
+
+### Wi-Fi
+
+| Direction | Command | Meaning |
+|---|---|---|
+| ESP → Pi | `EV WIFI SCAN` | Request nearby networks from the Pi. |
+| Pi → ESP | `WIFI BEGIN` · `WIFI AP i signal mode active ssid` · `WIFI END` | Signal in percent. Mode 0 is open, 1 WPA Personal, 2 unsupported and 3 SAE. |
+| ESP → Pi | `EV WIFI JOIN i hex` | Index from the last scan. Hex-encoded password or `-` for open networks. This message is sensitive and excluded from logs. |
+| Pi → ESP | `WIFI OK ip` · `WIFI ERROR code` | New IPv4 address or failure code. The Pi refreshes `URL` and `NET` on success. |
+
+### Motor and print status
+
+| Direction | Command | Meaning |
+|---|---|---|
+| Pi → ESP | `RPM 9.5000` · `SPIN 1/0` | Target rpm and motor start or stop. |
+| Pi → ESP | `POS` | Reply `POS angle_deg rpm at_speed`. The `at_speed` flag is 0 or 1. |
+| Pi → ESP | `ZERO` · `SETANGLE 12.5` | Reset or set the angle reference in degrees. Replies `ZEROED` or `ANGLE`. |
+| Pi → ESP | `MDIR cw/ccw` | Vial direction as seen from above. |
+| ESP → Pi | `EV SPIN 1/0` · `EV RPM 9.5` | Changes on the Motor page. |
+| ESP → Pi | `EV CFG DIR 0 GEAR 1.0000` | Direction inversion and gear ratio. |
+| Pi → ESP | `STATE PRINT` · `STATE DONE` · `STATE IDLE` · `STATE ERROR text` | Print state or error message. |
+| Pi → ESP | `FILE name` · `TURNS 6` · `WAIT 30 warm` | Name, turns, seconds until light and phase (`spin`, `warm`, `dark`). |
+| Pi → ESP | `PROG 42 80` | 42% complete, 80 seconds left. |
+| Pi → ESP | `SYNC 12` · `DROPS 2` | In angle mode, smoothed prediction error in ms and missed display refreshes. In mpv mode, sync error and dropped video frames. |
+| Pi → ESP | `SHAPE BEGIN 56 56` · `SHAPE y hex` · `SHAPE END` · `SHAPE -` | Part silhouette, 1 bit per pixel, 8 rows per message. `SHAPE -` clears the image. |
+
+### Connection, diagnostics and updates
+
+| Direction | Command | Meaning |
+|---|---|---|
+| Pi → ESP | `PING` | Reply `PONG SpinScreen 0.8.12`. |
+| Pi → ESP | `GET` | Settings in `CFG RPM … SPIN … DIR … MICRO … STEPS … GEAR … ACCEL … LANG …`. |
+| Pi → ESP | `MSG text` | Brief notification. |
+| Pi → ESP | `URL …` · `HOST …` · `NET …` | QR address, host name and Wi-Fi network. |
+| Pi → ESP | `SYS ip=… wifi=… temp=… sd=… usb=… prints=… proj=… hdmi=…` | System status, `-` for unknown values. |
+| Pi → ESP | `ENC` · `TFT` | Encoder state and a repeat of `TFT boot`. |
+| Pi → ESP | `PINS` | Replies `SPINPINS pins nvs` and `SPINBUILD release/local/profile`. The `nvs` flag indicates stored pins. |
+| Pi → ESP | `STATS` | Reply `STATS 30.0 fps 8.00 ms 1.0 KB draw 6.00 ms scr 1 page 0 sel 0`. |
+| Pi → ESP | `KEY u/d/o/b` | Navigation test from a computer. |
+| Pi → ESP | `FW version usb/release` · `FW -` | Available firmware or no compatible version. |
+| Pi → ESP | `FWUP` · `FWUP END` | Firmware flashing started and finished. |
+| Pi → ESP | `UPD CHECKING` · `UPD STEP text` · `UPD NONE` · `UPD AVAIL version` · `UPD ERR text` | Checking, progress, up to date, available version or error. |
+| Pi → ESP | `UPD RUN pi` · `UPD IDLE` | Raspberry Pi update started and new version running. |
+| ESP → Pi | `EV UPDCHECK` · `EV UPDATE` · `EV FWUPDATE` | Check releases, install a release or flash from USB storage. |
+| ESP → Pi | `EV REBOOT` · `EV POWEROFF` | Restart or shut down the Raspberry Pi. |

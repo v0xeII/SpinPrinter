@@ -19,7 +19,7 @@ from unittest import mock
 import zipfile
 from http.server import ThreadingHTTPServer
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SpinPi"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "controller"))
 import spinpi  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32  # enough for "is it a PNG"
@@ -292,7 +292,8 @@ class FakeSpinProj:
     def send(self, line):
         self.sent.append(line)
         if line.startswith("LOAD "):
-            self.events.put(("LOADED", "120 1280 800 1.0 0.5 0.1"))
+            frames = line.split()[1]
+            self.events.put(("LOADED", f"{frames} 1280 800 1.0 0.5 0.1"))
         elif line.startswith("ARM "):
             self.events.put(("LIGHT", "123.5000"))
             threading.Timer(0.2, lambda: self.events.put(("DONE", "600 0 5 5 5.0 1.0"))).start()
@@ -341,8 +342,8 @@ def make_printer(tmp, proj=None, **settings):
 
 
 def wait_state(pr, states, timeout=5):
-    t = time.time()
-    while pr.state not in states and time.time() - t < timeout:
+    t = time.monotonic()
+    while pr.state not in states and time.monotonic() - t < timeout:
         time.sleep(0.02)
     return pr.state
 
@@ -402,9 +403,12 @@ class Direction(Tmp):
         pr.send_list()
         fl = [x for x in pr.esp.sent if x.startswith("FL ")]
         self.assertTrue(fl[0].startswith("FL BEGIN 2 "), fl)  # the broken one too, after the good ones
-        self.assertEqual(fl[1].split()[:8], ["FL", "0", "1.50", "1", "5.35", "6.0", "40.000", "1"])
+        # The default 5-turn correction makes 2.14 refreshes/frame, not the video's 2.
+        self.assertEqual(fl[1].split()[:8], ["FL", "0", "1.50000", "1", "5.35000", "6.0", "40.000", "0"])
         self.assertTrue(fl[1].endswith(" cube.spin"))
-        self.assertTrue(fl[2].startswith("FL 1 0.00 ") and "broken.spin: " in fl[2])  # rpm 0 + why
+        self.assertEqual(fl[2], "FL SPEED 0 3.0000")
+        self.assertTrue(fl[3].startswith("FL 1 0.00 ") and "broken.spin: " in fl[3])  # rpm 0 + why
+        self.assertEqual(fl[4:], ["FL EXPOSURE 100", "FL END"])  # no speed for an unprintable file
 
     def test_print_log_and_feedback(self):
         pr, fid, err = self.print_one("ccw_from_top", "ccw_from_top")
@@ -457,6 +461,125 @@ class Api(Tmp):
         c.close()
         return r.status, json.loads(out)
 
+    def test_fit_web_preview_then_save_uses_slicer_placement(self):
+        def fit(action, **bounds):
+            return self.req("POST", "/api/fit", dict(action=action, **bounds))[1]
+
+        before = rb(self.pr.settings_path)
+        self.assertEqual(fit("start"), {"ok": True, "fit": {"width": 1280, "left": 440, "right": 840}})
+        state = self.req("GET", "/api/state")[1]
+        self.assertEqual((state["fit"], state["pattern"]), ("web", "fit"))
+        path = self.pr.proj.sent[-1].split(" ", 1)[1]
+        first = rb(path)
+        self.assertEqual(fit("preview", left=1100, right=1229)["fit"], {"width": 1280, "left": 1100, "right": 1229})
+        self.assertEqual(self.pr.proj.sent[-1], "IMAGE " + path)
+        self.assertNotEqual(rb(path), first)
+        self.assertEqual(fit("start")["fit"]["left"], 1100)  # resume after a page reload
+        self.assertEqual(rb(self.pr.settings_path), before)
+        self.assertIsNone(self.pr.profile()["calibration"]["vial_width_px"])
+        self.assertEqual(self.pr.esp.sent, [])
+        self.assertEqual(fit("save", left=1100, right=1229), {"ok": True, "fit": None})
+        self.assertEqual(self.pr.proj.sent[-1], "BLACK")
+        self.assertEqual(self.pr.esp.sent, ["CAL 525 129"])
+        self.assertIsNone(self.req("GET", "/api/state")[1]["fit"])
+        cal = self.req("GET", "/api/printer")[1]["calibration"]
+        self.assertEqual((cal["vial_width_px"], cal["center_offset_px"]), (129, [525, 0]))
+        self.assertEqual((1280 - cal["vial_width_px"]) // 2 + cal["offset_x_px"], 1100)
+        saved = json.loads(rt(self.pr.settings_path))
+        self.assertTrue(saved["calibrated"])
+        self.assertEqual((saved["vial_px"], saved["offset_px"]), (129, 525))
+        self.assertFalse(fit("preview", left=100, right=500)["ok"])  # stale drag after save
+        self.assertEqual(self.pr.proj.sent[-1], "BLACK")
+
+    def test_fit_web_ownership_validation_and_cancel(self):
+        def post(path, **body):
+            return self.req("POST", "/api/" + path, body)[1]
+
+        self.assertFalse(post("fit", action="save", left=0, right=300)["ok"])
+        self.assertTrue(post("fit", action="start")["ok"])
+        self.pr.on_esp_event("FIT START")
+        self.pr.on_esp_event("FIT CANCEL")
+        self.pr.on_esp_event("OFFSET -100")
+        self.assertEqual(self.pr.esp.sent, ["FIT ERROR", "FIT ERROR"])
+        self.assertFalse(post("calibration", offset_px=99, show="white")["ok"])
+        self.assertFalse(post("projector", pattern="white")["ok"])
+        self.assertFalse(post("print", id="lib/no-file.spin")["ok"])
+        for left, right in [(-1, 200), (0, 1281), (10, 29), (10, 0), (False, 400), (0, 400.5), (None, 400)]:
+            self.assertFalse(post("fit", action="preview", left=left, right=right)["ok"])
+        self.assertEqual(len(self.pr.proj.sent), 1)
+        self.assertTrue(post("fit", action="preview", left=0, right=20)["ok"])
+        self.assertEqual(post("fit", action="save", left=0, right=20)["code"], "fit_range")
+        self.assertEqual(self.pr.fit_owner, "web")
+        self.assertEqual(post("fit", action="cancel"), {"ok": True, "fit": None})
+        self.assertEqual(self.pr.proj.sent[-1], "BLACK")
+        self.assertEqual((self.pr.settings["offset_px"], self.pr.settings["vial_px"]), (0, 400))
+        self.assertFalse(self.pr.settings["calibrated"])
+
+    def test_optics_screen_ownership_and_emergency_controls(self):
+        def post(path, **body):
+            return self.req("POST", "/api/" + path, body)[1]
+        for path, body in (("projector", {"pattern": "black"}), ("motor", {"on": False}), ("stop", {})):
+            self.pr.on_esp_event("OPTICS START runout")
+            state = self.req("GET", "/api/state")[1]
+            self.assertEqual((state["optics"], state["pattern"], state["fit"]), ("runout", "runout", None))
+            for name in ("focus", "center", "collimation", "runout", "white", "grid", "fit"):
+                self.assertFalse(post("projector", pattern=name)["ok"])
+            self.assertFalse(post("motor", on=True, rpm=5)["ok"])
+            self.assertFalse(post("fit", action="start")["ok"])
+            self.assertFalse(post("calibration", offset_px=200)["ok"])
+            self.assertFalse(post("settings", factor=1.2)["ok"])
+            self.assertFalse(post("printer", motor_gear=2)["ok"])
+            self.assertFalse(post("print", id="lib/missing.spin")["ok"])
+            self.assertEqual(self.pr.esp.sent[-1], "OPTICS START runout")
+            self.assertTrue(post(path, **body)["ok"])
+            state = self.req("GET", "/api/state")[1]
+            self.assertEqual((state["optics"], state["pattern"]), (None, "black"))
+            self.assertEqual(self.pr.proj.sent[-1], "BLACK")
+        self.assertEqual(self.pr.esp.sent.count("OPTICS END"), 3)
+        self.assertNotIn("SPIN 1", self.pr.esp.sent)
+
+    def test_exposure_settings_and_screen_share_one_value(self):
+        self.pr.on_esp_event("EXPOSURE SET 103.25")
+        self.assertEqual(self.req("GET", "/api/state")[1]["settings"]["factor"], 1.0325)
+        code, r, _ = self.req("POST", "/api/settings", {"factor": 1.1185, "delay_s": 2})
+        self.assertEqual((code, r["ok"], r["settings"]["factor"]), (200, True, 1.1185))
+        self.assertEqual(self.pr.esp.sent[-1], "EXPOSURE 111.85")
+        self.pr.request = {"state": "waiting_confirm"}
+        code, r, _ = self.req("POST", "/api/settings", {"factor": 1.23, "delay_s": 3})
+        self.assertEqual((code, r["ok"], r["code"]), (409, False, "busy"))
+        self.assertEqual(self.pr.settings["delay_s"], 2)
+        self.assertEqual(self.pr.settings["factor"], 1.1185)
+        self.pr.request = None
+        with mock.patch.object(self.pr, "save_settings", side_effect=OSError("disk full")):
+            code, r, _ = self.req("POST", "/api/settings", {"factor": 1.2, "delay_s": 3,
+                                                            "resin_factor": {"resin_id": "clear", "value": 1.3}})
+        self.assertEqual((code, r["ok"]), (500, False))
+        self.assertEqual(self.pr.settings["delay_s"], 2)
+        self.assertNotIn("resin_factors", self.pr.settings)
+        self.assertEqual(self.pr.profile()["exposure"]["factor"], 1.1185)
+        self.assertEqual(self.pr.esp.sent, ["EXPOSURE SAVED 103.25", "EXPOSURE 111.85"])
+
+    def test_per_job_exposure_survives_confirmation_but_does_not_replace_defaults(self):
+        self.req("PUT", "/api/files/part.spin", spin_bytes())
+        self.pr.on_esp_event("EXPOSURE SET 103.25")
+        body = {"id": "lib/part.spin", "revs": 6, "factor": 1.12}
+        self.assertEqual(self.req("POST", "/api/print", dict(body, per_job="false"))[0], 400)
+        for confirm in (False, True):
+            code, r, _ = self.req("POST", "/api/print", dict(body, per_job=True, confirm=confirm))
+            self.assertEqual((code, r["ok"]), (200, True))
+            if confirm:
+                self.assertEqual(r["request"]["state"], "waiting_confirm")
+                self.pr.on_esp_event("EXPOSURE SET 135")
+                self.assertEqual(self.pr.esp.sent[-1], "EXPOSURE ERROR")
+                self.pr.on_esp_event("GO")
+            job_over(self.pr)
+            self.assertEqual(self.pr.state, "done", self.pr.msg)
+            self.assertEqual(self.pr.history[-1]["factor"], 1.12)
+            self.assertEqual(self.pr.settings["factor"], 1.0325)
+        self.assertTrue(self.req("POST", "/api/print", body)[1]["ok"])
+        job_over(self.pr)
+        self.assertEqual(self.pr.settings["factor"], 1.12)  # legacy API clients remember the change
+
     def test_other_sites_and_bad_input_are_answered(self):
         body = json.dumps({"pattern": "white"}).encode()
         code, r = self.raw_req("POST", "/api/projector", body, {"Content-Type": "text/plain"})
@@ -492,6 +615,26 @@ class Api(Tmp):
         code, plan, _ = self.req("POST", "/api/plan", {"id": f["id"], "factor": 1.0})
         self.assertEqual(plan["revs"], 5)
         self.assertEqual(plan["warnings"], ["thin wall"])
+
+    def test_preview_video_turns_matches_saved_override_without_writing(self):
+        wb(os.path.join(self.usb, "tagged.mp4"), VIDEO)
+        f = self.pr.lib.list()[0]  # 120 frames, two turns in the original MP4 tag
+        body = {"id": f["id"], "revs": 3}
+        before = rb(self.pr.lib.meta_path)
+        code, plan, _ = self.req("POST", "/api/plan", dict(body, video_revs=1.5))
+        self.assertEqual(code, 200)
+        self.assertEqual((plan["rpm"], plan["time_s"]), (18, 10))
+        self.assertEqual(rb(self.pr.lib.meta_path), before)
+        self.assertEqual(self.pr.lib.list()[0]["revs"], 2)
+        self.req("POST", "/api/revs", {"id": f["id"], "revs": 1.5})
+        self.assertEqual(self.pr.lib.list()[0]["frames_per_rev"], 80)
+        self.assertEqual(self.req("POST", "/api/plan", body)[1], plan)
+
+    def test_video_turns_do_not_override_spin_manifest(self):
+        make_spin(os.path.join(self.usb, "cube.spin"))
+        body = {"id": self.pr.lib.list()[0]["id"]}
+        before = self.req("POST", "/api/plan", body)[1]
+        self.assertEqual(self.req("POST", "/api/plan", dict(body, video_revs=3))[1], before)
 
     def test_upload_spin_for_this_printer(self):
         pid = self.pr.settings["printer_id"]
@@ -584,6 +727,15 @@ class Api(Tmp):
         self.assertEqual(self.pr.request["state"], "cancelled")
         self.pr.on_esp_event("GO")  # a late yes starts nothing
         time.sleep(0.1)
+        self.assertEqual(self.pr.state, "idle")
+
+    def test_stop_cancels_pending_confirmation_even_if_go_arrives_late(self):
+        self.ask()
+        self.assertTrue(self.req("POST", "/api/stop", {})[1]["ok"])
+        self.assertEqual(self.pr.request["state"], "cancelled")
+        self.assertIn("ASK END", self.pr.esp.sent)
+        self.pr.on_esp_event("GO")
+        self.assertIsNone(self.pr.job)
         self.assertEqual(self.pr.state, "idle")
 
     def test_unanswered_request_expires(self):
@@ -711,6 +863,22 @@ class SlicerSeams(Tmp):
         job_over(pr)
         self.assertIn("OFFSET 0", pr.proj.sent)
 
+    def test_new_calibration_flags_old_width_but_not_an_offset_change(self):
+        pr, usb = make_printer(self.tmp)
+        meta = spin_meta(printer={"projector": {"vial_width_px": 401, "offset_px": [20, 0]}})
+        make_spin(os.path.join(usb, "old.spin"), meta=meta)
+        f = pr.lib.list()[0]
+        self.assertFalse(pr.plan_for(f)["vial_mismatch"])
+        pr.calibrate(12, 401)
+        self.assertFalse(pr.plan_for(f)["vial_mismatch"])
+        self.assertEqual(pr.offset_for(f), -8)
+        pr.calibrate(12, 400)
+        plan = pr.plan_for(f)
+        self.assertTrue(plan["vial_mismatch"])
+        self.assertIn("нарезка", pr.ask_warnings(f, plan)[0])
+        pr.send_list()
+        self.assertIn("FL RESLICE 0", pr.esp.sent)
+
     def test_mp4_tag_offset(self):
         self.assertEqual(spinpi.baked_offset_x({"offset_px": [9, 0]}), 9)
         self.assertEqual(spinpi.baked_offset_x({"offset_px": 4}), 4)
@@ -805,6 +973,245 @@ class WholeTurns(Tmp):
         self.assertTrue(any(x.startswith("LOAD 1200 ") for x in pr.proj.sent), pr.proj.sent)
 
 
+class PrintSpeed(Tmp):
+    def test_projector_silence_while_motor_is_alive(self):
+        pr, _ = make_printer(self.tmp)
+        pr.last_pos = (0, 3, True, 0, 12.1)
+        with mock.patch.object(pr, "_proj_event", return_value=(None, "")), \
+                mock.patch.object(spinpi.time, "monotonic", side_effect=[10.0, 12.1]):
+            with self.assertRaisesRegex(spinpi.PrintError, "проектор не отвечает"):
+                pr._watch_light({"revs": 2, "rpm": 3}, threading.Event())
+
+    def test_old_projector_reporting_a_short_turn_never_gets_armed(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"))
+        pr.proj.load = lambda *a, **k: pr.proj.events.put(("LOADED", "300 1280 800 1.0 0.5 0.1"))
+        self.assertIsNone(pr.start(pr.lib.list()[0]["id"]))
+        self.assertEqual(wait_state(pr, ("error", "done")), "error")
+        self.assertIn("300 из 1200", pr.msg)
+        self.assertFalse(any(s.startswith("ARM ") for s in pr.proj.sent))
+        self.assertIn("SPIN 0", pr.esp.sent)
+
+    def test_projector_exit_interrupts_light_even_after_restart(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"))
+        def arm(turns):
+            pr.proj.events.put(("LIGHT", "0"))
+            # A second process may already be available when the job reads its events.
+            previous = mock.Mock(stdout=io.StringIO(""), wait=lambda: 1)
+            pr.proj.proc, pr.proj.lock = object(), threading.Lock()
+            with mock.patch.object(spinpi.time, "sleep"):
+                spinpi.AngleProjector._read(pr.proj, previous, threading.Event())
+        pr.proj.arm = arm
+        self.assertIsNone(pr.start(pr.lib.list()[0]["id"]))
+        self.assertEqual(wait_state(pr, ("error", "done")), "error")
+        self.assertIn("пропала связь", pr.msg)
+        self.assertIn("SPIN 0", pr.esp.sent)
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+
+    def test_fitting_blocks_print_and_request(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"))
+        fid = pr.lib.list()[0]["id"]
+        pr.fit_owner = "screen"
+        self.assertEqual(pr.start(fid, revs=1, rpm=1), "busy")
+        self.assertEqual(pr.ask(fid), "busy")
+        self.assertIsNone(pr.job)
+        self.assertIsNone(pr.request)
+
+    def test_limit_uses_live_hz_and_the_same_frame_count_as_load(self):
+        pr, usb = make_printer(self.tmp, display_fps=48)
+        pr.proj.hz = 59.94
+        make_spin(os.path.join(usb, "a.spin"), meta=spin_meta(video_frames_per_rev=720))
+        wb(os.path.join(usb, "b.mp4"), VIDEO)  # no frames_per_rev: 5 s at 24 fps
+        pr.send_list()
+        limits = [x for x in pr.esp.sent if x.startswith("FL SPEED")]
+        self.assertEqual(limits, ["FL SPEED 0 4.9950", "FL SPEED 1 29.9700"])
+        f = pr.lib.list()[1]
+        self.assertEqual(pr.frames_per_turn(f), 120)
+        pr.proj.hz = None
+        self.assertEqual(pr.max_rpm(f), 24)  # last measurement
+        pr.settings["display_fps"] = None
+        self.assertEqual(pr.max_rpm(f), 30)
+        pr.proj.hz = 120
+        self.assertEqual(pr.max_rpm(f), 30)  # motor limit
+        self.assertEqual(pr.max_rpm({"frames_per_rev": 670}), 10.7462)  # round down, not up
+
+    def test_manual_speed_controls_only_this_job(self):
+        pr, usb = make_printer(self.tmp, resin_factors={"clear": 1.2})
+        make_spin(os.path.join(usb, "a.spin"), meta=spin_meta(resin={"id": "clear"}))
+        pr.send_list()
+        pr.on_esp_event("PRINT_RPM 0 6 10 0 2.0000")
+        job_over(pr)
+        self.assertEqual(pr.state, "done", pr.msg)
+        self.assertIn("RPM 2.0000", pr.esp.sent)
+        self.assertIn("ARM 6", pr.proj.sent)
+        self.assertEqual(pr.history[-1]["time_s"], 180)
+        self.assertAlmostEqual(pr.job["dose_dev_pct"], 100 * (180 / (214 * 1.1 * 1.2) - 1))
+        self.assertFalse(pr.job["dose_exact"])
+        self.assertFalse(pr.job["cadence_ok"])  # 40 fps on 60 Hz
+        self.assertEqual(pr.settings["factor"], 1.0)
+        pr.on_esp_event("PRINT 0 6 0 0")
+        job_over(pr)
+        self.assertEqual(pr.state, "done", pr.msg)
+        self.assertAlmostEqual(pr.job["rpm"], 1.5 * 6 / (5.35 * 1.2))
+        self.assertAlmostEqual(pr.job["dose_dev_pct"], 0)
+
+    def test_manual_speed_keeps_whole_turns_without_a_dose_plan(self):
+        pr, usb = make_printer(self.tmp)
+        wb(os.path.join(usb, "a.mp4"), VIDEO)
+        pr.send_list()
+        pr.on_esp_event("PRINT_RPM 0 3 0 0 30")
+        job_over(pr)
+        self.assertEqual(pr.state, "done", pr.msg)
+        self.assertEqual((pr.job["revs"], pr.job["time_s"]), (3, 6))
+        self.assertTrue(pr.job["cadence_ok"])
+        self.assertNotIn("dose_dev_pct", pr.job)
+        self.assertEqual(pr.settings["default_revs"], 5)
+        self.assertTrue(any(x.startswith("LOAD 120 ") for x in pr.proj.sent))
+
+    def test_invalid_manual_command_never_starts_an_auto_print(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"))
+        pr.send_list()
+        for args in ("0 5 0 0", "1 5 0 0 2", "0 5.5 0 0 2", "0 0 0 0 2", "0 5 nan 0 2", "0 5 0 inf 2",
+                     "0 5 0 0 nan", "0 5 0 0 inf", "0 5 0 0 0.99", "0 5 0 0 31", "0 5 0 0 3.0001"):
+            with self.subTest(args=args):
+                pr.esp.sent.clear()
+                pr.on_esp_event("PRINT_RPM " + args)
+                self.assertTrue(pr.esp.sent[-1].startswith("STATE ERROR "), pr.esp.sent)
+                self.assertIsNone(pr.job)
+        self.assertIn("3.0000", pr.esp.sent[-1])
+
+    def test_mpv_neither_offers_nor_accepts_manual_speed(self):
+        pr, usb = make_printer(self.tmp, proj=FakeMpv())
+        make_spin(os.path.join(usb, "a.spin"))
+        pr.send_list()
+        self.assertFalse(any(x.startswith("FL SPEED") for x in pr.esp.sent))
+        pr.on_esp_event("PRINT_RPM 0 5 0 0 2")
+        self.assertIn("angle", pr.esp.sent[-1])
+        self.assertIsNone(pr.job)
+
+    def test_auto_speed_checked_after_dose_correction_before_ask_and_start(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"), meta=spin_meta(
+            video_frames=360, video_frames_per_rev=360, video_fps=60, plan={"revolutions": 1.8}))
+        pr.send_list()
+        f = pr.lib.list()[0]
+        p = pr.plan_for(f)
+        self.assertAlmostEqual(p["rpm"], 10 * 2 / 1.8)
+        self.assertFalse(p["cadence_ok"])
+        self.assertIn("10.0000", pr.ask(f["id"]))
+        pr.on_esp_event("PRINT 0 2 0 0")
+        self.assertIn("10.0000", pr.esp.sent[-1])
+        self.assertIsNone(pr.request)
+        self.assertIsNone(pr.job)
+        self.assertNotIn("SPIN 1", pr.esp.sent)
+        self.assertEqual(pr.proj.sent, [])
+
+    def test_auto_speed_outside_motor_range_is_not_clamped(self):
+        pr, usb = make_printer(self.tmp)
+        wb(os.path.join(usb, "slow_0.5rpm.mp4"), VIDEO)
+        wb(os.path.join(usb, "fast_40rpm.mp4"), VIDEO)
+        for f in pr.lib.list():
+            with self.subTest(name=f["name"]):
+                self.assertIn("от 1 до 30", pr.start(f["id"]))
+                self.assertIsNone(pr.job)
+
+
+class Exposure(Tmp):
+    def test_get_set_and_reconnect_use_absolute_percent(self):
+        pr, usb = make_printer(self.tmp, resin_factors={"clear": 1.2})
+        make_spin(os.path.join(usb, "a.spin"), meta=spin_meta(resin={"id": "clear"}))
+        pr.on_esp_event("EXPOSURE GET")
+        self.assertEqual(pr.esp.sent[-1], "EXPOSURE 100")
+        for value in ("30", "300", "103.25"):
+            pr.on_esp_event("EXPOSURE SET " + value)
+            self.assertEqual(pr.esp.sent[-1], "EXPOSURE SAVED " + value)
+        self.assertEqual(json.loads(rt(pr.settings_path))["factor"], 1.0325)
+        self.assertEqual(pr.profile()["exposure"]["factor"], 1.0325)
+        self.assertEqual(pr.settings["resin_factors"], {"clear": 1.2})
+        pr.esp.sent.clear()
+        pr.esp.on_hello()
+        self.assertIn("EXPOSURE 103.25", pr.esp.sent)
+        pr.send_list()
+        self.assertEqual(pr.esp.sent[-2:], ["FL EXPOSURE 103.25", "FL END"])
+        self.assertTrue(any(x.startswith("FL BEGIN 1 3 ") for x in pr.esp.sent))
+        row = next(x for x in pr.esp.sent if x.startswith("FL 0 "))
+        self.assertEqual(row.split()[4], f"{5.35 * 1.2:.5f}")  # the file row includes resin only
+
+    def test_invalid_busy_and_write_failure_leave_defaults_and_plan_alone(self):
+        pr, _ = make_printer(self.tmp, factor=1.0325)
+        pr.job = {"factor": 1.15, "revs": 6}
+        for body in ("", "GET extra", "SET", "SET -1", "SET 29.99", "SET 300.01", "SET 10_0", "SET inf",
+                     "SET nan", "SET 120 extra", "SET 1e2", "SET 120.", "UNKNOWN"):
+            pr.on_esp_event("EXPOSURE " + body)
+            self.assertEqual(pr.esp.sent[-1], "EXPOSURE ERROR", body)
+        for state, fit, joining, request in (("wait", None, False, None), ("print", None, False, None),
+                                             ("idle", "web", False, None), ("idle", None, True, None),
+                                             ("idle", None, False, {"state": "waiting_confirm"})):
+            pr.state, pr.fit_owner, pr.wifi_busy, pr.request = state, fit, joining, request
+            pr.on_esp_event("EXPOSURE SET 125")
+            self.assertEqual(pr.esp.sent[-1], "EXPOSURE ERROR")
+        pr.request = None
+        def fail_rename(source, destination):
+            self.assertEqual(destination, pr.settings_path)
+            self.assertEqual(pr.profile()["exposure"]["factor"], 1.0325)
+            raise OSError("disk full")
+        with mock.patch.object(spinpi.os, "replace", side_effect=fail_rename):
+            pr.on_esp_event("EXPOSURE SET 110")
+        self.assertEqual(pr.esp.sent[-1], "EXPOSURE ERROR")
+        pr.on_esp_event("EXPOSURE GET")
+        self.assertEqual(pr.esp.sent[-1], "EXPOSURE 103.25")
+        self.assertEqual(json.loads(rt(pr.settings_path))["factor"], 1.0325)
+        self.assertEqual(pr.job, {"factor": 1.15, "revs": 6})
+
+    def test_auto_and_manual_are_one_job_legacy_print_remembers(self):
+        pr, usb = make_printer(self.tmp, factor=1.0325, resin_factors={"clear": 1.2})
+        make_spin(os.path.join(usb, "a.spin"), meta=spin_meta(resin={"id": "clear"}))
+        pr.send_list()
+        for command in ("PRINT_JOB 0 7 10.25 0", "PRINT_RPM 0 7 10.25 0 1.5"):
+            pr.on_esp_event(command)
+            job_over(pr)
+            self.assertEqual(pr.state, "done", pr.msg)
+            self.assertAlmostEqual(pr.job["factor"], 1.1025)
+            self.assertAlmostEqual(pr.history[-1]["factor"], 1.1025)
+            if command.startswith("PRINT_JOB"):
+                self.assertAlmostEqual(pr.job["time_s"], 214 * 1.2 * 1.1025)
+                self.assertAlmostEqual(pr.job["dose_dev_pct"], 0)
+            self.assertEqual(pr.settings["factor"], 1.0325)
+            self.assertEqual(json.loads(rt(pr.settings_path))["factor"], 1.0325)
+        pr.on_esp_event("PRINT 0 7 10 0")
+        job_over(pr)
+        self.assertEqual(pr.settings["factor"], 1.1)
+        self.assertIn("EXPOSURE 110", pr.esp.sent)
+
+    def test_bad_per_job_command_cannot_start_or_change_settings(self):
+        pr, usb = make_printer(self.tmp, factor=1.0325)
+        make_spin(os.path.join(usb, "a.spin"))
+        pr.send_list()
+        for body in ("", "0 5 0", "0 5 nan 0", "0 5 0 0 2", "1 5 0 0", "0 0 10 0"):
+            pr.on_esp_event("PRINT_JOB " + body)
+            self.assertTrue(pr.esp.sent[-1].startswith("STATE ERROR "))
+            self.assertIsNone(pr.job)
+        with mock.patch.object(pr, "save_settings", side_effect=OSError("disk full")):
+            pr.on_esp_event("PRINT 0 5 10 0")
+            self.assertTrue(pr.esp.sent[-1].startswith("STATE ERROR "))
+            self.assertIsNone(pr.job)
+        self.assertEqual(pr.settings["factor"], 1.0325)
+
+    def test_feedback_updates_screen_only_for_global_correction(self):
+        pr, _ = make_printer(self.tmp)
+        pr.history.append({"resin_id": "clear", "tolerance_pct": 5})
+        pr.result("under")
+        self.assertEqual(pr.settings["resin_factors"], {"clear": 1.05})
+        self.assertEqual(pr.esp.sent, [])
+        pr.history.append({"resin_id": None, "tolerance_pct": 5})
+        pr.result("over")
+        self.assertEqual(pr.settings["factor"], 0.95)
+        self.assertEqual(pr.esp.sent, ["EXPOSURE 95"])
+
+
 class ScreenTalk(Tmp):
     """What SpinPi tells the printer's screen, and what it hears back."""
 
@@ -873,6 +1280,311 @@ class ScreenTalk(Tmp):
         self.assertIn("bad.spin: ", bad)
 
 
+class Optics(Tmp):
+    def rows(self, mode, w, h, left, right):
+        path = spinpi.optics_pattern(self.tmp, mode, w, h, left, right)
+        header, pixels = rb(path).split(b"\n", 1)
+        self.assertEqual(header, f"P5 {w} {h} 255".encode())
+        self.assertEqual(len(pixels), w * h)
+        rows = [pixels[i:i + w] for i in range(0, len(pixels), w)]
+        for row in rows:
+            self.assertFalse(any(row[:left] + row[right:]))
+        self.assertIn(255, pixels)
+        return rows
+
+    def test_targets_stay_inside_odd_and_edge_aligned_vials(self):
+        for w, h, left, right in ((1280, 81, 422, 823), (401, 200, 0, 401), (340, 99, 212, 340), (20, 20, 0, 20)):
+            self.rows("focus", w, h, left, right)
+            center = self.rows("center", w, h, left, right)
+            for y, row in enumerate(center):
+                self.assertEqual(row[(left + right) // 2], 255)
+                self.assertEqual(row.count(255) > 1, y == h // 2)
+            frame = self.rows("collimation", w, h, left, right)
+            self.assertEqual(frame[h // 8].count(255), right - left)
+            self.assertEqual(frame[h // 8], frame[h - 1 - h // 8])
+            self.assertEqual(frame[0], bytes(w))
+            self.assertGreater(frame[h // 2].count(255), 2)
+            self.assertEqual(frame[h // 2][(left + right) // 2], 0)
+            rails = self.rows("runout", w, h, left, right)
+            for row in rails:
+                self.assertEqual(row[left:left + 2], b"\xff\xff")
+                self.assertEqual(row[right - 2:right], b"\xff\xff")
+                self.assertEqual(row.count(255), 4)
+
+    def test_focus_resolves_one_two_and_three_pixels_in_both_orientations(self):
+        rows = self.rows("focus", 1280, 800, 440, 840)
+        for n in (1, 2, 3):
+            y = 320 + (n - 1) * 56
+            expected = (b"\xff" * n + b"\x00" * n) * (24 // n)
+            for x in (448, 588, 728):
+                self.assertEqual(rows[y][x:x + 48], expected)
+                self.assertEqual(bytes(row[x + 56] for row in rows[y:y + 48]), expected)
+
+    def test_static_modes_follow_fit_and_never_drive_the_motor(self):
+        pr, _ = make_printer(self.tmp, offset_px=-17, vial_px=401)
+        before = rb(pr.settings_path)
+        for mode in ("focus", "center", "collimation", "runout"):
+            pr.on_esp_event("OPTICS START " + mode)
+            self.assertEqual(pr.esp.sent[-1], "OPTICS START " + mode)
+            self.assertTrue(pr.proj.sent[-1].startswith("IMAGE "))
+            self.assertEqual((pr.optics, pr.pattern, pr.fit_owner), (mode, mode, None))
+            wanted = spinpi.optics_pattern(self.tmp, mode, 1280, 800, 422, 823)
+            self.assertEqual(rb(pr.proj.sent[-1][6:]), rb(wanted))
+            if mode == "runout":
+                pr.motor_rpm = 2  # the ESP alone controls that one turn
+                pr.pattern_timeout()
+                self.assertEqual(pr.optics, "runout")
+                pr.motor_rpm = 0
+            pr.on_esp_event("OPTICS STOP")
+            self.assertEqual(pr.esp.sent[-1], "OPTICS END")
+            self.assertEqual(pr.proj.sent[-1], "BLACK")
+            self.assertIsNone(pr.optics)
+        self.assertEqual(len(pr.esp.sent), 8)
+        self.assertEqual(rb(pr.settings_path), before)
+
+    def test_only_the_owner_can_replace_a_target(self):
+        pr, _ = make_printer(self.tmp)
+        self.assertTrue(pr.fit("web", "start")["ok"])
+        for cmd in ("OPTICS START focus", "OPTICS STOP"):
+            pr.on_esp_event(cmd)
+            self.assertEqual(pr.fit_owner, "web")
+            self.assertEqual(pr.pattern, "fit")
+        pr.fit("web", "cancel")
+        pr.show_pattern("grid")
+        pr.on_esp_event("OPTICS START center")
+        self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        pr.on_esp_event("OPTICS STOP")
+        self.assertEqual(pr.pattern, "grid")
+        pr.show_pattern("black")
+        pr.on_esp_event("OPTICS START focus")
+        for cmd in ("FIT START", "FIT CANCEL", "OFFSET 20", "PATTERN white", "EXPOSURE SET 130",
+                    "OPTICS START center", "OPTICS STOP extra", "WIFI SCAN"):
+            pr.on_esp_event(cmd)
+            self.assertEqual(pr.optics, "focus")
+        self.assertEqual(pr.esp.sent[-1], "WIFI ERROR BUSY")
+        self.assertEqual(pr.settings["offset_px"], 0)
+        self.assertEqual(pr.start("missing"), "busy")
+        self.assertEqual(pr.ask("missing"), "busy")
+        pr.update = {"version": "1", "fw": False, "pi": True}
+        pr.run_update(run=lambda *a: self.fail("update interfered with target"))
+        pr.check_updates(latest=lambda: self.fail("check interfered with target"))
+        self.assertFalse(pr.firmware_update(f={"version": "1"}))
+        self.assertEqual(pr.upd_state["state"], "idle")
+        pr.stop()
+        self.assertEqual(pr.esp.sent[-1], "OPTICS END")
+
+    def test_busy_or_moving_printer_and_malformed_commands_never_light_up(self):
+        pr, _ = make_printer(self.tmp)
+        for cmd in ("OPTICS", "OPTICS START", "OPTICS START runout extra", "OPTICS START white",
+                    "OPTICS START ../center", "OPTICS START CENTER"):
+            pr.on_esp_event(cmd)
+            self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        for attr, value in (("state", "print"), ("state", "wait"), ("wifi_busy", True),
+                            ("request", {"state": "waiting_confirm"}), ("motor_rpm", 2),
+                            ("upd_state", {"state": "checking"}), ("upd_state", {"state": "updating"}),
+                            ("fw_state", {"state": "flashing"})):
+            with mock.patch.object(pr, attr, value):
+                pr.on_esp_event("OPTICS START runout")
+                self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        pr.motor(True)
+        pr.on_esp_event("OPTICS START focus")
+        self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        pr.motor(False)
+        pr.esp.rpm = 0.1  # still coasting despite the stop command
+        pr.on_esp_event("OPTICS START center")
+        self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        self.assertEqual(pr.proj.sent, [])
+
+    def test_display_rejection_no_ack_and_absent_hardware(self):
+        pr, _ = make_printer(self.tmp)
+        for obj, attr in ((pr.warm, "connected"), (pr.esp, "connected"), (pr.proj, "ok")):
+            with mock.patch.object(obj, attr, False):
+                pr.on_esp_event("OPTICS START runout")
+                self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        self.assertEqual(pr.proj.sent, [])
+        for failure in (False, OSError("no output")):
+            with mock.patch.object(pr.proj, "show_image", side_effect=[failure]):
+                pr.on_esp_event("OPTICS START center")
+                self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+                self.assertEqual(pr.proj.sent[-1], "BLACK")
+                self.assertIsNone(pr.optics)
+        with mock.patch.object(pr.proj, "image_ready", create=True, return_value=False):
+            pr.on_esp_event("OPTICS START runout")
+            self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        with mock.patch.object(pr.esp, "send", return_value=False):
+            pr.on_esp_event("OPTICS START runout")
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+        self.assertIsNone(pr.optics)
+
+    def test_image_read_error_before_pong_cannot_authorize_motion(self):
+        pr, _ = make_printer(self.tmp)
+        proj = pr.proj
+        proj.image_ping = threading.Event()
+        proj.image_ready = lambda: spinpi.AngleProjector.image_ready(proj)
+        send = proj.send
+        def commands(line):
+            if line == "PING":
+                self.assertTrue(proj.sent[-1].startswith("IMAGE "))
+                self.assertFalse(proj.image_ping.is_set())
+                if reject:
+                    proj.events.put(("ERR", "cannot read PGM"))
+                proj.image_ping.set()
+            return send(line)
+        proj.send = commands
+        for reject in (True, False):
+            pr.on_esp_event("OPTICS START runout")
+            self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR" if reject else "OPTICS START runout")
+            self.assertEqual(pr.optics, None if reject else "runout")
+        pr.on_esp_event("OPTICS STOP")
+
+    def test_timeout_and_projector_or_usb_loss_end_runout(self):
+        pr, _ = make_printer(self.tmp)
+        for obj, attr in ((pr.warm, "connected"), (pr.proj, "ok"), (pr.esp, "connected")):
+            pr.on_esp_event("OPTICS START runout")
+            with mock.patch.object(obj, attr, False):
+                pr.pattern_timeout()
+            self.assertIsNone(pr.optics)
+            self.assertEqual(pr.esp.sent[-1], "OPTICS END")
+            self.assertEqual(pr.proj.sent[-1], "BLACK")
+        pr.esp.sent.clear()
+        pr.board_hello()
+        self.assertEqual(pr.esp.sent[0], "OPTICS END")
+        for timeout in (True, False):
+            pr.on_esp_event("OPTICS START runout")
+            if timeout:
+                pr.pattern_t -= 301
+            else:
+                pr.proj.events.put(("ERR", "output lost"))
+            pr.pattern_timeout()
+            self.assertEqual(pr.esp.sent[-1], "OPTICS END")
+            self.assertEqual(pr.proj.sent[-1], "BLACK")
+            self.assertIsNone(pr.optics)
+
+    def test_auto_size_and_resolution_change_mid_session(self):
+        pr, _ = make_printer(self.tmp, vial_px=401)
+        pr.proj.size = (1921, 1081)
+        pr.proj.auto_size = False
+        pr.on_esp_event("OPTICS START center")
+        self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        pr.proj.auto_size = True
+        pr.on_esp_event("OPTICS START center")
+        header, pixels = rb(pr.proj.sent[-1][6:]).split(b"\n", 1)
+        self.assertEqual(header, b"P5 1921 1081 255")
+        self.assertEqual(pixels[960], 255)
+        pr.proj.size = (1280, 800)
+        pr.pattern_timeout()
+        self.assertEqual(pr.esp.sent[-1], "OPTICS END")
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+        pr.proj.size = (320, 240)  # too small for the saved vial, no silent shift or crop
+        pr.on_esp_event("OPTICS START runout")
+        self.assertEqual(pr.esp.sent[-1], "OPTICS ERROR")
+        self.assertEqual(pr.settings["vial_px"], 401)
+        pr.on_esp_event("FIT START")
+        self.assertEqual(pr.esp.sent[-1], "FIT 320 0 320")
+        pr.on_esp_event("FIT CANCEL")
+
+
+class FitToVial(Tmp):
+    def test_exact_half_open_boundaries_and_dim_center(self):
+        for left, right in [(0, 1280), (12, 412), (51, 452), (1260, 1280)]:
+            path = spinpi.fit_pattern(self.tmp, 1280, 80, left, right)
+            header, pixels = rb(path).split(b"\n", 1)
+            self.assertEqual(header, b"P5 1280 80 255")
+            self.assertEqual(len(pixels), 1280 * 80)
+            cx = (left + right) // 2
+            for y in range(80):
+                row = pixels[1280 * y:1280 * (y + 1)]
+                self.assertEqual(row[left:left + 2], b"\xff\xff")
+                self.assertEqual(row[right - 2:right], b"\xff\xff")
+                self.assertEqual(row.count(255), 4)
+                self.assertFalse(any(row[:left] + row[right:]))
+                self.assertLessEqual(max(row[left + 2:right - 2]), 64)
+                if y == 40:
+                    self.assertTrue(all(row[cx - 3:cx + 4]))
+            self.assertIn(0, pixels[cx::1280])
+            self.assertIn(64, pixels[cx::1280])
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["fit.pgm"])
+
+    def test_screen_fit_and_original_settings_on_timeout_or_cancel(self):
+        pr, _ = make_printer(self.tmp, offset_px=-17, vial_px=401)
+        before = rb(pr.settings_path)
+        pr.on_esp_event("FIT START")
+        pr.on_esp_event("FIT PREVIEW 0 300")
+        self.assertEqual(pr.esp.sent, ["FIT 1280 422 823"])
+        self.assertEqual(pr.status()["fit"], "screen")
+        for action in ("start", "preview", "save", "cancel"):
+            self.assertFalse(pr.fit("web", action, 0, 400)["ok"])
+        pr.on_esp_event("FIT SAVE 0 127")
+        self.assertEqual(pr.esp.sent[-1], "FIT RANGE")
+        self.assertEqual(pr.fit_owner, "screen")
+        pr.pattern_t -= pr.PATTERN_OFF_S + 1
+        pr.pattern_timeout()
+        self.assertIsNone(pr.fit_owner)
+        self.assertIn("FIT END", pr.esp.sent)
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+        pr.on_esp_event("FIT SAVE 0 300")
+        self.assertEqual(pr.esp.sent[-1], "FIT ERROR")
+        pr.on_esp_event("FIT START")
+        pr.on_esp_event("FIT CANCEL")
+        self.assertEqual(pr.esp.sent[-1], "FIT END")
+        self.assertEqual(rb(pr.settings_path), before)
+        pr.on_esp_event("FIT START")
+        pr.on_esp_event("FIT SAVE 0 300")
+        self.assertEqual(pr.esp.sent[-2:], ["CAL -490 300", "FIT SAVED"])
+        self.assertEqual((pr.fit_owner, pr.pattern), (None, "black"))
+        pr.on_esp_event("FIT START")
+        self.assertEqual(pr.esp.sent[-1], "FIT 1280 0 300")
+        pr.show_pattern("black")
+        self.assertEqual(pr.esp.sent[-1], "FIT END")
+        self.assertIsNone(pr.fit_owner)
+
+    def test_fit_and_print_exclude_each_other(self):
+        pr, usb = make_printer(self.tmp)
+        make_spin(os.path.join(usb, "a.spin"))
+        fid = pr.lib.list()[0]["id"]
+        pr.state = "wait"
+        self.assertFalse(pr.fit("web", "start")["ok"])
+        pr.state = "print"
+        pr.on_esp_event("FIT START")
+        self.assertEqual(pr.esp.sent[-1], "FIT ERROR")
+        self.assertEqual(pr.proj.sent, [])
+        pr.state = "idle"
+        self.assertIsNone(pr.ask(fid))
+        self.assertFalse(pr.fit("web", "start")["ok"])
+        self.assertTrue(pr.cancel_request())
+        self.assertTrue(pr.fit("screen", "start")["ok"])
+        self.assertEqual(pr.ask(fid), "busy")
+        self.assertEqual(pr.start(fid), "busy")
+        self.assertEqual(pr.motor(True), "busy")
+        self.assertIsNone(pr.motor(False))
+        self.assertEqual(pr.esp.sent[-1], "SPIN 0")
+        self.assertNotIn("SPIN 1", pr.esp.sent)
+
+    def test_native_size_and_interrupted_screen_edit(self):
+        pr, _ = make_printer(self.tmp)
+        pr.proj.size = (1920, 1080)  # monitor detected after startup
+        pr.on_esp_event("FIT START")
+        self.assertEqual(pr.esp.sent[-1], "FIT 1920 760 1160")
+        self.assertEqual(pr.profile()["projector"]["width"], 1920)
+        pr.on_esp_event("FIT SAVE 120")
+        self.assertEqual(pr.esp.sent[-1], "FIT ERROR")
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+        self.assertIsNone(pr.fit_owner)
+        self.assertFalse(pr.settings["calibrated"])
+        pr.warm.connected = False
+        self.assertFalse(pr.fit("web", "start")["ok"])
+        self.assertEqual(pr.proj.sent[-1], "BLACK")
+
+    def test_failed_save_keeps_original_calibration(self):
+        pr, _ = make_printer(self.tmp, offset_px=5, vial_px=321)
+        self.assertTrue(pr.fit("web", "start")["ok"])
+        with mock.patch.object(pr, "save_settings", side_effect=OSError("no space")):
+            self.assertFalse(pr.fit("web", "save", 0, 512)["ok"])
+        self.assertEqual((pr.settings["offset_px"], pr.settings["vial_px"]), (5, 321))
+        self.assertEqual(pr.esp.sent, [])
+        self.assertTrue(pr.fit("web", "cancel")["ok"])
+
+
 class PageSafety(Tmp):
     def test_a_forgotten_test_picture_goes_dark(self):
         pr, _ = make_printer(self.tmp)
@@ -938,7 +1650,7 @@ class ResinCorrection(Tmp):
         pr.settings["resin_factors"] = {files["a.spin"]["resin_id"]: 1.1}
         pr.send_list()
         row = next(x for x in pr.esp.sent if x.startswith("FL ") and x.endswith(" a.spin"))
-        self.assertEqual(row.split()[4], f"{5.35 * 1.1:.2f}")
+        self.assertEqual(row.split()[4], f"{5.35 * 1.1:.5f}")
 
     def test_slicer_resets_it(self):
         pr, files = self.two_resins()
@@ -1019,8 +1731,8 @@ class EspEvents(unittest.TestCase):
         sent = [f"OFFSET {i}" for i in range(30)]  # the stick held on "Centering"
         for ev in sent:
             esp._handle("EV " + ev)
-        t = time.time()
-        while len(got) < 30 and time.time() - t < 5:
+        t = time.monotonic()
+        while len(got) < 30 and time.monotonic() - t < 5:
             time.sleep(0.01)
         self.assertEqual(got, sent)
 
@@ -1033,11 +1745,202 @@ class EspEvents(unittest.TestCase):
         esp = self.make(on_event)
         esp._handle("EV LIST")
         esp._handle("EV STOP")
-        t = time.time()
-        while "STOP" not in got and time.time() - t < 2:
+        t = time.monotonic()
+        while "STOP" not in got and time.monotonic() - t < 2:
             time.sleep(0.01)
         self.assertEqual(got, ["STOP"])
         slow.set()
+
+
+class Wifi(Tmp):
+    """Only a fake nmcli is used, including for errors and timeouts."""
+    def setUp(self):
+        super().setUp()
+        self.pr, _ = make_printer(self.tmp)
+        patcher = mock.patch.object(spinpi.subprocess, "run")
+        self.run = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def result(out="", code=0, err=""):
+        return spinpi.subprocess.CompletedProcess([], code, out.encode(), err.encode())
+
+    @staticmethod
+    def row(ssid, signal=70, security="WPA2", active="no"):
+        return f"{active}:{signal}:{security}:{ssid.encode().hex()}\n"
+
+    def event(self, args):
+        self.pr.esp.sent.clear()
+        self.pr.on_esp_event("WIFI " + args)
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            if self.pr.esp.sent and self.pr.esp.sent[-1].startswith(("WIFI END", "WIFI OK ", "WIFI ERROR ")):
+                break
+            time.sleep(0.005)
+        self.assertFalse(self.pr.wifi_busy)
+        return self.pr.esp.sent.copy()
+
+    def scan(self, rows):
+        self.run.side_effect = [self.result("eth0:ethernet:connected\nwlan0:wifi:connected\nwlan1:wifi:disconnected\n"),
+                                self.result(rows)]
+        return self.event("SCAN")
+
+    def test_scan_strongest_duplicate_security_and_utf8(self):
+        rows = (self.row("Дом: 1\\2", 53, "WPA2 WPA3", "yes") + self.row("Дом: 1\\2", 91)
+                + self.row("Open space", 84, "") + self.row("Corp", 60, "WPA2 802.1X")
+                + self.row("Legacy", 55, "WEP") + self.row("SAE", 49, "WPA3")
+                + self.row("Ambiguous", 39, "--") + self.row("Ambiguous", 42, "WPA2")
+                + self.row("") + self.row("bad\nEV STOP") + self.row("a" * 33)
+                + "bad row\nno:98:WPA2:ff\nno:100:WPA2:zz\n")
+        self.assertEqual(self.scan(rows), ["WIFI BEGIN", "WIFI AP 0 91 1 1 Дом: 1\\2",
+                                           "WIFI AP 1 84 0 0 Open space", "WIFI AP 2 60 2 0 Corp",
+                                           "WIFI AP 3 55 2 0 Legacy", "WIFI AP 4 49 3 0 SAE",
+                                           "WIFI AP 5 42 2 0 Ambiguous", "WIFI END"])
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args.args[0][-7:], ["device", "wifi", "list", "ifname", "wlan0",
+                                                             "--rescan", "yes"])
+        self.assertEqual(self.run.call_args.kwargs["env"]["LC_ALL"], "C.UTF-8")
+
+    def test_scan_cap_and_failed_rescan_invalidates_indices(self):
+        sent = self.scan("".join(self.row(str(i), i) for i in range(24)))
+        self.assertEqual(len(sent), 18)
+        self.assertEqual(sent[1], "WIFI AP 0 23 1 0 23")
+        self.assertEqual(sent[-2], "WIFI AP 15 8 1 0 8")
+        self.assertEqual(self.event("JOIN 16 -"), ["WIFI ERROR STALE"])
+        self.run.side_effect = [FileNotFoundError()]
+        self.assertEqual(self.event("SCAN"), ["WIFI ERROR UNAVAILABLE"])
+        self.assertEqual(self.event("JOIN 0 -"), ["WIFI ERROR STALE"])
+        self.run.side_effect = [self.result("wlan0:wifi:unavailable\n")]
+        self.assertEqual(self.event("SCAN"), ["WIFI ERROR UNAVAILABLE"])
+        self.assertEqual(self.scan(""), ["WIFI BEGIN", "WIFI END"])
+
+    def test_secret_only_on_stdin_and_networkmanager_persists_after_ipv4(self):
+        self.pr.http_port = 8080
+        self.pr.esp.greeting = ["URL http://127.0.0.1", "HOST pi.local", "NET old", "CAL 0 400"]
+        self.scan(self.row("Моя: сеть") + self.row("Next", 40))
+        password = b"abc 123:$\\&!"
+        encoded = password.hex().upper()
+        ok = self.result()
+        self.run.side_effect = [ok, ok, self.result("192.168.3.8/24\n"), ok]
+        with mock.patch.object(spinpi, "log") as log:
+            self.assertEqual(self.event("JOIN 0 " + encoded), ["URL http://192.168.3.8:8080", "NET Моя: сеть",
+                                                               "WIFI OK 192.168.3.8"])
+        self.assertEqual(self.pr.esp.greeting, ["URL http://192.168.3.8:8080", "NET Моя: сеть",
+                                                "HOST pi.local", "CAL 0 400"])
+        add, up, address, save = self.run.call_args_list[2:]
+        uid = add.args[0][add.args[0].index("connection.uuid") + 1]
+        self.assertIn("save no", " ".join(add.args[0]))
+        self.assertIn("ssid Моя: сеть", " ".join(add.args[0]))
+        self.assertEqual(add.args[0][-4:], ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk-flags", "0"])
+        self.assertEqual(up.args[0][-6:], ["uuid", uid, "ifname", "wlan0", "passwd-file", "/dev/stdin"])
+        self.assertEqual(up.kwargs["input"], b"802-11-wireless-security.psk:" + password + b"\n")
+        self.assertEqual(address.args[0][-4:], ["IP4.ADDRESS", "device", "show", "wlan0"])
+        self.assertEqual(save.args[0][-6:], ["connection", "modify", "uuid", uid, "connection.autoconnect", "yes"])
+        with open(self.pr.settings_path, encoding="utf-8") as settings:
+            public = str((self.pr.status(), self.pr.profile(), settings.read(), log.call_args_list, self.pr.esp.sent,
+                          [call.args[0] for call in self.run.call_args_list]))
+        for secret in (encoded, password.decode()):
+            self.assertNotIn(secret, public)
+
+    def test_open_sae_and_bad_keys(self):
+        self.scan(self.row("Open", 97, "") + self.row("S", 82, "WPA3") + self.row("Corp", 65, "WPA2 802.1X")
+                  + self.row("Regular", 54))
+        for args in ("0 63", "1 -", "1 00", "1 6G", "1 63F", "3 01", "3 616263646566670A", "3 " + "78" * 64):
+            self.assertEqual(self.event("JOIN " + args), ["WIFI ERROR AUTH"])
+        self.assertEqual(self.event("JOIN 2 -"), ["WIFI ERROR UNSUPPORTED"])
+        self.assertEqual(self.event("JOIN -1 -"), ["WIFI ERROR STALE"])
+        self.assertEqual(self.run.call_count, 2)
+        ok = self.result()
+        self.run.side_effect = [ok, ok, self.result("10.0.0.5/24"), ok] * 2
+        self.assertEqual(self.event("JOIN 0 -")[-1], "WIFI OK 10.0.0.5")
+        self.assertNotIn("wifi-sec.key-mgmt", self.run.call_args_list[2].args[0])
+        self.assertNotIn("passwd-file", self.run.call_args_list[3].args[0])
+        self.assertEqual(self.run.call_args_list[3].kwargs["input"], b"")
+        self.assertEqual(self.event("JOIN 1 61")[-1], "WIFI OK 10.0.0.5")
+        self.assertIn("sae", self.run.call_args_list[6].args[0])
+        self.assertEqual(spinpi.Wifi._password(1, "66" * 64), b"f" * 64)
+
+    def test_auth_failure_and_timeout_clean_up_only_new_profile(self):
+        self.scan(self.row("A"))
+        password = "safe-example"
+        encoded = password.encode().hex()
+        for error, code in ((self.result(code=4, err="No secrets " + password), "AUTH"),
+                            (spinpi.subprocess.TimeoutExpired("nmcli", 30, stderr=password.encode()), "TIMEOUT"),
+                            (self.result(code=10), "STALE")):
+            self.run.side_effect = [self.result(), error, self.result()]
+            with mock.patch.object(spinpi, "log") as log:
+                self.assertEqual(self.event("JOIN 0 " + encoded), ["WIFI ERROR " + code])
+                self.assertNotIn(password, str(log.call_args_list))
+                self.assertNotIn(encoded, str(log.call_args_list))
+            add, _, delete = self.run.call_args_list[-3:]
+            uid = add.args[0][add.args[0].index("connection.uuid") + 1]
+            self.assertEqual(delete.args[0][-4:], ["connection", "delete", "uuid", uid])
+        self.run.side_effect = [self.result(), self.result(), self.result("169.254.0.8/16\n"), self.result()]
+        self.assertEqual(self.event("JOIN 0 " + encoded), ["WIFI ERROR FAILED"])
+        self.assertNotIn("modify", self.run.call_args.args[0])
+
+    def test_serial_errors_do_not_log_partial_credentials(self):
+        secret = "EXAMPLE_PASSWORD".encode().hex()
+        esp = spinpi.Esp.__new__(spinpi.Esp)
+        esp.pos_cv = threading.Condition()
+        esp.events = queue.Queue()
+        esp.events.put("WIFI JOIN 0 " + secret)
+        esp.events.put(None)
+        def fail(ev):
+            if ev is None:
+                raise SystemExit
+            raise ValueError(ev)
+        esp.on_event = fail
+        with mock.patch.object(spinpi, "log") as log:
+            esp.on_line("POS " + secret)
+            with self.assertRaises(SystemExit):
+                esp._events()
+            self.assertNotIn(secret, str(log.call_args_list))
+
+    def test_timeout_removes_command_output_from_exception_chain(self):
+        self.run.side_effect = spinpi.subprocess.TimeoutExpired("nmcli", 3, stderr=b"secret placeholder")
+        with self.assertRaises(spinpi.WifiError) as caught:
+            spinpi._nmcli("connection", "up", password=b"secret placeholder")
+        self.assertEqual(str(caught.exception), "TIMEOUT")
+        self.assertIsNone(caught.exception.__context__)
+
+    def test_busy_and_stop_during_join(self):
+        pr = self.pr
+        for state, fit, request in (("print", None, None), ("wait", None, None), ("idle", "screen", None),
+                                    ("idle", None, {"state": "waiting_confirm"})):
+            pr.state, pr.fit_owner, pr.request = state, fit, request
+            self.assertEqual(self.event("SCAN"), ["WIFI ERROR BUSY"])
+            self.assertEqual(self.event("JOIN 0 -"), ["WIFI ERROR BUSY"])
+        self.run.assert_not_called()
+        pr.request = None
+        self.scan(self.row("Guest", security=""))
+        entered, release = threading.Event(), threading.Event()
+        def slow(cmd, **kwargs):
+            if "up" in cmd:
+                entered.set()
+                release.wait(3)
+                return self.result(code=3)
+            return self.result()
+        self.run.side_effect = slow
+        pr.on_esp_event("WIFI JOIN 0 -")
+        self.assertTrue(entered.wait(1))
+        try:
+            self.assertTrue(pr.wifi_busy)
+            self.assertEqual(pr.start("file"), "busy")
+            self.assertEqual(pr.ask("file"), "busy")
+            self.assertEqual(pr.fit("screen", "start")["error"], "busy")
+            pr.on_esp_event("WIFI SCAN")
+            self.assertEqual(pr.esp.sent[-1], "WIFI ERROR BUSY")
+            pr.on_esp_event("STOP")
+            self.assertTrue(pr.stop_flag.is_set())
+            self.assertTrue(pr.wifi_busy)
+        finally:
+            release.set()
+        end = time.monotonic() + 2
+        while time.monotonic() < end and pr.esp.sent[-1] != "WIFI ERROR TIMEOUT":
+            time.sleep(0.005)
+        self.assertEqual(pr.esp.sent[-1], "WIFI ERROR TIMEOUT")
+        self.assertFalse(pr.wifi_busy)
 
 
 class StopReason(Tmp):
@@ -1083,7 +1986,7 @@ class MdnsTest(Tmp):
         self.assertFalse(os.path.exists(self.path("no")))
 
     def test_shipped_file_matches(self):  # the installer's first copy, before SpinPi rewrites it
-        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SpinPi", "spinprinter.avahi.service")
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "controller", "spinprinter.avahi.service")
         text = rt(here)
         self.assertIn("<type>_spinprinter._tcp</type>", text)
         self.assertIn("<txt-record>api=1</txt-record>", text)
@@ -1126,6 +2029,20 @@ def fake_firmware(path, version, pins=PINS, merged=True, build="local"):
 
 
 class SystemPage(Tmp):
+    def test_display_profile_and_unwired_backlight(self):
+        ribbon = "9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21"
+        standard = "5,6,7,8,9,-1,1,40,0,0,1,0,1,3,0,0,0,4,10,21"
+        self.assertEqual(spinpi.PINS_RE.fullmatch("SPINPINS " + ribbon + " nvs").groups(), (ribbon, " nvs"))
+        for bad in (ribbon[:-3], ribbon.replace("-1", "-2"), standard + ",0", "-1" + standard[1:]):
+            self.assertIsNone(spinpi.PINS_RE.fullmatch("SPINPINS " + bad + " nvs"))
+        path = self.path("spinscreen.bin")
+        for build, pins in (("release", standard), ("profile", ribbon)):
+            fake_firmware(path, "0.8.12", pins=pins, build=build)
+            info = spinpi.firmware_info(path, "usb")
+            self.assertEqual(info["pins"], pins)
+            for existing in (standard, ribbon):
+                self.assertEqual(spinpi.firmware_fits(info, existing, True), build == "release")
+
     def test_sys_line(self):
         info = {"ip": "192.168.1.42", "wifi": 72, "temp": 48.26, "sd_free_gb": 12.44, "usb_free_gb": None,
                 "prints": 14, "projector_h": 3.21}
@@ -1158,12 +2075,15 @@ class SystemPage(Tmp):
         wb(self.path("junk.bin"), b"\x00" * 100)
         self.assertIsNone(spinpi.firmware_info(self.path("junk.bin"), "usb"))
 
-    def test_only_spinscreen_files_on_sticks(self):
+    def test_firmware_names_on_sticks(self):
         os.makedirs(self.path("stick"))
         fake_firmware(self.path("stick", "SpinScreen.ino.merged.bin"), "0.8.5-mine")
-        fake_firmware(self.path("stick", "other.bin"), "9.9.9")  # not named spinscreen: left alone
+        fake_firmware(self.path("stick", "board.ino.merged.bin"), "0.8.6")
+        fake_firmware(self.path("stick", "board.ino.bin"), "0.8.7", merged=False)
+        fake_firmware(self.path("stick", "other.bin"), "9.9.9")
         files = spinpi.firmware_files([self.path("stick")])
-        self.assertEqual([(f["source"], f["version"]) for f in files], [("usb", "0.8.5-mine")])
+        self.assertCountEqual([(f["source"], f["version"]) for f in files],
+                              [("usb", "0.8.5-mine"), ("usb", "0.8.6"), ("usb", "0.8.7")])
 
     def test_what_fits_the_board(self):
         mine = {"build": "local", "pins": MINE}
@@ -1284,6 +2204,7 @@ class OverTheAir(Tmp):
         self.assertEqual(flashed, ["0.9.0"])  # the board first, while SpinPi can still write it
         self.assertEqual(len(ran), 1)
         self.assertEqual(ran[0][:2], ["systemd-run", "--unit=spinprinter-update"])  # outside spinpi.service
+        self.assertIn("/v0.9.0/controller/get.sh", ran[0][-1])
         self.assertIn("SPINPRINTER_REF=v0.9.0 SPINPRINTER_NO_REBOOT=1", ran[0][-1])
         self.assertEqual(self.esp.sent[-1], "UPD RUN pi")
         self.assertEqual(self.pr.settings["update_pending"], "v0.9.0")

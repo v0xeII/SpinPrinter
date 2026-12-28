@@ -26,18 +26,24 @@ The faster the Raspberry, the more images per turn it can keep up with.
 **In the browser (Windows, Mac, Linux, nothing to install):**
 1. Plug the board into the computer with a USB cable **that carries data**.
 2. Open **https://v0xeii.github.io/SpinPrinter/flasher/** in Chrome or Edge.
-3. "Flash the board" → pick the port `USB JTAG/serial debug unit` (`COM…` on Windows) → "Install".
-   When flashing is done, the printer's menu appears on the screen. Nothing else to set up.
-   Controls: turn the encoder to move/adjust, click = OK, double-click or 0.8 s hold = Back.
+3. Check the display, encoder and STEP against both tables in step 3. For two ribbon cables, open
+   [the ribbon cable flasher](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon).
+   For routine updates, choose “Keep current wiring”.
+4. Select “Flash the board”, pick `USB JTAG/serial debug unit` (`COM…` on Windows) and select “Install”.
+   Leave **Erase device** unchecked to keep your settings.
+   The printer opens the main menu after flashing.
 
 **Black screen?** Check the screen's wires against the picture in step 3 (and VCC on 3V3).
 
 No port in the list: the cable only charges, use another one. Flashing fails: hold **BOOT**,
 press and release **RESET**, release BOOT and try again.
 
-**For developers (Linux, Arduino IDE 2 with the esp32 core):** `bash SpinScreen/tools/flash.sh`
+**For developers (Linux, Arduino IDE 2 with the esp32 core):** `bash firmware/tools/flash.sh`
 
 ## 2. Set up the Raspberry Pi
+
+The Raspberry Pi needs internet access for the initial installation. Set up Wi-Fi when writing
+the card or connect the Pi to your router with an Ethernet cable.
 
 ### Way A: any OS (Raspberry Pi Imager)
 1. Install [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
@@ -55,16 +61,17 @@ press and release **RESET**, release BOOT and try again.
    Answer `yes` to the "yes/no" question, then type the password (it does not show, that is normal).
 6. One command on the Raspberry (10–20 minutes, the Raspberry reboots at the end):
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/SpinPi/get.sh | sudo bash
+   curl -fsSL https://raw.githubusercontent.com/v0xeII/SpinPrinter/main/controller/get.sh | sudo bash
    ```
    It installs the printer software, keeps the projector black until a print and gets the Raspberry ready
    for the board. It takes the latest release, the same version the flasher puts on the board.
-   Run the same command again any time to update.
+   Run the same command to update the Raspberry Pi if the on-screen update fails.
+   The installer also supports older release archives, including 0.8.11.
 
 ### Way B: Linux, one command on the computer
 With the card in the reader, from the SpinPrinter folder:
 ```bash
-sudo bash SpinPi/make_sd_card.sh
+sudo bash controller/make_sd_card.sh
 ```
 It finds the card and asks you to type "yes", wipes it, writes Raspberry Pi OS Lite, asks for your Wi-Fi
 (only you see the password) and sets up SSH login with this computer's key, no password. The Raspberry
@@ -74,26 +81,67 @@ installs the printer software by itself on the first start: 10–20 minutes, kee
 
 ![wiring](wiring.svg)
 
+With the components facing you and USB-C at the top, the first five pins on the left drive the display.
+
+| Display wiring | GPIO 5 | GPIO 6 | GPIO 7 | GPIO 8 | GPIO 9 |
+|---|---|---|---|---|---|
+| Standard | SCK | MOSI | RESET | DC | CS |
+| Ribbon cable | CS | RESET | DC | MOSI | SCK |
+
+| Signal | Standard | Ribbon cable |
+|---|---|---|
+| Button SW | GPIO3 | GPIO4 |
+| DT | GPIO1 | GPIO3 |
+| CLK | GPIO0 | GPIO2 |
+| Driver STEP | GPIO4 | GPIO0 |
+
+In the ribbon profile the encoder connector runs down the right side from GND in the order **GND, 3V3, SW, DT, CLK**. Leave GPIO1 free. STEP is at the bottom right. Before switching profiles, disconnect USB and motor power and unplug the encoder. Reconnect it with power off after flashing.
+
 - **Board ↔ Raspberry Pi:** a USB cable (the board's USB-C to any Raspberry Pi USB port).
-- **Screen ILI9341 2.8" (ESP32-C3 SuperMini):** SCK→5, MOSI→6, RES→7, DC→8, CS→9, LED→3V3, VCC→3V3 (not 5V!), GND.
-- **Rotary encoder (5-pin):** CLK→0, DT→1, SW→3, VCC→3V3 (not 5V!), GND.
-- **Motor:** TMC2209 driver: STEP→4, DIR→10, EN→21, common GND; the motor has its own 12–24 V supply.
-- **Buzzer (optional, passive 3V):** `+`→20, `−`→GND (see `SpinScreen/SpinScreen/config.h`).
+- **ILI9341 2.8″ screen.** Connect VCC and LED to 3V3 and GND to GND. See the table for the signal pins.
+- **Rotary encoder (5-pin):** VCC→3V3 (not 5V!), GND.
+- **Motor:** TMC2209 driver: DIR→10, EN→21, common GND; the motor has its own 12–24 V supply.
+- **Buzzer (optional, passive 3V):** `+`→20, `−`→GND (see `firmware/board/config.h`).
 - **Projector:** HDMI to the Raspberry Pi.
 - **Raspberry Pi power:** the supply for your model (table above). A phone charger with a thin cable often gives "Undervoltage".
 
 Wire everything with the power off.
 
-## 4. First print
+## 4. Connect to the network
 
-1. Switch the Raspberry on. When the printer's screen says **"Raspberry connected"**, it is ready. (The screen speaks English
-   and Russian: Settings → Display → Language.)
-2. Open `http://spinprinter.local` (or scan the QR code: printer screen → Connect).
-3. **Settings → Projector** on the printer's screen: "Grid" and "Centering" to focus and find the vial axis.
-4. In SpinSlicer: Settings → Printer → **"Connect"**, then on the Print step → **"Print"**. The
-   printer's screen asks "Print?": put the vial in and click the encoder (double-click or hold to cancel). Or **"To USB stick"**
-   and the stick into the Raspberry Pi, or drop the `.spin` file on the printer page.
-5. After the print, answer "Under / Good / Over" on the screen: the printer adjusts the exposure itself.
+Switch on the printer and wait for "Raspberry connected". The language setting is under
+**Settings → Display → Language**. Once the printer service and NetworkManager are running
+on the Raspberry Pi, you can switch networks on the printer. Open **Connect → Wi-Fi**,
+choose the network, enter the password with the rotary encoder and select **Connect**.
+
+Open `http://spinprinter.local` on a phone or computer on the same network. **Connect**
+also shows a QR code for this page.
+
+## 5. Fit the projection and print
+
+Open **Settings → Projector → Calibration** on the printer. The menu offers five visual
+checks. For **Focus**, project the grid onto a screen and bring the fine lines into focus.
+
+1. Install an **empty vial with no resin**. Select **Fit to vial** on the printer or the web
+   page. Align the bright lines with the edges of the vial.
+   **Save** stores the width and offset in the profile. To leave without saving, use **Back**
+   on the printer. On the web page, collapse **Fit to vial** or press `Esc`.
+   After saving, you can check [centering, collimation and vial runout](../firmware/README.en.md#projector)
+   from the printer screen.
+2. In SpinSlicer, open **Settings → Printer**, connect to the printer and load the updated
+   profile. If an older `.spin` file uses a different vial width, the printer shows a warning.
+   Slice the model again using the new width. An offset change alone needs no new slice.
+3. Check **Settings → Projector → Exposure**. At 100% the printer uses the plan adjusted for
+   the resin. The rotary encoder sets a value from 30% to 300%. The Raspberry Pi stores this
+   default for future jobs.
+4. Send the job from SpinSlicer. Install the vial with resin and confirm the print on the
+   printer. You can also transfer the `.spin` on a USB stick or upload it on the printer page.
+5. When starting a file under **Print**, check the turn count and light time. Exposure changes
+   here apply only to this job. Angle mode also offers manual speed. If the projector cannot
+   show all frames in a turn, the screen shows the limit. Set the speed at or below that limit
+   and check the light time again.
+6. During printing the screen shows time remaining, a progress bar, speed and turn number.
+   Afterwards you can rate the result to adjust future exposure.
 
 ## Troubleshooting
 

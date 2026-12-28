@@ -4,7 +4,7 @@
     python3 dev/selftest.py
 
 Запускает виртуальный ESP32, SpinPi и SpinProj (без картинки, с точными «60 Гц») и проверяет:
-  1. печать с экрана ESP: кнопками, как человек;
+  1. пять пунктов калибровки, остановка мотора и печать с экрана ESP;
   2. печать со страницы (HTTP API), ровно N оборотов, доза по кадрам ровная, без пропусков vsync;
   3. ESP «завис» посреди печати: свет гаснет, печать остановлена с ошибкой;
   4. «Стоп» со страницы посреди печати;
@@ -71,9 +71,9 @@ class Bench:
             time.sleep(gap)
 
     def wait(self, cond, timeout, step=0.2):
-        t = time.time()
+        t = time.monotonic()
         s = None
-        while time.time() - t < timeout:
+        while time.monotonic() - t < timeout:
             try:
                 s = self.state()
             except OSError:  # SpinPi still starting
@@ -93,6 +93,35 @@ class Bench:
                 p.kill()
 
 
+def check_calibration(b):
+    def keys(sequence):
+        b.keys(*("KEY " + k for k in sequence.split()), gap=0.32)
+
+    keys("DOWN DOWN OK DOWN OK OK")  # Settings -> Projector -> Calibration
+    for mode, name in (("focus", "Фокус"), ("fit", "Подгонка под колбу"), ("center", "Центровка"),
+                       ("collimation", "Коллимация"), ("runout", "Биение колбы")):
+        keys("OK")
+        s = b.wait(lambda s: s["pattern"] == mode, 4)
+        owner = s["fit"] == "screen" if mode == "fit" else s["optics"] == mode
+        if not check(name, owner and s["pattern"] == mode and s["motor_rpm"] == 0):
+            raise RuntimeError(f"Мишень {mode} не появилась, журнал {b.log.name}")
+        if mode == "runout":
+            keys("OK")
+            s = b.wait(lambda s: s["motor_rpm"] > 0, 3)
+            check("Мотор запущен отдельно, границы на месте", s["motor_rpm"] > 0 and s["pattern"] == mode)
+            b.api("/api/stop", {})
+            s = b.wait(lambda s: s["motor_rpm"] == 0 and s["pattern"] == "black", 5)
+            check("Стоп со страницы гасит мишень и останавливает колбу",
+                  s["motor_rpm"] == 0 and s["pattern"] == "black" and not s["optics"])
+        else:
+            keys("BACK")
+            s = b.wait(lambda s: s["pattern"] == "black", 4)
+            check(f"Выход из режима «{name}» гасит мишень",
+                  s["pattern"] == "black" and not s["optics"] and not s["fit"])
+            keys("DOWN")
+    keys("BACK BACK BACK UP UP")  # return to Print on the home screen
+
+
 def main():
     common.say("собираю")
     common.build()
@@ -106,11 +135,12 @@ def main():
         check("видео с «флешки» в списке", bool(f), f and f"{f['frames']} кадров, {f['rpm']:.1f} об/мин, план {f.get('plan_revs')} об")
         fid = f["id"]
 
-        print("\n1. Печать с экрана ESP32 кнопками")
+        print("\n1. Калибровка и печать с экрана ESP32")
         time.sleep(max(0, 3.2 - 0))  # the boot screen leaves by itself after 2.6 s
+        check_calibration(b)
         b.keys("KEY OK", gap=0.2)  # Печать: the list comes from the Pi (ffprobe on a fresh library can take a while)
-        t_list = time.time()
-        while "PI > FL END" not in open(b.log.name).read() and time.time() - t_list < 30:
+        t_list = time.monotonic()
+        while "PI > FL END" not in open(b.log.name).read() and time.monotonic() - t_list < 30:
             time.sleep(0.2)
         time.sleep(0.8)
         b.keys("KEY OK", "KEY OK", gap=1.0)  # first video → ПЕЧАТЬ
@@ -125,11 +155,11 @@ def main():
         check("ответ «Как получилось?» с экрана записан", h.get("result") == "ok", str(h.get("result")))
 
         print("\n2. Печать со страницы: 3 оборота, проверка дозы")
-        t0 = time.time()
+        t0 = time.monotonic()
         r = b.api("/api/print", {"id": fid, "revs": 3, "delay_s": 0.5})
         check("страница запустила печать", r["ok"], r.get("error") or "")
         s = b.wait(lambda s: s["state"] in ("done", "error", "idle"), 40)
-        took = time.time() - t0
+        took = time.monotonic() - t0
         h = s["history"][-1]
         exp_flips = 3 * 5.0 * 60  # 3 turns x 5 s x 60 Hz
         check("ровно 3 оборота", s["state"] == "done" and h["revs"] == 3, f"{took:.1f} с с разгоном")
@@ -146,10 +176,10 @@ def main():
         b.api("/api/print", {"id": fid, "revs": 4, "delay_s": 0.5})
         b.wait(lambda s: s["state"] == "print", 30)
         time.sleep(1.5)
-        t_f = time.time()
+        t_f = time.monotonic()
         b.keys("FAULT freeze", gap=0)
         s = b.wait(lambda s: s["state"] in ("error", "done", "idle"), 6, step=0.05)
-        check("печать остановлена с ошибкой", s["state"] == "error", f"«{s['msg']}» через {time.time() - t_f:.1f} с")
+        check("печать остановлена с ошибкой", s["state"] == "error", f"«{s['msg']}» через {time.monotonic() - t_f:.1f} с")
         log = open(b.log.name).read()
         check("SpinProj сам погасил свет (угол перестал приходить)", "угол от ESP не приходит" in log)
         b.keys("FAULT ok", gap=1.5)
