@@ -67,7 +67,7 @@ enum Str {
   S_RECENT, S_NEXT, S_PREV, S_AGAIN, S_NO_RECENT, S_NO_JOB, S_REVISION, S_ARCHIVE, S_CONFIG_CHANGED, S_CANNOT_RPM,
   S_FIT_WIDTH, S_FIT_SHIFT, S_FIT_UNDO, S_FIT_MEMORY, S_FIT_OPENING, S_FIT_RESET, S_FIT_STORE,
   S_PINS, S_SEND, S_INSTALL, S_REBOOT_NOTE, S_SHUT_NOTE,
-  S_VIEWS, S_PROJECTIONS, S_FRAME, S_NO_FRAME, S_FRAME_WAIT,
+  S_VIEWS, S_PROJECTIONS, S_FRAME, S_NO_FRAME, S_FRAME_WAIT, S_SWEEP, S_SPILL,
   S_COUNT
 };
 
@@ -127,6 +127,7 @@ static constexpr const char* STR[2][S_COUNT] = {
         "Ширина", "Сдвиг", "Вернуть", "История калибровки", "При открытии", "Сброс", "Сохранить не удалось",
         "Пины платы", "Передать", "Обновить", "Связь прервётся на время", "Включать Pi придётся вручную",
         "Кадры", "Проекции", "Кадр", "Нет кадра", "Загружаю кадр…",
+        "За оборот", "Свет за краем колбы",
     },
     {
         "Print", "Connect", "Settings",
@@ -183,6 +184,7 @@ static constexpr const char* STR[2][S_COUNT] = {
         "Width", "Shift", "Recall", "Previous fits", "On entry", "Reset", "Could not save",
         "Board pins", "Send", "Update", "Briefly disconnects the printer", "Power cycle to start it again",
         "Frames", "Projections", "Frame", "Frame unavailable", "Loading frame…",
+        "One turn", "Light outside vial",
     },
 };
 

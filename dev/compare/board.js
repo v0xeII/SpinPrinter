@@ -22,9 +22,29 @@ function trialPlan(f,b={}) {
   const revs=b.revs||(exact(best)?best:near), rpm=b.rpm||exact(revs)||f.rpm;
   return {revs,rpm,factor,cap,need};
 }
+function markEdges(view) {
+  const {left,right,gray}=view;
+  let l=0,r=0;
+  if(left>=0 && right>left && right<=192) for(let i=0;i<gray.length;i++) if(gray[i]>=32) {
+    if(i%192<left-1) l++;
+    if(i%192>right) r++;
+  }
+  view.outside=Number(l>=3)+2*Number(r>=3);
+  return view;
+}
+function combineSamples(output,frame) {
+  if(!output) return {...frame,number:0,gray:frame.gray.slice()};
+  for(let i=0;i<output.gray.length;i++) output.gray[i]=Math.max(output.gray[i],frame.gray[i]);
+  return output;
+}
 // Orthographic line integrals of three tiny solids. Used by both simulated
 // controllers only; these intensity values are illustrations, never print data.
 function sampleProjection(model, sample, left, right) {
+  if(sample==="peak"){
+    let result=null;
+    for(let i=0;i<36;i++) result=combineSamples(result,sampleProjection(model,i,left,right));
+    return markEdges(result);
+  }
   const phi=sample*Math.PI/18, cs=Math.cos(phi), sn=Math.sin(phi);
   const gray=new Uint8Array(192*120);
   const l=Math.round(left*.15), r=Math.round(right*.15), mid=Math.round((l+r)/2);
@@ -51,7 +71,7 @@ function sampleProjection(model, sample, left, right) {
     }
     gray[(60+y)*192+mid+u]=Math.round(255*Math.pow(sum/68,.7));
   }
-  return {left:l,right:r,views:36,number:sample*10+1,total:360,gray};
+  return markEdges({left:l,right:r,views:36,number:sample*10+1,total:360,gray});
 }
 
 class VirtualBoard {
@@ -186,7 +206,7 @@ class VirtualBoard {
     this.send("SHAPE END");
   }
   projection(prefix,v) {
-    this.send(prefix+"BEGIN "+v.left+" "+v.right);
+    this.send(prefix+"BEGIN "+v.left+" "+v.right+(v.outside?" "+v.outside:""));
     let chunk="", n=0;
     for(let y=0;y<120;y+=2) for(let x=0;x<192;x+=2) {
       const i=y*192+x, g=v.gray;
@@ -222,13 +242,14 @@ class VirtualBoard {
         this.ticket = args[2];
         if (Number(verb)!==this.page || verb==="CLOSE") break;
         const prefix="VIEW "+args[2]+" ";
+        const sample=args[3]==="peak"?"peak":Number(args[3]);
         if (this.rows[+p]===this.own && this.film) {
           const current=()=>this.film===openedFilm && this.ticket===args[2] && boards.includes(this);
-          this.film.frame(+args[3],this.left,this.right,current)
+          this.film.frame(sample,this.left,this.right,current)
             .then(v=>{if(current()) this.projection(prefix,v);})
             .catch(()=>{if(current()) this.send(prefix+"ERROR");});
         } else {
-          this.projection(prefix, sampleProjection(this.rows[+p], +args[3], this.left, this.right));
+          this.projection(prefix, sampleProjection(this.rows[+p], sample, this.left, this.right));
         }
         break;
       }
@@ -306,7 +327,8 @@ class VirtualBoard {
     this.start(this.own,revs,100,3,rpm,skip);
   }
   scene(name) {
-    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
+    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", sweep:this.proposed?"oouou":"oo",
+      speed:"ooddo", settings:"ddo", projector:"ddodo",
       calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
       connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", pins:this.proposed?"ddoddddoddo":"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",

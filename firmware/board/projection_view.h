@@ -11,20 +11,26 @@ struct ProjectionView {
   uint8_t data[2][W * H / 2];
   int visible = 0, shown = -1, sample = 0, count = 0, total = 0;
   int ticket = 0, next = -1, left = -1, right = -1, pendingLeft, pendingRight;
+  int outside = 0, pendingOutside = 0;
   float due = 0;
   enum { QUEUED, LOADING, READY, FAILED } state = READY;
 
   void select(int i, float t) {
-    sample = (i + count) % count;
+    int slots = count + (count > 1);  // one detent left of the first frame shows the sweep
+    sample = (i + slots) % slots;
     ticket = ticket >= 2000000000 ? 1 : ticket + 1;
     state = shown == sample ? READY : QUEUED;
     next = -1;
+    pendingOutside = 0;
     due = t;
   }
+  bool peak() const { return sample == count; }
+  bool warning() const { return outside && state == READY; }
   void open(int frames, float t) {
     total = frames;
     count = frames < LIMIT ? frames : LIMIT;
     shown = -1;
+    outside = 0;
     select(0, t);
   }
   bool request(float now) {
@@ -50,14 +56,19 @@ struct ProjectionView {
       shown = sample;
       left = pendingLeft;
       right = pendingRight;
+      outside = pendingOutside;
       state = READY;
       return;
     }
     char extra;
-    if (sscanf(line, "BEGIN %d %d%c", &pendingLeft, &pendingRight, &extra) == 2) {
+    if (next < 0 && (sscanf(line, "BEGIN %d %d%c", &pendingLeft, &pendingRight, &extra) == 2 ||
+        (sscanf(line, "BEGIN %d %d %d%c", &pendingLeft, &pendingRight, &pendingOutside, &extra) == 3 &&
+         pendingOutside >= 0 && pendingOutside <= 3))) {
       next = 0;
-      if (!(pendingLeft >= 0 && pendingLeft < pendingRight && pendingRight <= W * 2))
+      if (!(pendingLeft >= 0 && pendingLeft < pendingRight && pendingRight <= W * 2)) {
         pendingLeft = pendingRight = -1;
+        pendingOutside = 0;
+      }
       return;
     }
     if (next < 0 || next >= CHUNKS || sscanf(line, "%d %n", &step, &n) != 1 || step != next ||

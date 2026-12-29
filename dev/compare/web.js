@@ -119,7 +119,7 @@
       case "/api/frame": {
         const f=files.find(v=>v.id===searchParams.get("id"));
         if(!f || f.revision!==searchParams.get("rev")) return json({error:"unavailable"},409);
-        const sample=Number(searchParams.get("sample"));
+        const value=searchParams.get("sample"), sample=value==="peak"?"peak":Number(value);
         const frame=f.revision===window.__local?.row.revision ? await localFrame(f,sample,savedFit) :
           sampleProjection(Number(f.revision.at(-1)),sample,savedFit.left,savedFit.right);
         if(!frame) return json({error:"unavailable"},409);

@@ -214,6 +214,14 @@ class SpinFilm {
   }
   async frame(sample,left,right,current=()=>true) {
     const {views,frames_per_rev:total,width,height}=this.row;
+    if(sample==="peak"){
+      let output=null;
+      for(let i=0;i<views;i++) {
+        const frame=await this.frame(i,left,right,current);
+        output=combineSamples(output,frame);
+      }
+      return markEdges(output);
+    }
     requireSpin(Number.isInteger(sample) && sample>=0 && sample<views);
     const index=Math.floor(sample*total/views);
     const work=this.queue.then(()=>current() && !this.abort.signal.aborted ? this.read(index) : null);
@@ -237,7 +245,7 @@ class SpinFilm {
         result.gray=adjusted;
       }
     }
-    return result;
+    return markEdges(result);
   }
 }
 

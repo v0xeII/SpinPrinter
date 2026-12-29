@@ -232,6 +232,7 @@ const screens = {
   ap:["Точка доступа","QR-код для входа в тестовую сеть находится в разделе подключения."],
   system:["Система","Версии, состояние Raspberry Pi и свободное место в памяти. Все данные тестовые."],
   pins:["Пины платы","Вид со стороны компонентов, USB-C сверху. Здесь выбран профиль «Шлейф». На принтере подписи зависят от активной распиновки."],
+  sweep:["За оборот","В каждой точке виден максимум яркости по выборке проекций. Янтарным отмечен свет за краями колбы. Это проверка по файлу."],
   error:["Ошибка","Пример сообщения, которое остаётся на экране до нажатия."]
 };
 let sceneName = "home", theme = "dark", english = false, linked = true, focused = 1, webVersion = "next";
@@ -380,7 +381,7 @@ function loadWeb() {
     .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
   const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail}:null;
   const local=JSON.stringify(picked).replaceAll("<","\\u003c");
-  const shim=sampleProjection.toString()+';'+trialPlan.toString()+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
+  const shim=[sampleProjection,markEdges,combineSamples,trialPlan].join(";")+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
     decoder.decode(decode64("@@WEB_DEMO@@"));
   $("web").querySelector("iframe").srcdoc=page.replace("<head>",() => "<head><script>"+shim+"<\/script>");
 }

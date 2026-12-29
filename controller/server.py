@@ -1126,6 +1126,7 @@ class FramePreview:
         self.indices = [i * total // n for i in range(n)]
         self.cv = threading.Condition()
         self.frames = []
+        self.peak = None
         self.closed = self.finished = False
         self.proc = None
         threading.Thread(target=self._decode, name="frame-preview", daemon=True).start()
@@ -1183,7 +1184,13 @@ class FramePreview:
             while not self.closed:
                 if obsolete and obsolete():
                     break
-                if index < len(self.frames):
+                if index == "peak":
+                    if len(self.frames) == len(self.indices):
+                        if self.peak is None:
+                            # A maximum projection, not cumulative dose. Never show a partial turn.
+                            self.peak = bytes(map(max, zip(*self.frames)))
+                        return self.peak
+                elif index < len(self.frames):
                     return self.frames[index]
                 if self.finished or time.monotonic() >= end:
                     break
@@ -1202,11 +1209,29 @@ class FramePreview:
         return b"".join(gray[i + d:i + w] + pad for i in range(0, len(gray), w))
 
     @classmethod
+    def outside(cls, gray, left, right):
+        """Which side has bright samples past the guides? Ignore the resampling boundary
+        and isolated compression noise. This only describes the small preview."""
+        if not 0 <= left < right <= cls.W:
+            return 0
+        def bright(a, b):
+            if a >= b:
+                return False
+            n = 0
+            for y in range(0, len(gray), cls.W):
+                n += sum(p >= 32 for p in gray[y+a:y+b])
+                if n >= 3:
+                    return True
+            return False
+        return int(bright(0, left-1)) + 2 * int(bright(right+1, cls.W))
+
+    @classmethod
     def lines(cls, ticket, view):
         # 2x2 area average -> 96x60 at four bits. Exactly 45 chunks of 128
         # hex digits fit the board's 160-byte lines and 48-entry UI queue.
         g, w = view["gray"], cls.W
-        yield f"VIEW {ticket} BEGIN {view['left']} {view['right']}"
+        side = f" {view['outside']}" if view.get("outside") else ""
+        yield f"VIEW {ticket} BEGIN {view['left']} {view['right']}{side}"
         palette = "0123456789abcdef"
         pixels = "".join(palette[(g[i] + g[i + 1] + g[i + w] + g[i + w + 1] + 34) // 68]
                          for y in range(0, cls.H, 2) for i in range(y * w, y * w + w, 2))
@@ -2697,7 +2722,7 @@ class Printer:
             return None
         f, path, stamp = source
         count = self.frame_count(f)
-        if not 0 <= sample < min(count, FramePreview.LIMIT):
+        if not count or (sample != "peak" and not (isinstance(sample, int) and 0 <= sample < min(count, FramePreview.LIMIT))):
             return None
         key = (fid, revision, stamp)
         with self.lock:
@@ -2725,8 +2750,10 @@ class Printer:
                 if self.settings["calibrated"] and 0 <= l < r <= self.pw:
                     margin = (preview.W - self.pw * scale) / 2
                     left, right = round(margin + l * scale), round(margin + r * scale)
-        return dict(total=count, number=preview.indices[sample] + 1, views=len(preview.indices),
-                    left=left, right=right, gray=preview.shifted(gray, shift))
+        gray = preview.shifted(gray, shift)
+        return dict(total=count, number=0 if sample == "peak" else preview.indices[sample] + 1,
+                    views=len(preview.indices), left=left, right=right, gray=gray,
+                    outside=preview.outside(gray, left, right))
 
     def _view_request(self, args):
         # Only the newest detent matters. Never run the decoder, wait for a
@@ -2735,9 +2762,12 @@ class Printer:
             with self.view_lock:
                 self.view_ticket = None
             return
-        if len(args) != 4 or not all(re.fullmatch(r"[0-9]{1,10}", x) for x in args):
+        if len(args) != 4 or not all(re.fullmatch(r"[0-9]{1,10}", x) for x in args[:3]):
             return
-        gen, i, ticket, sample = map(int, args)
+        if not re.fullmatch(r"[0-9]{1,2}|peak", args[3]):
+            return
+        gen, i, ticket = map(int, args[:3])
+        sample = "peak" if args[3] == "peak" else int(args[3])
         if (gen != self.list_generation or i >= len(self.list_selection) or not self.list_selection[i]
                 or self.controls_busy() or self.motor_requested):
             self.esp.send(f"VIEW {ticket} ERROR")
@@ -4224,6 +4254,14 @@ class Handler(BaseHTTPRequestHandler):
     app = None  # set in main()
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # A browser can cancel a pending frame or abandon an HTTP/1.1 keep-alive
+            # socket when switching views. Don't log it as a printer fault.
+            self.close_connection = True
+
     def log_message(self, fmt, *args):
         pass
 
@@ -4320,9 +4358,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(a.printer.panel_files() if panel else a.printer.annotate(a.lib.list()))
         if u.path == "/api/frame":
             sample = q.get("sample", [""])[0]
-            if not re.fullmatch(r"[0-9]{1,2}", sample):
+            if not re.fullmatch(r"[0-9]{1,2}|peak", sample):
                 return self._json({"error": "sample"}, 400)
-            view = a.printer.frame(q.get("id", [""])[0], q.get("rev", [""])[0], int(sample))
+            view = a.printer.frame(q.get("id", [""])[0], q.get("rev", [""])[0],
+                                   sample if sample == "peak" else int(sample))
             if not view:
                 return self._json({"error": "unavailable"}, 409)
             view["gray"] = base64.b64encode(view["gray"]).decode("ascii")

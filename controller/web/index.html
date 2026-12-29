@@ -256,8 +256,10 @@ body:has(.sheet.open){overflow:hidden}
 #filmMessage{position:absolute;text-align:center;padding:12px}
 #film .section-head{min-height:44px;margin:6px 0 0;gap:6px;flex-wrap:wrap}
 #counter{font-size:15px;font-variant-numeric:tabular-nums}
-#film .actions{padding-top:10px}
+#film .actions{padding-top:10px;flex-wrap:wrap}
 #film .actions .back{margin-left:auto}
+#film #sweep[aria-pressed=true]{border-color:var(--pink);color:var(--pink);background:var(--tint)}
+#spill{position:absolute;bottom:8px;left:8px;padding:4px 8px;font-size:13px;border-radius:4px;background:#1f170c;color:#ffca76}
 .box .meta,.box .plan{font-size:14px;margin-top:3px;overflow-wrap:anywhere}
 #shPv{width:82px;height:82px;object-fit:contain;flex:none;border-radius:9px}
 .box h2{line-height:1.22}
@@ -618,6 +620,7 @@ body:has(.sheet.open){overflow:hidden}
       <div class="viewer">
         <canvas id="frameCanvas" width="192" height="120" data-label="showFrames" hidden></canvas>
         <span id="edgeGuide" hidden></span><span id="filmMessage" role="status"></span>
+        <span id="spill" role="status" hidden></span>
       </div>
       <div class="section-head">
         <output id="counter" for="seek"></output>
@@ -625,6 +628,7 @@ body:has(.sheet.open){overflow:hidden}
       </div>
       <input id="seek" type="range" min="0" max="35" step="1" value="0" data-label="showFrames">
       <div class="row actions">
+        <button id="sweep" class="ghost" aria-pressed="false" data-i="sweep"></button>
         <button id="retryFrame" class="ghost" data-i="retry" hidden></button>
         <button class="ghost back" id="frameBack" data-i="back"></button>
       </div>
@@ -741,6 +745,11 @@ const I18N = {
     "driver": "Драйвер",
     "pinError": "Не удалось получить распиновку ESP32-C3",
     "showFrames": "Посмотреть проекции",
+    "sweep": "За оборот",
+    "samples": "В выборке",
+    "spillLeft": "Свет за левым краем",
+    "spillRight": "Свет за правым краем",
+    "spillBoth": "Свет за обоими краями",
     "edges": "Края колбы",
     "frame": "Кадр",
     "frameError": "Не удалось получить кадр",
@@ -957,6 +966,11 @@ const I18N = {
     "driver": "Driver",
     "pinError": "Board wiring unavailable",
     "showFrames": "View projections",
+    "sweep": "One turn",
+    "samples": "Samples",
+    "spillLeft": "Light past left edge",
+    "spillRight": "Light past right edge",
+    "spillBoth": "Light past both edges",
     "edges": "Vial edges",
     "frame": "Frame",
     "frameError": "Frame unavailable",
@@ -1491,6 +1505,9 @@ function toggleFilm(open){
     $("seek").max=original.views-1;
     $("seek").value=0;
     $("seek").disabled=original.views<2;
+    $("sweep").hidden=original.views<2;
+    $("sweep").setAttribute("aria-pressed","false");
+    $("spill").hidden=true;
     $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=true;
     $("guide").setAttribute("aria-pressed","true");
     readFrame();
@@ -1501,7 +1518,8 @@ function toggleFilm(open){
 }
 async function readFrame(){
   clearFilm();
-  const request=filmRequest=new AbortController(), i=+$("seek").value;
+  const sweep=$("sweep").getAttribute("aria-pressed")==="true";
+  const request=filmRequest=new AbortController(), i=sweep?"peak":+$("seek").value;
   const timer=setTimeout(()=>request.abort(),28000);
   $("counter").textContent=$("frameCanvas").hidden?"":t("loading");
   $("filmMessage").textContent=$("frameCanvas").hidden?t("loading"):"";
@@ -1510,12 +1528,16 @@ async function readFrame(){
     const path="/api/frame?"+new URLSearchParams({id:sel,rev:original.revision,sample:i});
     const v=await api(path,null,"GET",request.signal);
     if(request!==filmRequest) return;
-    if(v.error || v.views!==original.views || !v.number || v.number>v.total) throw new Error();
+    if(v.error || v.views!==original.views || (sweep?v.number!==0:!v.number || v.number>v.total)) throw new Error();
     const raw=atob(v.gray), canvas=$("frameCanvas"), ctx=canvas.getContext("2d");
     if(raw.length!==canvas.width*canvas.height) throw new Error();
     const frame=ctx.createImageData(canvas.width,canvas.height), dest=frame.data;
     for(let n=0;n<raw.length;n++){
-      dest[4*n]=dest[4*n+1]=dest[4*n+2]=raw.charCodeAt(n);
+      const x=n%canvas.width, gray=raw.charCodeAt(n);
+      const beyond=((v.outside&1) && x<v.left)||((v.outside&2) && x>=v.right);
+      dest[4*n]=gray;
+      dest[4*n+1]=beyond?gray*2/3:gray;
+      dest[4*n+2]=beyond?gray/4:gray;
       dest[4*n+3]=255;
     }
     ctx.putImageData(frame,0,0);
@@ -1525,12 +1547,17 @@ async function readFrame(){
     marks.hidden=$("guide").hidden || $("guide").getAttribute("aria-pressed")!=="true";
     marks.style.left=v.left*100/canvas.width+"%";
     marks.style.right=(canvas.width-v.right)*100/canvas.width+"%";
+    marks.style.borderLeftColor=v.outside&1?"#ffca76":"";
+    marks.style.borderRightColor=v.outside&2?"#ffca76":"";
+    $("spill").hidden=!v.outside;
+    $("spill").textContent=v.outside?t(["","spillLeft","spillRight","spillBoth"][v.outside]):"";
     $("filmMessage").textContent="";
-    $("counter").textContent=t("frame")+" "+v.number+" / "+v.total;
+    $("counter").textContent=sweep?t("samples")+" · "+v.views:t("frame")+" "+v.number+" / "+v.total;
     $("seek").setAttribute("aria-valuetext",$("counter").textContent);
   }catch(e){
     if(request!==filmRequest) return;
     $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=true;
+    $("spill").hidden=true;
     $("filmMessage").textContent=t("frameError");
     $("counter").textContent="";
     $("retryFrame").hidden=false;
@@ -1539,8 +1566,13 @@ async function readFrame(){
 $("shFrames").onclick=()=>toggleFilm(true);
 $("frameBack").onclick=()=>toggleFilm(false);
 $("retryFrame").onclick=()=>readFrame();
+$("sweep").onclick=()=>{
+  $("sweep").setAttribute("aria-pressed",$("sweep").getAttribute("aria-pressed")!=="true");
+  readFrame();
+};
 $("seek").oninput=()=>{
   clearFilm();
+  $("sweep").setAttribute("aria-pressed","false");
   $("counter").textContent=t("loading");
   $("seek").removeAttribute("aria-valuetext");
   filmTimer=setTimeout(readFrame,100);

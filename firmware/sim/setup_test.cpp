@@ -825,8 +825,10 @@ static void viewProjection() {
   ui_line("VIEW 4 ERROR", nowMs);
   assert(selected == steadyFrame("Back from preview"));
   keys({K_OK, K_UP});
-  assert(events.size() == 2 && events.back() == "EV VIEW 105 0 6 35");
+  assert(events.size() == 2 && events.back() == "EV VIEW 105 0 6 peak");
   events.clear();
+  keys({K_UP});
+  EXPECT("EV VIEW 105 0 7 35");
   keys({K_OK});
   EXPECT("EV VIEW CLOSE");
   keys({K_DOWN, K_OK});
