@@ -236,12 +236,10 @@ const screens = {
   connect:["Подключение","На экране тестовые адреса и QR-коды. Реальное подключение к Wi-Fi здесь не выполняется."],
   settings:["Настройки","В разделе «Экран и ввод» можно изменить направление ручки и режим двойного нажатия."],
   speed:["Скорость печати","Скорость, длительность и число оборотов меняются вместе, если в файле есть расчёт слайсера."],
-  calibration:["Калибровка","Фокус, границы, центровка и проверка биения. Все действия выполняются внутри эмулятора."],
+  projector:["Проектор","Фокус, подгонка под колбу, коллимация, биение и экспозиция собраны в одном меню."],
   focus:["Фокус","В центре и у краёв видны полосы в двух направлениях. В эмуляторе показан фрагмент мишени."],
-  center:["Центровка","Линия показывает ось выбранного поля."],
   collimation:["Параллельность","Рамка с контрольными делениями для сравнения размеров на разных расстояниях."],
   runout:["Биение","Здесь колба неподвижна. На установке мишень помогает заметить смещение стенок при вращении."],
-  width:["Ширина колбы","Обе границы двигаются симметрично. Центральная ось остаётся на месте."],
   memory:["История калибровки","При прокрутке сразу видна пробная проекция. «Назад» возвращает предыдущие границы. Новая калибровка записывается после нажатия «Сохранить»."],
   motor:["Скорость мотора","Кнопка «Назад» возвращает предыдущее значение. Видно, сколько секунд занимает оборот."],
   detail:["Параметры задания","На втором экране печати видны расчётные параметры и силуэт детали из файла."],
@@ -252,14 +250,17 @@ const screens = {
   warmup:["Прогрев","Ожидание перед засветкой. В этом примере таймер остановлен."],
   preparing:["Подготовка кадров","Плеер ещё распаковывает кадры. Пока он не подтвердит готовность всего оборота, проектор остаётся тёмным."],
   input:["Экран и ввод","По умолчанию двойное нажатие возвращает назад. Без него кнопка реагирует сразу после отпускания."],
-  wifi:["Выбор сети","Сети придуманы для примера. Настоящий пароль не нужен."],
+  wifi:["Выбор сети","В новой версии обе платы используют выбранную сеть. В эмуляторе подключения тестовые, настоящий пароль не нужен."],
+  password:["Пароль Wi-Fi","Одна сеть для ESP32 и Raspberry Pi. В эмуляторе используется тестовый пароль."],
   ap:["Точка доступа","QR-код для входа в тестовую сеть находится в разделе подключения."],
   system:["Система","Версии, состояние Raspberry Pi и свободное место в памяти. Все данные тестовые."],
   pins:["Пины платы","Вид со стороны компонентов, USB-C сверху. Здесь выбран профиль «Шлейф». На принтере подписи зависят от активной распиновки."],
   sweep:["За оборот","В каждой точке виден максимум яркости по выборке проекций. Янтарным отмечен свет за краями колбы. Это проверка по файлу."],
   error:["Ошибка","Пример сообщения, которое остаётся на экране до нажатия."]
 };
-let sceneName = "home", theme = "dark", english = false, linked = true, focused = 1, webVersion = "next";
+const entry=location.hash.slice(1);
+const panelEntry=["web-projector","web-fit","web-settings","web-log"].includes(entry)?entry.slice(4):"";
+let sceneName = Object.hasOwn(screens,entry)?entry:"home", theme = "dark", english = false, linked = true, focused = 1, webVersion = "next";
 let boards = [], tick = 0, lastKey = 0, frameRequest = 0;
 let openedFilm = null, importToken=0;
 const panels = Array.from(document.querySelectorAll(".pair section"));
@@ -411,12 +412,16 @@ function mountWeb(srcdoc) {
 function loadWeb() {
   webSequence++;
   const page=decoder.decode(decode64(webCode[webVersion]))
+    // A deep link into Fit has no user gesture inside the sandboxed iframe.
+    // Keep keyboard focus in the viewer until the user enters the panel.
+    .replace('if(!fitError) $(fit?', 'if(!fitError && document.hasFocus()) $(fit?')
     .replace(/^const thumbSrc=.*;$/m, 'const thumbSrc=f=>window.__demoThumb(encodeURIComponent(f.id));')
     .replaceAll('/api/thumb?id=${n}&v=${f.size}', () => '${window.__demoThumb(n)}')
     .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
   const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail,session:webSequence}:null;
   const local=JSON.stringify(picked).replaceAll("<","\\u003c");
   const shim=[sampleProjection,markEdges,combineSamples,trialPlan].join(";")+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
+    'window.__entry='+JSON.stringify(!openedFilm && $("webState").value==="ready"?panelEntry:"")+';'+
     decoder.decode(decode64("@@WEB_DEMO@@"));
   mountWeb(page.replace("<head>",() => "<head><script>"+shim+"<\/script>"));
 }
@@ -530,7 +535,7 @@ window.addEventListener("message",async event=>{
   if(current()) target.postMessage({...key,action:"frameResult",frame},"*");
 });
 refresh();
-if ((location.hash || "#"+document.body.dataset.start)==="#web") showTab(true);
+if (panelEntry || (entry || document.body.dataset.start)==="web") showTab(true);
 </script>
 </body>
 </html>

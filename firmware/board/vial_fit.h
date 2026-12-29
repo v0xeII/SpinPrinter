@@ -5,7 +5,7 @@
 #include <string.h>
 
 struct VialFit {
-  enum Control { LEFT_EDGE, RIGHT_EDGE, WIDTH, SHIFT, RECALL, SAVE, COUNT };
+  enum Control { LEFT_EDGE, RIGHT_EDGE, RECALL, SAVE, COUNT };
   struct Bounds { int left, right; };
   struct Entry { Bounds bounds; char date[12]; };
   static constexpr int MIN_PREVIEW = 20;
@@ -54,18 +54,6 @@ struct VialFit {
       case RIGHT_EDGE:
         set({left, limit(right + move, left + MIN_PREVIEW, width)});
         break;
-      case WIDTH: {
-        // One step moves both rails. Stop at the first wall to keep the axis fixed.
-        int maxGrow = left < width - right ? left : width - right;
-        int grow = limit(move, -(right - left - MIN_PREVIEW) / 2, maxGrow);
-        set({left - grow, right + grow});
-        break;
-      }
-      case SHIFT: {
-        int shift = limit(move, -left, width - right);
-        set({left + shift, right + shift});
-        break;
-      }
     }
   }
 };

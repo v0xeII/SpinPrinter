@@ -2698,10 +2698,28 @@ class Wifi(Tmp):
         self.assertFalse(self.pr.wifi_busy)
         return self.pr.esp.sent.copy()
 
-    def scan(self, rows):
+    def scan(self, rows, target=None):
         self.run.side_effect = [self.result("eth0:ethernet:connected\nwlan0:wifi:connected\nwlan1:wifi:disconnected\n"),
                                 self.result(rows)]
-        return self.event("SCAN")
+        return self.event("SCAN" + (" " + target.encode().hex() if target is not None else ""))
+
+    def test_screen_selection_outside_strongest_sixteen(self):
+        target = "Моя: сеть 2.4"
+        rows = "".join(self.row(f"Lab {i}", 95-i) for i in range(32))
+        rows += self.row(target + "a", 97) + self.row(target, 27) + self.row(target, 19, active="yes")
+        self.assertEqual(self.scan(rows, target), ["WIFI BEGIN", f"WIFI AP 0 27 1 1 {target}", "WIFI END"])
+        self.assertEqual(self.scan(rows + self.row(target, 31, ""), target)[1], f"WIFI AP 0 31 2 1 {target}")
+        self.assertEqual(self.event("JOIN 0 -"), ["WIFI ERROR UNSUPPORTED"])
+        self.assertEqual(self.scan(rows, target.upper()), ["WIFI BEGIN", "WIFI END"])
+        self.assertEqual(self.event("JOIN 0 -"), ["WIFI ERROR STALE"])
+
+    def test_invalid_target_clears_previous_network_list(self):
+        self.scan(self.row("Guest", security=""))
+        with mock.patch.object(server, "_nmcli") as nmcli:
+            for value in ("0", "gg", "ff", "00", "20", "0a", "66"*33):
+                self.assertEqual(self.event("SCAN " + value), ["WIFI ERROR STALE"])
+                self.assertEqual(self.event("JOIN 0 -"), ["WIFI ERROR STALE"])
+            nmcli.assert_not_called()
 
     def test_scan_strongest_duplicate_security_and_utf8(self):
         rows = (self.row("Дом: 1\\2", 53, "WPA2 WPA3", "yes") + self.row("Дом: 1\\2", 91)

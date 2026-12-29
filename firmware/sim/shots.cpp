@@ -71,12 +71,12 @@ static void hSend(const char* l) {
     pending.push_back("VIAL 1280 604 924 18.12 20:03");
   }
   else if (!strcmp(l, "EV FIT CANCEL")) pending.push_back("FIT END");
-  else if (!strcmp(l, "EV WIFI SCAN")) {
+  else if (!strncmp(l, "EV WIFI SCAN", 12)) {
     pending.push_back("WIFI BEGIN");
-    pending.push_back("WIFI AP 0 95 1 1 SpinSlicer-5G");
-    pending.push_back("WIFI AP 1 83 1 0 Workshop");
+    pending.push_back("WIFI AP 0 95 1 1 Workshop");
+    pending.push_back("WIFI AP 1 83 1 0 Studio");
     pending.push_back("WIFI AP 2 65 0 0 Guest");
-    pending.push_back("WIFI AP 3 48 3 0 Studio");
+    pending.push_back("WIFI AP 3 48 3 0 Home");
     pending.push_back("WIFI END");
   }
 }
@@ -169,11 +169,12 @@ int main(int argc, char** argv) {
     ui_radio_reply("END");
   };
   hal.joinWifi = [](const char*, int, const char*) {};
+  hal.shareWifi = [](const char*, int, char*) { return false; };
   ui_init(hal, s, 0);
   ui_station("Workshop", "192.168.1.54", true);
   line("URL http://192.168.1.42");
   line("HOST spinprinter.local");
-  line("NET SpinSlicer-5G");
+  line("NET Workshop");
   line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2");
   frames(1300);
   shot("boot");
@@ -269,15 +270,13 @@ int main(int argc, char** argv) {
   key(K_DOWN, 200);
   key(K_OK, 1000);
   shot("projector");
-  key(K_DOWN);
+  key(K_UP); key(K_UP);  // Back -> Exposure
   key(K_OK, 600);
   for (int i = 0; i < 5; ++i) key(K_DOWN, 150);
   frames(600);
   shot("exposure");
   key(K_BACK, 600);
-  key(K_UP);
-  key(K_OK, 1000);
-  shot("calibration");
+  key(K_DOWN); key(K_DOWN);  // Back -> Focus
   key(K_OK, 750);
   shot("focus");
   key(K_OK);
@@ -288,20 +287,13 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 10; ++i) key(K_UP, 80);
   shot("edge");
   key(K_OK);
-  key(K_DOWN); key(K_DOWN); key(K_OK);
+  key(K_DOWN); key(K_OK);
   for (int i = 0; i < 10; ++i) key(K_DOWN, 80);
-  shot("width");
-  key(K_OK); key(K_DOWN); key(K_OK);
-  for (int i = 0; i < 10; ++i) key(K_DOWN, 80);
-  shot("shift");
+  shot("right_edge");
   key(K_OK); key(K_DOWN); key(K_OK); key(K_DOWN);
   shot("fit_memory");
   key(K_OK); key(K_DOWN);
   shot("fit_save");
-  key(K_BACK);
-  key(K_DOWN);
-  key(K_OK, 750);
-  shot("centering");
   key(K_BACK);
   key(K_DOWN);
   key(K_OK, 750);
@@ -313,7 +305,6 @@ int main(int argc, char** argv) {
   key(K_OK, 1800);
   shot("runout_turn");
   key(K_BACK);
-  key(K_BACK, 900);
   key(K_BACK, 900);
   key(K_DOWN, 200);
   key(K_OK, 1000);  // Экран: the theme on top
@@ -413,7 +404,6 @@ int main(int argc, char** argv) {
   key(K_OK);
   for (int i = 0; i < 4; i++) key(K_DOWN);
   key(K_OK);
-  key(K_DOWN);
   key(K_DOWN);
   key(K_OK, 700);
   shot("pins");

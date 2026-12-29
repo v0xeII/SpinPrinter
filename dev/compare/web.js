@@ -122,6 +122,14 @@
       }
     }
     source?.onmessage?.({data:JSON.stringify(status)});
+    // Links from the offline screenshot comparison open the corresponding controls.
+    const entry=window.__entry;
+    if(entry && source?.onmessage) {
+      window.__entry="";
+      const tab=entry==="fit"?"projector":entry;
+      document.querySelector('[data-tab="'+tab+'"]')?.click();
+      if(entry==="fit") document.getElementById("fitStart")?.click();
+    }
   }
   window.EventSource=class {
     constructor(){source=this;setTimeout(emit,1);this.timer=setInterval(emit,450);}

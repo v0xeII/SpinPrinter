@@ -27,6 +27,33 @@ class ScreenEvents(Tmp):
         self.p.send_list(0)
         return f"RUN {self.p.list_generation} 0 1 100 0 auto end"
 
+    def test_incomplete_screen_question_never_authorizes_a_print(self):
+        p = self.p
+        p.ask_warnings = mock.Mock(return_value=["Проверьте колбу"])
+        for resend in (False, True):
+            for fail_prefix in ("ASK ", "ASKW "):
+                with self.subTest(resend=resend, fail_prefix=fail_prefix):
+                    if resend:
+                        self.assertIsNone(p.ask(self.fid))
+                    send = p.esp.send
+
+                    def interrupt(line):
+                        if line.startswith(fail_prefix) and line != "ASK END":
+                            return False
+                        return send(line)
+
+                    p.esp.sent.clear()
+                    with mock.patch.object(p.esp, "send", side_effect=interrupt):
+                        if resend:
+                            p.ask_again()
+                        else:
+                            self.assertEqual(p.ask(self.fid), p.NO_SCREEN)
+                    self.assertEqual(p.request_view()["state"], "error")
+                    self.assertEqual(p.esp.sent[-1], "ASK END")
+                    p.on_esp_event("GO")
+                    self.assertIsNone(p.job)
+                    self.worker.assert_not_called()
+
     @mock.patch.object(server.time, "monotonic", new=lambda: 60.)
     def test_expired_screen_commands_cannot_start(self):
         p = self.p

@@ -284,15 +284,14 @@ static void backButton() {
   EXPECT("EV EXPOSURE GET");
   ui_line("EXPOSURE 100", nowMs);
   const auto projector = steadyFrame("Projector");
-  assert(!ui_back_hit(32, 13) && !ui_back_hit(32, 75) && ui_back_hit(32, 105));
+  assert(!ui_back_hit(32, 13) && !ui_back_hit(32, 75) && ui_back_hit(32, 195));
   keys({K_UP});
   const auto back = steadyFrame("Back selected");
   assert(projector != back);
   keys({K_DOWN});
   assert(projector == steadyFrame("Projector selection restored"));
-  keys({K_OK, K_UP, K_OK});  // Calibration -> Back
-  assert(projector == steadyFrame("Projector after Calibration"));
-  keys({K_DOWN, K_DOWN});  // Calibration -> Exposure -> Back
+  keys({K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_DOWN});  // Focus through Exposure, then Back
+  EXPECT(nullptr);  // moving through the menu never turns on a target
   assert(back == steadyFrame("Back after Exposure"));
   keys({K_OK, K_OK});  // Settings remembers Projector
   EXPECT("EV EXPOSURE GET");
@@ -301,7 +300,7 @@ static void backButton() {
   for (bool update : {false, true}) {
     ui_line(update ? "FW 0.8.15 usb" : "FW -", nowMs);
     keys({K_OK});  // the first selectable row is Check updates, below the facts
-    for (int i = 0; i < (update ? 6 : 5); ++i) keys({K_DOWN});
+    for (int i = 0; i < (update ? 5 : 4); ++i) keys({K_DOWN});
     frames(800);
     assert(visibleBackRow());
     ui_line(update ? "FW -" : "FW 0.8.15 usb", nowMs);  // the optional row moves mid-selection
@@ -424,7 +423,7 @@ static void projectorSettings() {
   EXPECT("EV EXPOSURE GET");
   ui_line("EXPOSURE 100", nowMs);
   frames(320);
-  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // discard 101%, stay on Exposure
+  keys({K_UP, K_UP, K_OK, K_DOWN, K_BACK});  // discard 101%, stay on Exposure
   EXPECT(nullptr);
   keys({K_OK, K_DOWN, K_OK});
   EXPECT("EV EXPOSURE SET 101.00");
@@ -470,7 +469,7 @@ static void fitLimits() {
       for (int end : {start + 20, w - 1, w}) {
         if (end < start + 20) continue;
         assert(v.begin(w, start, end));
-        for (int sel = VialFit::LEFT_EDGE; sel <= VialFit::SHIFT; ++sel) {
+        for (int sel = VialFit::LEFT_EDGE; sel <= VialFit::RIGHT_EDGE; ++sel) {
           v.sel = sel;
           for (int move : {-1, 5, 16, -10000, 10000, 1, -1, -16, -5, 1}) {
             int l = v.left, r = v.right;
@@ -478,8 +477,6 @@ static void fitLimits() {
             v.step(move);
             assert(v.left >= 0 && v.right <= w && v.right - v.left >= 20);
             assert(v.dirty == (l != v.left || r != v.right));
-            if (sel == VialFit::WIDTH) assert(v.left + v.right == l + r);
-            if (sel == VialFit::SHIFT) assert(v.right - v.left == r - l);
             if (sel == VialFit::LEFT_EDGE) assert(v.right == r);
             if (sel == VialFit::RIGHT_EDGE) assert(v.left == l);
           }
@@ -492,7 +489,7 @@ static void fitLimits() {
 }
 
 static void fitVial() {
-  keys({K_UP, K_OK});  // Exposure -> Calibration
+  keys({K_DOWN, K_DOWN});  // Exposure -> Back -> Focus
   EXPECT(nullptr);     // no light or movement on entry
   keys({K_OK});
   EXPECT("EV OPTICS START focus");
@@ -500,7 +497,7 @@ static void fitVial() {
   keys({K_OK});
   EXPECT("EV OPTICS STOP");
   ui_line("OPTICS END", nowMs);
-  keys({K_DOWN, K_OK});  // second item in Calibration: fit to vial
+  keys({K_DOWN, K_OK});  // second item in Projector: fit to vial
   EXPECT("EV FIT START");
   ui_line("FIT 1280 440 840", nowMs);
   keys({K_OK, K_DOWN});
@@ -529,11 +526,9 @@ static void fitVial() {
   ui_line("VIAL 1280 10 60 02.01 00:01", nowMs);    // too narrow to save
   ui_line("VIAL 1280 12 360 wrong", nowMs);
   ui_line("VIAL 1280 12 400 03.01 12:40", nowMs);
-  keys({K_DOWN, K_DOWN, K_OK, K_DOWN});  // symmetric resize, keep the half-pixel axis
-  EXPECT("EV FIT PREVIEW 439 842");
-  keys({K_BACK});
-  EXPECT("EV FIT PREVIEW 440 841");
-  keys({K_DOWN, K_OK, K_UP, K_OK});  // translate an odd width intact
+  keys({K_OK, K_UP, K_OK});  // left edge
+  EXPECT("EV FIT PREVIEW 439 841");
+  keys({K_DOWN, K_OK, K_UP, K_OK});  // right edge
   EXPECT("EV FIT PREVIEW 439 840");
   keys({K_DOWN, K_OK, K_UP, K_OK});  // Back from memory leaves the fit active
   EXPECT(nullptr);
@@ -568,12 +563,6 @@ static void fitVial() {
 }
 
 static void calibration() {
-  keys({K_DOWN, K_OK});
-  EXPECT("EV OPTICS START center");
-  ui_line("OPTICS START center", nowMs);
-  keys({K_BACK});
-  EXPECT("EV OPTICS STOP");
-  ui_line("OPTICS END", nowMs);
   keys({K_DOWN, K_OK});
   EXPECT("EV OPTICS START collimation");
   ui_line("OPTICS ERROR", nowMs);
@@ -633,35 +622,33 @@ static void calibration() {
   ui_line("PING", nowMs);
   frames(400);
 
-  // Start turning the dial as soon as Calibration slides back into Projector.
+  // Exposure follows the last calibration target directly.
   ui_line("EXPOSURE 100", nowMs);
-  ui_key(K_BACK, nowMs);
   frames(32);
   keys({K_DOWN, K_OK, K_DOWN, K_OK});
   EXPECT("EV EXPOSURE SET 101.00");
   ui_line("EXPOSURE SAVED 101", nowMs);
 }
 
+static bool showActive, fullList;
+static int localScans, localJoins, sharedKeys;
 static void wifiScan() {
-  keys({K_OK});  // connection screen -> networks
-  EXPECT("EV WIFI SCAN");
-  ui_line("WIFI BEGIN", nowMs);
-  ui_line("WIFI AP 0 82 1 0 Тестовая сеть", nowMs);
-  ui_line("WIFI AP 1 69 0 0 Guest network", nowMs);
-  ui_line("WIFI AP 2 50 2 0 Enterprise", nowMs);
-  ui_line("WIFI END", nowMs);
-  frames(160);
+  int before = localScans;
+  keys({K_OK});  // the single Wi-Fi button always scans on the ESP first
+  assert(localScans == before + 1);
   EXPECT(nullptr);
 }
 
 static void wifiSetup() {
-  keys({K_BACK, K_BACK, K_UP, K_OK, K_DOWN});  // choose Raspberry Pi fallback
+  fullList = true;
+  keys({K_BACK, K_BACK, K_UP, K_OK});  // Settings -> Connection
+  ui_line("SYS ip=- wifi=- ver=0.8.12", nowMs);
   EXPECT(nullptr);
   wifiScan();
   assert(ui_back_hit(32, 182) && !ui_back_hit(32, 13));  // after three networks and Refresh
   keys({K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
   EXPECT(nullptr);
-  assert(ui_back_hit(276, 200));  // the last action next to Wi-Fi Pi
+  assert(ui_back_hit(276, 200));  // the last action next to Wi-Fi
   wifiScan();
 
   keys({K_OK});  // protected network, cursor starts on '1'
@@ -672,7 +659,7 @@ static void wifiSetup() {
   keys({K_DOWN, K_OK, K_UP, K_OK, K_DOWN, K_OK});  // Back: password -> networks -> QR -> home
   EXPECT(nullptr);
 
-  keys({K_OK, K_DOWN});
+  keys({K_OK});
   wifiScan();
   keys({K_OK});
   for (int i = 0; i < 7; ++i) keys({K_OK});
@@ -683,10 +670,19 @@ static void wifiSetup() {
   for (int i = 0; i < 8; ++i) keys({K_DOWN});  // z -> Connect (43)
   EXPECT(nullptr);
   keys({K_OK});
-  EXPECT("EV WIFI JOIN 0 313131313131317a");  // seven '1's and 'z', no cancelled or erased input
+  EXPECT(nullptr);
   assert(!ui_back_hit(278, 215));
   keys({K_UP, K_OK, K_BACK, K_OK});
-  EXPECT(nullptr);  // only one join until the controller replies
+  EXPECT(nullptr);  // the Pi must not see an unconfirmed key
+  ui_radio_reply("OK ESP32");  // real station.cpp updates the IP later in the same tick
+  ui_station("Тестовая сеть", "192.0.2.8", true);
+  frames(64);
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 80 1 0 Other", nowMs);
+  ui_line("WIFI AP 2 70 1 0 Тестовая сеть", nowMs);
+  ui_line("WIFI END", nowMs);
+  EXPECT("EV WIFI JOIN 2 313131313131317a");  // seven '1's and 'z', no erased input
   ui_line("WIFI OK 192.0.2.11", nowMs);
   frames(320);
 
@@ -694,6 +690,14 @@ static void wifiSetup() {
   keys({K_DOWN, K_OK});  // open network still needs confirmation
   EXPECT(nullptr);
   keys({K_OK});
+  EXPECT(nullptr);
+  ui_station("Guest network", "192.0.2.7", true);
+  ui_radio_reply("OK ESP32");
+  frames(64);
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 1 69 0 0 Guest network", nowMs);
+  ui_line("WIFI END", nowMs);
   EXPECT("EV WIFI JOIN 1 -");
   keys({K_OK});
   EXPECT(nullptr);
@@ -703,7 +707,30 @@ static void wifiSetup() {
   EXPECT(nullptr);
 }
 
-static int localScans, localJoins, sharedKeys;
+static void wifiDuringRequest() {
+  // The host may be reachable via USB while the ESP waits for its own IP.
+  ui_line("SYS ip=- wifi=- ui=2 wscan=1", nowMs);
+  keys({K_DOWN, K_OK});
+  wifiScan();
+  keys({K_DOWN, K_OK, K_OK});
+  ui_line("ASK 3 111 sample.spin", nowMs);
+  ui_radio_reply("OK ESP32");
+  ui_station("Guest network", "192.0.2.8", true);
+  frames(640);
+  assert(!ui_radio_idle());  // the question is still on the screen
+  EXPECT(nullptr);
+  ui_line("ASK END", nowMs);
+  frames(96);
+  EXPECT("EV WIFI SCAN 4775657374206e6574776f726b");
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 11 0 0 Guest network", nowMs);
+  ui_station("Workshop", "192.0.2.9", true);  // changed before scan completion
+  ui_line("WIFI END", nowMs);
+  frames(4000);
+  EXPECT(nullptr);  // never join the new network using the old consent
+  keys({K_UP});
+}
+
 static void checkConnectCode(const char* payload) {
   uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(8)], code[sizeof tmp];
   assert(qrcodegen_encodeText(payload, tmp, code, qrcodegen_Ecc_MEDIUM, 1, 8, qrcodegen_Mask_AUTO, true));
@@ -755,10 +782,11 @@ static void shareSetup() {
   keys({K_BACK, K_UP});
   checkLinkLabel("home with station");
   ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
-  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
-  keys({K_DOWN, K_OK, K_BACK});  // cancelled sharing
+  EXPECT(nullptr);  // a station report alone never authorizes a transfer
+  showActive = true;
+  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // one detent on Connection selects Back
   EXPECT(nullptr);
-  keys({K_OK, K_OK});
+  keys({K_OK, K_OK, K_OK});  // choose the active ESP network again to retry without typing
   EXPECT("EV WIFI SCAN");
   ui_line("WIFI BEGIN", nowMs);
   ui_line("WIFI AP 0 85 1 0 Other", nowMs);
@@ -777,6 +805,26 @@ static void shareSetup() {
   keys({K_OK, K_OK});
   EXPECT("EV WIFI SCAN");
   ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 0 90 1 1 Workshop", nowMs);
+  ui_line("WIFI END", nowMs);
+  EXPECT(nullptr);  // the Pi is already on this network
+  assert(!sharedKeys);
+  ui_line("SYS ip=- wifi=- ui=2 wscan=1", nowMs);
+  keys({K_OK, K_OK});
+  EXPECT("EV WIFI SCAN 576f726b73686f70");
+  ui_line("WIFI ERROR UNAVAILABLE", nowMs);
+  frames(3600);
+  EXPECT(nullptr);
+  assert(!sharedKeys);
+  ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
+  keys({K_OK, K_OK});
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI ERROR BUSY", nowMs);
+  frames(1000);
+  EXPECT(nullptr);
+  frames(2240);
+  EXPECT("EV WIFI SCAN");
+  ui_line("WIFI BEGIN", nowMs);
   ui_line("WIFI AP 0 90 1 0 Other", nowMs);
   ui_line("WIFI AP 1 76 1 0 Workshop", nowMs);
   ui_line("WIFI END", nowMs);
@@ -784,7 +832,8 @@ static void shareSetup() {
   assert(sharedKeys == 1);
   ui_line("WIFI OK 192.0.2.55", nowMs);
   frames(600);
-  keys({K_UP, K_OK});
+  showActive = false;
+  keys({K_BACK, K_DOWN, K_OK, K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK, K_OK});
   EXPECT("EV UPDCHECK");
   ui_line("UPD CHECKING", nowMs);
   ui_line("UPD STEP Download", nowMs);
@@ -842,7 +891,7 @@ static void shareSetup() {
   keys({K_OK});
   EXPECT("EV UPDCHECK");
   ui_line("UPD IDLE", nowMs);
-  keys({K_DOWN, K_DOWN, K_OK});
+  keys({K_DOWN, K_OK});
   auto pins = steadyFrame("GPIO map");
   keys({K_OK});
   assert(pins != steadyFrame("System menu"));
@@ -852,7 +901,7 @@ static void shareSetup() {
   ui_key(K_OK, nowMs);
   EXPECT(nullptr);
   frames(640);
-  keys({K_DOWN, K_DOWN, K_DOWN});  // Back -> updates -> share -> GPIO
+  keys({K_DOWN, K_DOWN});  // Back -> updates -> GPIO
   keys({K_DOWN, K_OK, K_OK});  // reboot defaults to Back
   EXPECT(nullptr);
   keys({K_OK, K_UP, K_OK});
@@ -883,6 +932,16 @@ static void radioSetup() {
   frames(1200);
   ui_station("Workshop", "192.0.2.6", true);
   ui_line("URL http://192.0.2.99", nowMs);
+  EXPECT(nullptr);  // a PING alone is not a controller greeting
+  ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
+  frames(64);
+  EXPECT("EV WIFI SCAN");  // the Pi came online after the screen had finished joining
+  ui_line("WIFI BEGIN", nowMs);
+  ui_line("WIFI AP 4 65 1 0 Workshop", nowMs);
+  ui_line("WIFI END", nowMs);
+  EXPECT("EV WIFI JOIN 4 3131313131313131");
+  ui_line("WIFI OK 192.0.2.55", nowMs);
+  sharedKeys = 0;
   keys({K_OK});  // ESP stays first even with a Pi present
   assert(localScans == 3);
   EXPECT(nullptr);
@@ -1259,14 +1318,22 @@ int main() {
   hal.scanWifi = [] {
     ++localScans;
     ui_radio_reply("BEGIN");
-    ui_radio_reply("AP 0 75 1 0 Workshop");
+    if (fullList) {
+      ui_radio_reply("AP 0 82 1 0 Тестовая сеть");
+      ui_radio_reply("AP 1 69 0 0 Guest network");
+      ui_radio_reply("AP 2 50 2 0 Enterprise");
+    } else ui_radio_reply(showActive ? "AP 0 75 1 1 Workshop" : "AP 0 75 1 0 Workshop");
     ui_radio_reply("END");
   };
   hal.joinWifi = [](const char* name, int mode, const char* password) {
     ++localJoins;
-    assert(!strcmp(name, "Workshop") && mode == 1 && !strcmp(password, "11111111"));
+    if (fullList && mode == 0) assert(!strcmp(name, "Guest network") && !password[0]);
+    else if (fullList) assert(!strcmp(name, "Тестовая сеть") && mode == 1 && !strcmp(password, "1111111z"));
+    else assert(!strcmp(name, "Workshop") && mode == 1 && !strcmp(password, "11111111"));
   };
   hal.shareWifi = [](const char* name, int mode, char* key) {
+    if (!strcmp(name, "Тестовая сеть") && mode == 1) { strcpy(key, "1111111z"); return true; }
+    if (!strcmp(name, "Guest network") && mode == 0) { *key = 0; return true; }
     if (strcmp(name, "Workshop") || mode != 1) return false;
     ++sharedKeys;
     strcpy(key, "11111111");
@@ -1290,6 +1357,7 @@ int main() {
   fitVial();
   calibration();
   wifiSetup();
+  wifiDuringRequest();
   pagedLibrary();
   viewProjection();
   motorInterlocks();

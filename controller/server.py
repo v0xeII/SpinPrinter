@@ -2680,11 +2680,16 @@ class Printer:
                         "time_s": p["time_s"], "error": None, "t": time.monotonic(),
                         "args": args, "lines": lines}
         if not sent or not all(self.esp.send(line) for line in lines[1:]):
-            self.request.update(state="error", error=self.NO_SCREEN)
-            self.esp.send("ASK END")
-            return self.NO_SCREEN
+            return self._failed_question(self.request)
         log("print request:", f["name"], "waits for a yes on the screen")
         return None
+
+    def _failed_question(self, request):
+        # A partial prompt may be visible without its warnings. Invalidate
+        # approval on the controller even if the screen cannot receive END.
+        request.update(state="error", error=self.NO_SCREEN)
+        self.esp.send("ASK END")
+        return self.NO_SCREEN
 
     def answer(self, yes, *, received=None):
         with self.lock:
@@ -2756,8 +2761,8 @@ class Printer:
             r = self.request
             if r and r["state"] == "waiting_confirm" and r.get("lines"):
                 self.send_shape(r["id"])
-                for line in r["lines"]:
-                    self.esp.send(line)
+                if not all(self.esp.send(line) for line in r["lines"]):
+                    self._failed_question(r)
 
     # ---- which way the vial turns, and the gear: one place
     # The board's screen sets them (Service → Motor, the wizard). Which way "DIR 0" turns the vial
@@ -3575,8 +3580,8 @@ class Printer:
 
     def _wifi_worker(self, args):
         try:
-            if args == ["SCAN"]:
-                aps = self.wifi.scan()
+            if len(args) in (1, 2) and args[0] == "SCAN":
+                aps = self.wifi.scan(*args[1:])
                 self.esp.send("WIFI BEGIN")
                 for i, (ssid, signal, mode, active) in enumerate(aps):
                     self.esp.send(f"WIFI AP {i} {signal} {mode} {int(active)} {ssid}")
@@ -4619,7 +4624,7 @@ class Wifi:
         self.connected_device = None
 
     @staticmethod
-    def networks(rows):
+    def networks(rows, target=None):
         by_name = {}
         for row in rows.splitlines():
             try:
@@ -4629,6 +4634,8 @@ class Wifi:
                 ssid = bytes.fromhex(raw).decode("utf-8")
                 signal = int(signal)
             except ValueError:
+                continue
+            if target is not None and ssid != target:
                 continue
             if not ssid.isprintable() or not ssid.strip() or active not in ("yes", "no") or not 0 <= signal <= 100:
                 continue
@@ -4651,9 +4658,21 @@ class Wifi:
             by_name[ssid] = ssid, signal, mode, active
         return sorted(by_name.values(), key=lambda ap: (-ap[1], ap[0]))[:16]
 
-    def scan(self):
+    def scan(self, target_hex=None):
         self.aps = []
         self.device = None
+        # Match the dial selection before cutting the list to the 16 rows
+        # available on the ESP. Never interpolate the target into an nmcli call.
+        target = None
+        if target_hex is not None:
+            if not re.fullmatch(r"(?:[a-fA-F0-9]{2}){1,32}", target_hex):
+                raise WifiError("STALE")
+            try:
+                target = bytes.fromhex(target_hex).decode("utf-8")
+            except ValueError:
+                raise WifiError("STALE") from None
+            if not target.isprintable() or not target.strip():
+                raise WifiError("STALE")
         for line in _nmcli("-f", "DEVICE,TYPE,STATE", "device", "status").splitlines():
             fields = line.split(":")
             if len(fields) != 3 or fields[1] != "wifi":
@@ -4668,7 +4687,7 @@ class Wifi:
         # SSID-HEX avoids escaping ambiguities with colons, backslashes and embedded newlines.
         rows = _nmcli("-f", "ACTIVE,SIGNAL,SECURITY,SSID-HEX", "device", "wifi", "list",
                       "ifname", self.device, "--rescan", "yes", wait=10)
-        self.aps = self.networks(rows)
+        self.aps = self.networks(rows, target)
         return self.aps
 
     @staticmethod
@@ -5714,7 +5733,7 @@ def main():
                     if app.esp.pins is None and app.esp.version:
                         app.esp.pins_asked = app.esp.version
                         app.esp.send("PINS")  # until it answers; firmware before 0.8.5: "ERR unknown command"
-                    app.esp.send(sys_line(pr.system_info()) + " ver=" + VERSION + " ui=2")
+                    app.esp.send(sys_line(pr.system_info()) + " ver=" + VERSION + " ui=2 wscan=1")
                     pr.refresh_firmware()
             except Exception as e:  # noqa: BLE001 - a broken sensor must not stop the rest
                 log("system info:", e)

@@ -1,4 +1,5 @@
-// Wi-Fi credentials stay on the ESP. Only a DHCP-confirmed profile replaces the last good one.
+// Only a DHCP-confirmed profile replaces the last good one. An on-screen network
+// selection can also connect the Pi over USB after matching its independent scan.
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <WiFi.h>
@@ -80,7 +81,11 @@ void finishScan(int count) {
       if (mode != other) list[j].mode = ((mode == 1 && other == 3) || (mode == 3 && other == 1)) ? 1 : 2;
       continue;
     }
-    if (n == WifiMenu::MAX_AP) continue;
+    if (n == WifiMenu::MAX_AP) {
+      // A low-signal active network must remain selectable for a Pi retry.
+      if (name != active) continue;
+      --n;
+    }
     auto& ap = list[n++];
     strcpy(ap.name, name.c_str());
     ap.strength = constrain(2 * (WiFi.RSSI(i) + 100), 0, 100);
@@ -174,7 +179,7 @@ void station_join(const char* ssid, int mode, const char* password) {
 }
 
 bool station_share(const char* ssid, int mode, char* key) {
-  // Only after an explicit on-device confirmation and a matching scan by the Pi.
+  // The chosen ESP profile must still match the Pi's network and security mode.
   if (!initialized || phase != IDLE || !WiFi.isConnected() || WiFi.SSID() != ssid ||
       strcmp(saved.name, ssid) || mode != saved.mode) return false;
   strcpy(key, saved.key);
