@@ -712,19 +712,23 @@ class Api(Tmp):
         try:
             self.assertTrue(ready.wait(5))
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=12)) as c:
+                import gzip
+                import re
+                # Both board routes stream the same page as the Pi except for
+                # the optional body font. A slow font must not defer live state.
+                c.request("GET", "/", headers={"Accept-Encoding": "gzip"})
+                page = c.getresponse()
+                self.assertEqual(page.getheader("Content-Encoding"), "gzip")
+                self.assertEqual(page.getheader("Connection"), "close")
+                html = self.req("GET", "/", raw=True)[1].replace(b"\r\n", b"\n")
+                html, removed = re.subn(rb'<style id="onest">.*?</style>\n', b"", html, flags=re.S)
+                self.assertEqual(removed, 1)
+                self.assertEqual(gzip.decompress(page.read()).replace(b"\r\n", b"\n"), html)
+                if not mode:
+                    c.request("GET", "/api/wifi")
+                    self.assertEqual(json.loads(c.getresponse().read()), {"ap": False, "bridge": True})
                 if mode:
-                    import gzip
-                    import re
                     import urllib.parse
-                    # The AP serves the same controls offline. The optional Onest text
-                    # font is the only resource omitted from the 4 MB ESP32 image.
-                    c.request("GET", "/")
-                    page = c.getresponse()
-                    self.assertEqual(page.getheader("Content-Encoding"), "gzip")
-                    html = self.req("GET", "/", raw=True)[1].replace(b"\r\n", b"\n")
-                    html, removed = re.subn(rb'<style id="onest">.*?</style>\n', b"", html, flags=re.S)
-                    self.assertEqual(removed, 1)
-                    self.assertEqual(gzip.decompress(page.read()), html)
                     c.request("GET", "/api/wifi")
                     status = json.loads(c.getresponse().read())
                     self.assertTrue(status["ap"])
@@ -742,6 +746,7 @@ class Api(Tmp):
                     else:
                         c.request("GET", "/api/events")
                         with c.getresponse() as events:
+                            self.assertEqual(events.getheader("Connection"), "close")
                             self.assertTrue(events.readline().startswith(b"data: "))
                         c.close()
 
