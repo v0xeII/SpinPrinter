@@ -393,15 +393,22 @@ function showTab(web) {
   $("heading").textContent=web?"Веб-интерфейс":"Сравнение прошивки";
   $("web").hidden=$("webOptions").hidden=!web;
   $("lcd").hidden=$("screenOptions").hidden=web;
-  if (web) loadWeb(); else $("web").querySelector("iframe").removeAttribute("srcdoc");
+  if (web) loadWeb(); else mountWeb();
 }
 $("lcdTab").onclick=()=>showTab(false);
 $("webTab").onclick=()=>showTab(true);
 options("webVersions",value=>{webVersion=value;loadWeb();});
 $("webState").onchange=loadWeb;
 let webSequence=0, webRead=null;
-function loadWeb() {
+function mountWeb(srcdoc) {
+  // Reusing an attached iframe adds every demo switch to the browser's Back stack.
+  const previous=$("web").querySelector("iframe");
+  const frame=previous.cloneNode(false);
+  if (srcdoc) frame.srcdoc=srcdoc; else frame.removeAttribute("srcdoc");
   webRead=null;
+  previous.replaceWith(frame);
+}
+function loadWeb() {
   webSequence++;
   const page=decoder.decode(decode64(webCode[webVersion]))
     .replace(/^const thumbSrc=.*;$/m, 'const thumbSrc=f=>window.__demoThumb(encodeURIComponent(f.id));')
@@ -411,7 +418,7 @@ function loadWeb() {
   const local=JSON.stringify(picked).replaceAll("<","\\u003c");
   const shim=[sampleProjection,markEdges,combineSamples,trialPlan].join(";")+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
     decoder.decode(decode64("@@WEB_DEMO@@"));
-  $("web").querySelector("iframe").srcdoc=page.replace("<head>",() => "<head><script>"+shim+"<\/script>");
+  mountWeb(page.replace("<head>",() => "<head><script>"+shim+"<\/script>"));
 }
 const sampleData="@@SAMPLE@@";
 const dialog=$("importer");
