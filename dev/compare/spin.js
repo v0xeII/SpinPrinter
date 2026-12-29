@@ -157,6 +157,7 @@ class SpinFilm {
     this.ctx.imageSmoothingQuality = "high";
     this.frames = new Map();
     this.queue = Promise.resolve();
+    this.sweeps = 0;
     this.abort = new AbortController();
   }
   async load() {
@@ -167,8 +168,26 @@ class SpinFilm {
       "Размер или длительность видео не совпадает с описанием .spin.");
     await this.frame(0,440,840);
   }
+  // Populate the small strip of samples while the user is looking at the
+  // first projection. Queue one seek at a time so a detent can go first.
+  // Leave big jobs and slow decoders on demand.
+  prime() {
+    const {width,height,views,frames_per_rev:n}=this.row;
+    if (width*height>2100000 || n>1800 || navigator.connection?.saveData) return;
+    let i=1;
+    const next=async()=>{
+      if(this.abort.signal.aborted || i>=views || document.hidden) return;
+      const t=performance.now();
+      if(this.sweeps===0) {
+        try { await this.frame(i++,440,840); } catch { return; }
+      }
+      if(performance.now()-t<400) this.primer=setTimeout(next,16);
+    };
+    this.primer=setTimeout(next,100);
+  }
   close() {
     if (this.abort.signal.aborted) return;
+    clearTimeout(this.primer);
     this.abort.abort();
     this.video.removeAttribute("src");
     this.video.load();
@@ -212,21 +231,28 @@ class SpinFilm {
     this.frames.set(index,gray);
     return gray;
   }
-  async frame(sample,left,right,current=()=>true) {
+  async frame(sample,left,right,current=()=>true,progress=()=>{}) {
     const {views,frames_per_rev:total,width,height}=this.row;
     if(sample==="peak"){
-      let output=null;
-      for(let i=0;i<views;i++) {
-        const frame=await this.frame(i,left,right,current);
-        output=combineSamples(output,frame);
-      }
-      return markEdges(output);
+      this.sweeps++;
+      try {
+        let output=null;
+        for(let i=0;i<views;i++) {
+          const frame=await this.frame(i,left,right,current);
+          output=combineSamples(output,frame);
+          if(i+1<views) progress(i+1,views);
+        }
+        return markEdges(output);
+      } finally { this.sweeps--; }
     }
     requireSpin(Number.isInteger(sample) && sample>=0 && sample<views);
     const index=Math.floor(sample*total/views);
-    const work=this.queue.then(()=>current() && !this.abort.signal.aborted ? this.read(index) : null);
-    this.queue=work.catch(()=>null);
-    const gray=await work;
+    let gray=this.frames.get(index);
+    if(!gray) {
+      const work=this.queue.then(()=>current() && !this.abort.signal.aborted ? this.read(index) : null);
+      this.queue=work.catch(()=>null);
+      gray=await work;
+    }
     requireSpin(gray && current());
     const result={total,views,number:index+1,left:-1,right:-1,gray};
     // The virtual projector is a 1280 by 800 display. As on the printer, don't

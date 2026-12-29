@@ -364,7 +364,9 @@ def verify_local_file(page):
     expect(f.locator("#counter")).to_have_text("Кадр 351 / 360")
     assert page.evaluate("openedFilm.frames.has(350)")
     f.locator("#sweep").click()
-    expect(f.locator("#counter")).to_have_text("В выборке · 36")
+    # A cold CFR seek on modest CPUs can take several seconds for 36 samples.
+    # Stay inside the actual 28-second controller deadline.
+    expect(f.locator("#counter")).to_have_text("В выборке · 36", timeout=27000)
     assert page.evaluate("openedFilm.frames.size===36")
     expect(f.locator("#spill")).to_be_hidden()
     loc("#closeFilm").click()
