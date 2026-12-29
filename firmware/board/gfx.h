@@ -9,14 +9,15 @@ struct Glyph {
   // Generated fonts contain BMP glyphs and have separate bitmaps under 64 KiB.
   // Keep the lookup argument 32-bit so unsupported code points never alias them.
   uint16_t cp;
-  uint16_t off;  // offset into bitmap (4-bit alpha, 2 px per byte, rows byte-aligned)
+  uint16_t off;  // 4-bit alpha, 2 px per byte. Identical rows can share their pixels.
   uint8_t w, h;
   int8_t xo, yo;  // bitmap position relative to pen (x) and baseline (y)
-  uint8_t adv;
+  uint8_t adv, maskIndex;  // the mask index fits in the alignment byte
 };
 struct Font {
   const uint8_t* bmp;
   const Glyph* gl;
+  const uint32_t* repeats;  // bit y set when row y+1 reuses row y
   uint16_t n;
   uint8_t lineH, ascent;
 };
@@ -711,6 +712,8 @@ class Canvas {
     // Crisp S-curve for 4-bit glyph alpha on TN ILI9341: suppresses faint halo (v<=2),
     // boosts mid-to-high strokes (v>=11), and snaps core (v>=13) to full opacity.
     static constexpr uint8_t CRISP_A[16] = {0, 0, 1, 3, 6, 9, 13, 17, 21, 24, 27, 29, 31, 32, 32, 32};
+    static_assert(CRISP_A[1] == 0 && CRISP_A[13] == 32 && CRISP_A[14] == 32 && CRISP_A[15] == 32,
+                  "Keep equivalent alpha levels in sync with gen/make_fonts.py");
     for (int i = 0; i < 16; i++) a5lut[i] = (uint8_t)((CRISP_A[i] * A + 128) >> 8);
     while (*s) {
       const Glyph* g = find(f, nextCp(s));
@@ -723,9 +726,14 @@ class Canvas {
         // clip the glyph box once, then plain loops (glyph pixels are most of the UI's work)
         int xs = gx < cx0 ? cx0 - gx : 0, xe = gx + g->w > cx1 ? cx1 - gx : g->w;
         int ys = gy < cy0 ? cy0 - gy : 0, ye = gy + g->h > cy1 ? cy1 - gy : g->h;
-        for (int yy = ys; yy < ye; yy++) {
-          const uint8_t* row = p + yy * rowBytes;
-          uint16_t* dst = buf + ((gy + yy) - bandY) * W + gx;
+        if (ys >= ye || xs >= xe) { x += g->adv; continue; }
+        uint32_t mask = f.repeats[g->maskIndex];
+        for (int yy = 0; yy < ye; yy++) {
+          const uint8_t* row = p;
+          if (!(mask & 1)) p += rowBytes;
+          mask >>= 1;
+          if (yy < ys) continue;  // clipped rows still advance the bitmap
+          uint16_t* dst = buf + ((gy + yy) - bandY) * W;  // gx can be negative when clipped
           for (int xx = xs; xx < xe; xx++) {
             uint8_t b = row[xx >> 1];
             if (!b) { xx |= 1; continue; }  // two empty pixels
@@ -733,12 +741,12 @@ class Canvas {
             if (!v) continue;
             uint32_t a5 = a5lut[v];
             if (opaque && (v == 15 || a5 >= 32)) {
-              dst[xx] = c;
+              dst[gx + xx] = c;
             } else if (a5) {
-              uint16_t bg = dst[xx];
+              uint16_t bg = dst[gx + xx];
               uint32_t bs = (bg | ((uint32_t)bg << 16)) & 0x07E0F81Fu;
               uint32_t r = ((fSpread * a5 + bs * (32 - a5)) >> 5) & 0x07E0F81Fu;
-              dst[xx] = (uint16_t)(r | (r >> 16));
+              dst[gx + xx] = (uint16_t)(r | (r >> 16));
             }
           }
         }
