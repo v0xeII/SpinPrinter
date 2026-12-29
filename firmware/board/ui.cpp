@@ -562,11 +562,23 @@ static bool expireAsk(uint32_t nowMs) {
 }
 
 // ================================================================ formatting
-static void fmt2(char* b, size_t n, float v) { snprintf(b, n, "%.2f", (double)v); }
+// Display labels only. Dates, names, firmware versions and the serial protocol
+// do not follow the UI decimal separator.
+static void fmtDecimal(char* b, size_t n, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+static void fmtDecimal(char* b, size_t n, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, n, fmt, ap);
+  va_end(ap);
+  if (!S.lang && n)
+    for (char* p = b; *p; ++p)
+      if (*p == '.' && p[1] >= '0' && p[1] <= '9') *p = ',';
+}
+static void fmt2(char* b, size_t n, float v) { fmtDecimal(b, n, "%.2f", (double)v); }
 static void fmtExposure(char* b, size_t n, float pct) {
   int hundredths = (int)lroundf(pct * 100);
   int decimals = hundredths % 100 == 0 ? 0 : (hundredths % 10 == 0 ? 1 : 2);
-  snprintf(b, n, "%.*f", decimals, (double)pct);
+  fmtDecimal(b, n, "%.*f", decimals, (double)pct);
 }
 static void fmtTime(char* b, size_t n, int s) {
   if (s < 0) { snprintf(b, n, "—"); return; }
@@ -649,11 +661,7 @@ static int wrapText(Canvas& c, const Font& f, int x, int y, int w, int lh, const
 
 // 7.1 / 12 (Russian: 7,1): one decimal below 10, none above
 static void fmtNum(char* b, size_t n, float v) {
-  if (v >= 9.95f) snprintf(b, n, "%.0f", (double)v);
-  else snprintf(b, n, "%.1f", (double)v);
-  if (S.lang == 0)
-    for (char* p = b; *p; p++)
-      if (*p == '.') *p = ',';
+  fmtDecimal(b, n, "%.*f", v >= 9.95f ? 0 : 1, (double)v);
 }
 static void itemValue(ItemId it, char* b, size_t n) {
   char r[16];
@@ -671,8 +679,8 @@ static void itemValue(ItemId it, char* b, size_t n) {
     case I_ACCEL: snprintf(b, n, "%.0f %s", (double)S.accel, T(S_RPM_S)); break;
     case I_MICRO: snprintf(b, n, "1/%d", S.micro); break;
     case I_STEPS: snprintf(b, n, "%d", S.stepsRev); break;
-    case I_GEAR: snprintf(b, n, "%.2f", (double)S.gear); break;
-    case I_ZERO: snprintf(b, n, "%.1f°", (double)angleNow()); break;
+    case I_GEAR: fmtDecimal(b, n, "%.2f", (double)S.gear); break;
+    case I_ZERO: fmtDecimal(b, n, "%.1f°", (double)angleNow()); break;
     case I_BRIGHT: snprintf(b, n, "%d%%", S.bright); break;
     case I_LANG: snprintf(b, n, "%s", T(S_LANGNAME)); break;
     case I_THEME: snprintf(b, n, "%s", T(S.theme ? S_TH_LIGHT : S_TH_DARK)); break;
@@ -1988,9 +1996,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     if (kk != K_NONE) ui_key(kk, nowMs);
     return;
   } else if (!strcmp(line, "GET")) {
-    char r[16];
-    fmt2(r, sizeof r, S.rpm);
-    snprintf(b, sizeof b, "CFG RPM %s SPIN %d DIR %d MICRO %d STEPS %d GEAR %.2f ACCEL %.0f LANG %s BUZZ %d", r,
+    snprintf(b, sizeof b, "CFG RPM %.2f SPIN %d DIR %d MICRO %d STEPS %d GEAR %.2f ACCEL %.0f LANG %s BUZZ %d", (double)S.rpm,
              motorOn ? 1 : 0, S.dirInv, S.micro, S.stepsRev, (double)S.gear, (double)S.accel, S.lang ? "en" : "ru", S.buzzPin);
     H.send(b);
     return;
@@ -2322,8 +2328,8 @@ static void drawScale(Canvas& c, int cx, int y, int value, int lo, int hi, ItemI
     c.fillRect(x, y, d == 0 ? 2 : 1, d == 0 ? 21 : major ? 14 : 7,
                d == 0 ? PINK : major ? DIM : FAINT, a);
     if (!major || abs(d * pitch) > 118) continue;
-    if (it == I_SPEED) snprintf(label, sizeof label, "%.1f", t * .1);
-    else if (it == I_GEAR) snprintf(label, sizeof label, "%.2f", t * .01);
+    if (it == I_SPEED) fmtDecimal(label, sizeof label, "%.1f", t * .1);
+    else if (it == I_GEAR) fmtDecimal(label, sizeof label, "%.2f", t * .01);
     else if (it == I_MICRO) snprintf(label, sizeof label, "1/%d", MICRO_OPTS[t]);
     else if (it == I_STEPS) snprintf(label, sizeof label, "%d", STEPS_OPTS[t]);
     else snprintf(label, sizeof label, "%d", t);
@@ -2352,7 +2358,7 @@ static void drawEditCard(Canvas& c, float tx, float ty, float tw, float th, floa
       tick = lroundf(r * 10); low = (int)(RPM_MIN * 10); high = (int)(RPM_MAX * 10);
       fmt2(v, sizeof v, r);
       unit = T(S_RPM);
-      snprintf(sub, sizeof sub, "%.1f %s  ·  %.2f %s", (double)(r * 6.f), T(S_DEG_S), (double)(60.f / r), T(S_SEC_REV));
+      fmtDecimal(sub, sizeof sub, "%.1f %s     %.2f %s", (double)(r * 6.f), T(S_DEG_S), (double)(60.f / r), T(S_SEC_REV));
       break;
     }
     case I_P_EXPOSURE: {
@@ -2377,10 +2383,10 @@ static void drawEditCard(Canvas& c, float tx, float ty, float tw, float th, floa
       break;
     case I_STEPS:
       tick = indexOf(STEPS_OPTS, PG_N(STEPS_OPTS), draft.stepsRev); high = PG_N(STEPS_OPTS) - 1;
-      snprintf(v, sizeof v, "%d", draft.stepsRev); snprintf(sub, sizeof sub, "%.1f°", 360.0 / draft.stepsRev); break;
+      snprintf(v, sizeof v, "%d", draft.stepsRev); fmtDecimal(sub, sizeof sub, "%.1f°", 360.0 / draft.stepsRev); break;
     case I_GEAR:
       tick = lroundf(draft.gear * 100); low = 10; high = 5000;
-      snprintf(v, sizeof v, "%.2f", (double)draft.gear);
+      fmtDecimal(v, sizeof v, "%.2f", (double)draft.gear);
       snprintf(sub, sizeof sub, "%d %s", (int)(draft.stepsRev * draft.micro * draft.gear), T(S_STEPS));
       break;
     default: tick = draft.bright; low = 10; high = 100; snprintf(v, sizeof v, "%d", draft.bright); unit = "%"; break;
@@ -2454,30 +2460,47 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         }
         if (paged) {
           int left = (int)(LIST_X + ROW_PAD + dx), right = (int)(LIST_X + LIST_W - ROW_PAD + dx);
+          const Record* rec = recent ? &records[i] : nullptr;
           const char* side = fe.usb ? "USB" : "SD";
-          char value[64];
-          if (recent) {
-            const Record& h = records[i];
-            side = h.verdict ? T(verdictName(h.verdict)) : "";
-            char tm[20];
-            fmtTime(tm, sizeof tm, (int)lroundf(h.seconds));
-            snprintf(value, sizeof value, "%s  ·  %s  ·  %.2f %s", h.date, tm, (double)h.rpm, T(S_RPM));
-          } else if (fe.rpm <= 0) snprintf(value, sizeof value, "%s", T(S_ERROR));
-          else if (fe.reslice) snprintf(value, sizeof value, "%s", T(S_RESLICE));
-          else {
-            float need = needTurns(fe, defFactor);
-            int turns = fe.planRevs > 0 ? bestTurns(fe, need) : defTurns;
-            float rpm = speedFor(fe, turns, need);
-            if (rpm <= 0) rpm = fe.rpm;
-            char tm[24];
-            fmtTime(tm, sizeof tm, turnsDuration(turns, rpm));
-            snprintf(value, sizeof value, "%s  ·  %.2f %s", tm, (double)rpm, T(S_RPM));
-          }
+          if (rec) side = rec->verdict ? T(verdictName(rec->verdict)) : "";
           fitName(*FR, fe.name, nm, sizeof nm, right - left);
           c.text(*FR, left, ty - 9, nm, lerpColor(LIGHT, DARK, k), listA);
-          c.textRight(F_SM, right, ty + 9, side, vc, listA);
-          fitText(F_SM, value, nm, sizeof nm, right - left - 10 - Canvas::textWidth(F_SM, side));
-          c.text(F_SM, left, ty + 9, nm, fe.rpm <= 0 || fe.reslice ? lerpColor(WARN, DARK, k) : vc, listA);
+          uint16_t warn = lerpColor(WARN, DARK, k);
+          bool offDose = rec && (rec->verdict == 1 || rec->verdict == 3);
+          c.textRight(F_SM, right, ty + 9, side, offDose ? warn : vc, listA);
+          int end = right - 9 - Canvas::textWidth(F_SM, side);
+          if (!rec && (fe.rpm <= 0 || fe.reslice)) {
+            fitText(F_SM, T(fe.rpm <= 0 ? S_ERROR : S_RESLICE), nm, sizeof nm, end - left);
+            c.text(F_SM, left, ty + 9, nm, warn, listA);
+            continue;
+          }
+          // Keep the date, duration and speed in consistent columns. Long
+          // runs can take the spare space ahead of the source or verdict.
+          float rpm;
+          int seconds;
+          if (rec) {
+            c.text(F_SM, left, ty + 9, rec->date, vc, listA);
+            left += 43;
+            rpm = rec->rpm;
+            seconds = (int)lroundf(rec->seconds);
+          } else {
+            float need = needTurns(fe, defFactor);
+            int turns = fe.planRevs > 0 ? bestTurns(fe, need) : defTurns;
+            rpm = speedFor(fe, turns, need);
+            if (rpm <= 0) rpm = fe.rpm;
+            seconds = turnsDuration(turns, rpm);
+          }
+          char tm[20], speed[32];
+          fmtTime(tm, sizeof tm, seconds);
+          fmtDecimal(speed, sizeof speed, "%.2f %s", (double)rpm, T(S_RPM));
+          int timeEnd = left + 34, timeWidth = Canvas::textWidth(F_SM, tm);
+          if (timeWidth > 34) timeEnd = left + timeWidth;
+          c.textRight(F_SM, timeEnd, ty + 9, tm, vc, listA);
+          int speedEnd = timeEnd + 10 + Canvas::textWidth(F_SM, speed);
+          if (speedEnd < left + 130) speedEnd = left + 130;
+          if (speedEnd > end) speedEnd = end;
+          fitText(F_SM, speed, nm, sizeof nm, speedEnd - timeEnd - 8);
+          c.textRight(F_SM, speedEnd, ty + 9, nm, vc, listA);
           continue;
         }
         int vw = Canvas::textWidth(F_SM, v);
@@ -2693,7 +2716,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
     const char* label = T(ITEM_NAME[row]);
     c.text(F_MD, x + 9, baseline, label, active ? DARK : ROWTXT, a);
     if (row == I_SU_RPM)
-      snprintf(b, sizeof b, "%s%s%.2f %s", su.rpm > 0 ? "" : T(S_AUTO), su.rpm > 0 ? "" : "  ", (double)rpm, T(S_RPM));
+      fmtDecimal(b, sizeof b, "%s%s%.2f %s", su.rpm > 0 ? "" : T(S_AUTO), su.rpm > 0 ? "" : "  ", (double)rpm, T(S_RPM));
     else if (row == I_SU_TURNS) snprintf(b, sizeof b, tooMany ? ">%d" : "%d", tooMany ? MAX_TURNS : su.turns);
     else if (row == I_SU_FACTOR) {
       char pct[16];
@@ -2701,10 +2724,10 @@ static void drawSetup(Canvas& c, float dx, float a) {
       // The footer shows light time at the selected speed. Only add the
       // target if it differs and fits alongside the percentage.
       bool showTarget = fabsf(diff) >= .05f;
-      if (showTarget) snprintf(b, sizeof b, "%s%% · %s %.1f %s", pct, T(S_PLAN), (double)target, T(S_SEC));
+      if (showTarget) fmtDecimal(b, sizeof b, "%s%%   %s %.1f %s", pct, T(S_PLAN), (double)target, T(S_SEC));
       if (!showTarget || Canvas::textWidth(F_SM, b) + Canvas::textWidth(F_MD, label) > w - 24)
         snprintf(b, sizeof b, "%s%%", pct);
-    } else snprintf(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
+    } else fmtDecimal(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
     c.textRight(value, x + w - 9, baseline, b, active ? DARK : ((row == I_SU_RPM && over) || (row == I_SU_TURNS && tooMany) ? WARN : LIGHT), a);
   }
@@ -2721,8 +2744,8 @@ static void drawSetup(Canvas& c, float dx, float a) {
                suSel == printButton(), suSel == printButton() && !over && !tooMany, a);
     drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
   }
-  snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
-  if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
+  fmtDecimal(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
+  if (Canvas::textWidth(F_SM, b) > room) fmtDecimal(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
   const Font& font = !views && Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
   c.text(font, x + 6, views ? by - 11 : by + 17, b, LIGHT, a);
   uint16_t color = DIM;
@@ -2731,7 +2754,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
     color = WARN;
   } else if (over) {
     if (rpm < RPM_MIN) snprintf(b, sizeof b, "%s 1 %s", S.lang ? "Min" : "Мин.", T(S_RPM));
-    else snprintf(b, sizeof b, "%s %.2f %s", T(S_LIMIT), (double)(f.maxRpm > 0 ? f.maxRpm : RPM_MAX), T(S_RPM));
+    else fmtDecimal(b, sizeof b, "%s %.2f %s", T(S_LIMIT), (double)(f.maxRpm > 0 ? f.maxRpm : RPM_MAX), T(S_RPM));
     color = WARN;
   } else if (f.reslice) {
     snprintf(b, sizeof b, "%s", T(S_RESLICE));
@@ -2742,10 +2765,10 @@ static void drawSetup(Canvas& c, float dx, float a) {
   } else if (target > 0) {
     if (fabsf(diff) < 0.05f) snprintf(b, sizeof b, "%s", T(S_DOSE_EXACT));
     else {
-      snprintf(b, sizeof b, "%s %+.1f%%", T(S_W_DOSE), (double)diff);
+      fmtDecimal(b, sizeof b, "%s %+.1f%%", T(S_W_DOSE), (double)diff);
       if (fabsf(diff) > (f.tol > 0 ? f.tol : 5)) color = WARN;
     }
-  } else snprintf(b, sizeof b, "%.2f %s", (double)rpm, T(S_RPM));
+  } else fmtDecimal(b, sizeof b, "%.2f %s", (double)rpm, T(S_RPM));
   char summary[80];
   fitText(F_SM, b, summary, sizeof summary, room);
   if (views) c.textRight(F_SM, x + w - 6, by - 11, summary, color, a);
@@ -2797,7 +2820,7 @@ static void drawOptics(Canvas& c, float dx, float a) {
     case I_P_RUNOUT: {
       bool moving = moveActive();
       action = T(moving ? S_P_STOP : S_P_TURN);
-      snprintf(status, sizeof status, "%s  ·  %.2f %s", T(S_P_EMPTY),
+      fmtDecimal(status, sizeof status, "%s     %.2f %s", T(S_P_EMPTY),
                (double)(moving ? H.motorRpm() : runoutSpeed()), T(S_RPM));
       note = status;
       for (int sign = -1; sign <= 1; sign += 2)
@@ -2914,7 +2937,7 @@ static void drawMotorBar(Canvas& c, float dx, float a) {
   int fillW = (barW * deg) / 360;
   if (fillW > 0) c.fillRoundRect((float)bx, (float)by, (float)(fillW < 4 ? 4 : fillW), (float)barH, 3, PINK, a);
   char revStr[24];
-  snprintf(revStr, sizeof revStr, "%.1f %s", revs, S.lang == 0 ? "об" : "rev");
+  fmtDecimal(revStr, sizeof revStr, "%.1f %s", revs, S.lang == 0 ? "об" : "rev");
   c.textRight(F_SM, bx - 6, (int)(y + 16), revStr, spin ? LIGHT : DIM, a);
 }
 
@@ -2943,14 +2966,14 @@ static void drawRecord(Canvas& c, int x, float a) {
   if (h.verdict) c.textRight(F_SM, x + w, 71, T(verdictName(h.verdict)), h.verdict == 2 ? PINK : WARN, a);
   c.fillRect(x, 81, w, 1, LINE, a);
   fmtTime(tm, sizeof tm, (int)lroundf(h.seconds));
-  snprintf(b, sizeof b, "%d  ·  %s", h.turns, tm);
+  snprintf(b, sizeof b, S.lang ? "%d in %s" : "%d за %s", h.turns, tm);
   printData(c, x, w, 103, T(S_SU_TURNS), b, a);
-  snprintf(b, sizeof b, "%.2f %s", (double)h.rpm, T(S_RPM));
+  fmtDecimal(b, sizeof b, "%.2f %s", (double)h.rpm, T(S_RPM));
   printData(c, x, w, 128, T(S_SPEED), b, a);
   fmtExposure(v, sizeof v, h.pct);
   snprintf(b, sizeof b, "%s%%", v);
   printData(c, x, w, 153, T(S_SU_FACTOR), b, a);
-  snprintf(b, sizeof b, "%.1f %s", (double)h.delay, T(S_SEC));
+  fmtDecimal(b, sizeof b, "%.1f %s", (double)h.delay, T(S_SEC));
   printData(c, x, w, 178, T(S_SU_DELAY), b, a);
   if (h.reason) {
     const Str reason = (Str)(S_NO_JOB + h.reason - 1);
@@ -2983,10 +3006,10 @@ static void drawPrint(Canvas& c, float dx, float a) {
     if (job.frames > 0) snprintf(b, sizeof b, "%d", job.frames);
     else strcpy(b, "—");
     printData(c, col, r - col, 148, S.lang ? "Frames / turn" : "Кадров за оборот", b, a);
-    if (job.rpm > 0) snprintf(b, sizeof b, "%.2f %s", (double)job.rpm, T(S_RPM));
+    if (job.rpm > 0) fmtDecimal(b, sizeof b, "%.2f %s", (double)job.rpm, T(S_RPM));
     else strcpy(b, "—");
     printData(c, x, w, 177, T(S_SPEED), b, a);
-    if (job.seconds > 0) snprintf(b, sizeof b, "%.1f %s", (double)job.delay, T(S_SEC));
+    if (job.seconds > 0) fmtDecimal(b, sizeof b, "%.1f %s", (double)job.delay, T(S_SEC));
     else strcpy(b, "—");
     printData(c, x, w, 204, T(S_SU_DELAY), b, a);
   } else {
@@ -3021,7 +3044,7 @@ static void drawPrint(Canvas& c, float dx, float a) {
     const Font& timeFont = Canvas::textWidth(F_XL, time) + Canvas::textWidth(pctFont, b) + 8 > w ? F_LG : F_XL;
     c.text(timeFont, x - 1, 131, time, LIGHT, a);
     c.textRight(pctFont, r, 131, b, PINK, a);
-    snprintf(b, sizeof b, "%.2f %s", (double)H.motorRpm(), T(S_RPM));
+    fmtDecimal(b, sizeof b, "%.2f %s", (double)H.motorRpm(), T(S_RPM));
     symbol(c, SYM_SPEED, x, 186, DIM, a);
     c.text(F_MD, x + 25, 192, b, LIGHT, a);
     if (turnsTotal > 0 && !infinite && !waiting) {
