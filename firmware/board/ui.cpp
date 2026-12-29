@@ -248,6 +248,8 @@ static const int MAX_FILES = 32;  // the controller sends at most this many
 static FileEntry files[MAX_FILES];
 static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of the controller's files (it sends 32 at most)
 static bool listing = false;
+static bool skipList = true;
+static int pendingLists = 0, listRetries = 0;
 static bool catalog = false, paged = false, recent = false;
 static int pageOffset = 0, generation = 0;
 static constexpr int PAGE_SIZE = 12;
@@ -331,6 +333,7 @@ static void planTurns() {
 // Bounds are [left, right) in the projector's native frame. Only SAVE commits them.
 static VialFit fit;
 static float fitRequested = -1;
+static float cancelledFit = -10;
 static ItemId opticsItem = I_NONE;
 static bool opticsReady = false;
 static const char* opticsName(ItemId item) {
@@ -358,6 +361,7 @@ static float startingAt = -1;
 struct JobInfo { float seconds, pct, delay; int frames; float rpm; };
 static JobInfo job;
 static char waitKind[8] = "";
+static int decodedFrames = 0;
 static int doneSel = 1;  // Недосвет / Норма / Пересвет
 static bool stopping = false;
 static float stopAskT = -10;  // when ← was pressed once on the print screen: a second ← stops
@@ -390,6 +394,7 @@ enum { UPD_IDLE, UPD_CHECKING, UPD_NONE, UPD_AVAIL, UPD_ERR };
 static int updState = UPD_IDLE;
 static char updVer[16] = "";
 static float updT = -100;     // when the check was asked
+static const int CHECK_TIMEOUT = 75;  // 60 s per download, then time to ask the board for its pins
 static bool updRun = false;   // the Raspberry is updating itself (it restarts on the way)
 static float updRunT = 0;
 
@@ -500,6 +505,12 @@ static void sendf(const char* fmt, ...) {
 }
 
 static void endEdit(bool accept);
+static void cancelFit() {
+  if (fitRequested >= 0 && now - fitRequested < 4) cancelledFit = now;
+  fitRequested = -1;
+  H.send("EV FIT CANCEL");
+}
+static bool pendingStart() { return startingAt >= 0 || (screen == SC_ASK && askSent); }
 static void go(ScreenId s, bool opticsEnded = false) {
   if (editing && screen == SC_MENU) endEdit(false);
   ScreenId prev = screen;
@@ -510,13 +521,11 @@ static void go(ScreenId s, bool opticsEnded = false) {
     if (!opticsEnded) H.send("EV OPTICS STOP");
   }
   if (prev == SC_FRAMES && s != SC_FRAMES) H.send("EV VIEW CLOSE");
-  if (fitRequested >= 0 && s != SC_FIT) {
-    fitRequested = -1;
-    H.send("EV FIT CANCEL");
-  }
+  if (fitRequested >= 0 && s != SC_FIT) cancelFit();
   if (prev == SC_WIFI && s != SC_WIFI) { networks.clearPassword(); sharing = false; }
   if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
-  if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE)) {  // after a print: back to the main menu
+  if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE || pendingStart())) {
+    listing = false;  // the controller has consumed the page, even on a very early stop
     depth = 0;
     pv = PageView();
     navDir = 0;
@@ -828,6 +837,11 @@ static void setMotor(bool on) {
   sendf("EV SPIN %d", on ? 1 : 0);
 }
 static void loadPage(int offset) {
+  if (!listing) listRetries = 0;
+  // Back and reopen can put two pages in flight. Each request owns one
+  // header. Until it arrives ignore the unfinished tail of the old page.
+  pendingLists = paged && now - listAskedT < 15 ? pendingLists + 1 : 1;
+  skipList = true;
   generation = nFiles = nIncoming = nTotal = 0;
   pageOffset = offset;
   pv.sel = 0;
@@ -1101,16 +1115,16 @@ static void activate() {
         confirm.target = 1;
       }
       break;
-    case I_FWUP: confirmItem = it; confirm.target = 1; break;
+    case I_FWUP:
     case I_UPD:
-      if (updState == UPD_AVAIL) { confirmItem = it; confirm.target = 1; }
-      else if (!piOk()) { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
+      if (!piOk()) { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
+      else if (it == I_FWUP || updState == UPD_AVAIL) { confirmItem = it; confirm.target = 1; }
       else if (oldController()) { updState = UPD_ERR; say(T(S_RASP_OLD), 4); mood(MOOD_SAD, 2); }
       else if (updState != UPD_CHECKING) {
         updState = UPD_CHECKING;
         updT = now;
         H.send("EV UPDCHECK");
-        say(T(S_UPD_ASK), 60);  // stays until the answer
+        say(T(S_UPD_ASK), CHECK_TIMEOUT);
       }
       break;
     case I_ROT: setMotor(!motorOn); say(motorOn ? T(S_SPINNING) : T(S_STOPPED)); break;
@@ -1156,7 +1170,7 @@ static void startPrint() {
     defDelay = su.delay;
   }
   snprintf(fileName, sizeof fileName, "%s", files[suFile].name);
-  say(T(S_WAIT_PI));
+  toast.target = 0;
   hop(6);
 }
 
@@ -1176,7 +1190,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
 }
 
 bool ui_radio_idle() {
-  return !motorBusy() && !fwFlashing && !updRun &&
+  return !motorBusy() && !fwFlashing && !updRun && startingAt < 0 &&
          screen != SC_PRINT && screen != SC_ASK && screen != SC_OPTICS && screen != SC_FIT;
 }
 
@@ -1262,7 +1276,8 @@ static bool hasBackButton() {
     case SC_WIFI: return networks.stage != WifiMenu::JOINING;
     case SC_ASK: return !askSent;
     case SC_RECORD: case SC_FRAMES: case SC_PINS: return true;
-    case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
+    case SC_SETUP: return startingAt < 0;
+    case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
     default: return false;  // In particular, BACK during printing is a stop request.
   }
 }
@@ -1362,7 +1377,7 @@ void ui_key(Key k, uint32_t nowMs) {
     return;
   }
   if (fitRequested >= 0) {
-    if (k == K_BACK) { fitRequested = -1; H.send("EV FIT CANCEL"); }
+    if (k == K_BACK) cancelFit();
     else if (k == K_UP || k == K_DOWN) backFocused = true;
     return;
   }
@@ -1387,7 +1402,7 @@ void ui_key(Key k, uint32_t nowMs) {
     } else if (k == K_UP || k == K_DOWN) {
       fit.sel = cycleWithBack(fit.sel, VialFit::COUNT, k);
     } else if (k == K_BACK) {
-      H.send("EV FIT CANCEL");
+      cancelFit();
       go(SC_MENU);
     } else if (fit.sel == VialFit::RECALL) {
       if (fit.choices == 1) fit.set(fit.items[0].bounds);
@@ -1526,9 +1541,37 @@ void ui_key(Key k, uint32_t nowMs) {
   }
 }
 
+static void firmwareOffer(const char* offer) {
+  // The optional update row can move Back, reboot and power off while the menu is open.
+  ItemId selected = pv.page == PG_SYSTEM ? curItem() : I_NONE;
+  if (confirm.target && confirmItem == I_FWUP) {
+    char b[sizeof fwVer + sizeof fwSrc];
+    snprintf(b, sizeof b, "%s %s", fwVer, fwSrc);
+    if (strcmp(b, offer)) { confirm.target = 0; backFocused = false; }
+  }
+  fwVer[0] = fwSrc[0] = 0;
+  if (strcmp(offer, "-")) sscanf(offer, "%15s %7s", fwVer, fwSrc);
+  if (selected != I_NONE && curItem() != selected) {
+    pv.sel = pageCount(pv) - 1;  // return to Back if the selected update disappeared
+    for (int i = 0; i < pv.sel; ++i)
+      if (itemAt(pv, i) == selected) { pv.sel = i; break; }
+  }
+}
+
+static void forgetOffers() {
+  if (fwFlashing || updRun) return;  // USB normally disappears while installing
+  if (fwVer[0]) firmwareOffer("-");
+  if (updState == UPD_CHECKING || updState == UPD_AVAIL) {
+    if (confirm.target && confirmItem == I_UPD) { confirm.target = 0; backFocused = false; }
+    updState = UPD_IDLE;
+    toast.target = 0;
+  }
+}
+
 void ui_line(const char* line, uint32_t nowMs) {
   now = (nowMs - bootMs) / 1000.f;
   if (!piOk()) {
+    forgetOffers();
     piSince = now;
     piVersion[0] = sysIp[0] = piUrl[0] = wifi[0] = 0;
     sysSeen = catalog = false;
@@ -1607,30 +1650,19 @@ void ui_line(const char* line, uint32_t nowMs) {
     }
     return;
   } else if (!strncmp(line, "FW ", 3)) {  // FW <version> <usb|release> = an update is there · FW - = none
-    // The optional update row can move Back, reboot and power off while the menu is open.
-    ItemId selected = pv.page == PG_SYSTEM ? curItem() : I_NONE;
-    if (confirm.target && confirmItem == I_FWUP) {
-      snprintf(b, sizeof b, "%s %s", fwVer, fwSrc);
-      if (strcmp(b, line + 3)) { confirm.target = 0; backFocused = false; }
-    }
-    fwVer[0] = fwSrc[0] = 0;
-    if (strcmp(line + 3, "-")) sscanf(line + 3, "%15s %7s", fwVer, fwSrc);
-    if (selected != I_NONE && curItem() != selected) {
-      pv.sel = pageCount(pv) - 1;  // return to Back if the selected update disappeared
-      for (int i = 0; i < pv.sel; ++i)
-        if (itemAt(pv, i) == selected) { pv.sel = i; break; }
-    }
+    firmwareOffer(line + 3);
     return;
   } else if (!strncmp(line, "UPD ", 4)) {  // CHECKING · NONE · AVAIL <ver> · ERR <text> · RUN pi · IDLE
     const char* a = line + 4;
+    bool run = !strcmp(a, "RUN pi"), idle = !strcmp(a, "IDLE"), error = !strncmp(a, "ERR", 3);
+    if (run || idle || error) fwFlashing = updRun = false;
+    else if (updRun || fwFlashing) return;
     if (confirm.target && confirmItem == I_UPD && (strncmp(a, "AVAIL ", 6) || strcmp(a + 6, updVer))) {
       confirm.target = 0;
       backFocused = false;
     }
-    updRun = false;
-    // every step restarts the 40 s "no answer" clock: a slow download is not a silent Raspberry
     if (!strncmp(a, "CHECKING", 8)) { updState = UPD_CHECKING; updT = now; }
-    else if (!strncmp(a, "STEP ", 5)) { if (updState == UPD_CHECKING) { updT = now; say(a + 5, 60); } }
+    else if (!strncmp(a, "STEP ", 5)) { if (updState == UPD_CHECKING) { updT = now; say(a + 5, CHECK_TIMEOUT); } }
     else if (!strncmp(a, "NONE", 4)) { updState = UPD_NONE; say(T(S_UPD_LATEST), 3); mood(MOOD_HAPPY, 1); }
     else if (!strncmp(a, "AVAIL ", 6)) {
       updState = UPD_AVAIL;
@@ -1640,19 +1672,24 @@ void ui_line(const char* line, uint32_t nowMs) {
       mood(MOOD_HAPPY, 1.5f);
       hop(5);
     }
-    else if (!strncmp(a, "ERR", 3)) {
+    else if (error) {
       updState = UPD_ERR;
       if (!strcmp(a, "ERR Нет связи с GitHub") && !ui_pi_address())
         say(S.lang ? "Pi needs internet" : "На Pi нужен интернет", 5);
       else say(a[3] ? a + 4 : T(S_UPD_ERR), 4);
       mood(MOOD_SAD, 2);
     }
-    else if (!strncmp(a, "RUN", 3)) { updRun = true; updRunT = now; confirm.target = 0; backFocused = false; }
-    else if (!strncmp(a, "IDLE", 4)) { if (updState == UPD_CHECKING || updState == UPD_AVAIL) updState = UPD_IDLE; }
+    else if (run) { updRun = true; updRunT = now; confirm.target = 0; backFocused = false; }
+    else if (idle) {
+      if (updState == UPD_CHECKING) toast.target = 0;
+      if (updState == UPD_CHECKING || updState == UPD_AVAIL) updState = UPD_IDLE;
+    }
     if (asleep) { asleep = false; H.brightness(S.bright); }
     return;
-  } else if (!strncmp(line, "FWUP", 4)) {  // FWUP = the Raspberry starts writing · FWUP END = it is over
-    fwFlashing = strcmp(line, "FWUP END") != 0;
+  } else if (!strcmp(line, "FWUP") || !strcmp(line, "FWUP END")) {
+    if (updRun) return;
+    fwFlashing = line[4] == 0;
+    updRunT = now;
     confirm.target = 0;
     backFocused = false;
     if (asleep) { asleep = false; H.brightness(S.bright); }
@@ -1669,9 +1706,11 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;
   } else if (!strncmp(line, "FL ", 3)) {  // video list
     const char* a = line + 3;
-    static bool skipList = false;  // a list pushed while the user sets up a print must not move files[suFile]
+    // A pending page can finish underneath an ASK. It must never move files[suFile] during setup.
+    bool onPage = pv.page == PG_FILES && (screen == SC_MENU || screen == SC_ASK);
     if (!strncmp(a, "BEGIN", 5)) {
-      skipList = !listing || screen != SC_MENU || pv.page != PG_FILES;
+      skipList = !onPage || (!listing && !pendingLists);
+      if (pendingLists) --pendingLists;
       if (skipList) return;
       float fac = 0, d = 3;
       int dt = 5;
@@ -1683,7 +1722,8 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (fields < 1 || a[5] != ' ' || count < 0 || count > (recent ? 8 : MAX_FILES) ||
           !(fac >= -95 && fac <= 1900 && d >= 0 && d <= 600) || dt < 1 || dt > MAX_TURNS ||
           (paged && (fields != 9 || gen <= 0 || log != int(recent) || (fix != 0 && fix != 1) || offset < 0 ||
-                     total < count || offset > total - count)) || (!paged && fields > 6)) {
+                     total < count || offset > total - count ||
+                     (offset != pageOffset && (offset || pageOffset < total)))) || (!paged && fields > 6)) {
         skipList = true;
         return;
       }
@@ -1702,10 +1742,9 @@ void ui_line(const char* line, uint32_t nowMs) {
       // every row empty first: a line lost on the way must not leave the last list's file under its
       // number (EV PRINT sends the number, and it would print the wrong video)
       for (auto& f : files) f = {};
-    } else if (skipList || !listing || pv.page != PG_FILES || screen != SC_MENU) {
-      if (!strncmp(a, "END", 3)) skipList = false;
+    } else if (skipList || !listing || !onPage) {
+      return;
     } else if (!strncmp(a, "END", 3)) {
-      static int retries = 0;
       char expected[24] = "END";
       if (paged) snprintf(expected, sizeof expected, "END %d", generation);
       bool gap = nFiles != nIncoming || strcmp(a, expected) || (paged && (!generation || !jobExposure));
@@ -1715,12 +1754,12 @@ void ui_line(const char* line, uint32_t nowMs) {
         if (recent && !records[k].reason && (files[k].rpm <= 0 || !speedFix || records[k].rpm > files[k].maxRpm))
           gap = true;
       }
-      if (gap && retries < 2) {  // a row did not come: ask for the whole list again
-        retries++;
+      if (gap && listRetries < 2) {  // a row did not come: ask for the whole list again
+        listRetries++;
         loadPage(pageOffset);
         return;
       }
-      retries = 0;
+      listRetries = 0;
       if (gap && paged) {
         listing = false;
         generation = nFiles = 0;
@@ -1800,6 +1839,10 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;
   } else if (!strncmp(line, "FIT ", 4)) {
     const char* reply = line + 4;
+    // On a quick reopen the old START reply can still precede its END.
+    // Consume neither as the bounds of the new calibration.
+    if (now - cancelledFit < 4) { cancelledFit = -10; return; }
+    if (fitRequested >= 0 && !strcmp(reply, "END")) return;
     int w, left, right;
     if (sscanf(reply, "%d %d %d", &w, &left, &right) == 3) {
       if (fitRequested >= 0 && screen == SC_MENU && fit.begin(w, left, right)) {
@@ -1872,7 +1915,9 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strncmp(line, "WAIT ", 5)) {
     waitSec = 0;
     waitKind[0] = 0;
-    sscanf(line + 5, "%d %7s", &waitSec, waitKind);
+    decodedFrames = 0;
+    sscanf(line + 5, "%d %7s %d", &waitSec, waitKind, &decodedFrames);
+    if (decodedFrames < 0 || decodedFrames > job.frames) decodedFrames = 0;
     if (screen != SC_PRINT) go(SC_PRINT);
     return;
   } else if (!strncmp(line, "SYNC ", 5)) {
@@ -1903,7 +1948,9 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (screen != SC_DONE) beep(SND_DONE);
       go(SC_DONE);
     }
-    else if (!strncmp(st, "IDLE", 4)) { if (screen == SC_PRINT) { go(SC_MENU); say(T(S_STOPPED)); } }
+    else if (!strcmp(st, "IDLE")) {
+      if (screen == SC_PRINT || pendingStart()) { go(SC_MENU); say(T(S_STOPPED)); }
+    }
     else if (!strncmp(st, "ERROR", 5)) {
       // its own screen until a button: a toast for 4 s was missed by whoever looked at the vial
       copyArg(errText, sizeof errText, st[5] ? st + 6 : T(S_ERROR));
@@ -1926,6 +1973,8 @@ void ui_line(const char* line, uint32_t nowMs) {
     turnsTotal = liveTurn = 0;
     copyArg(fileName, sizeof fileName, line + 5);
     printRpm = S.rpm;
+  } else if (!strcmp(line, "RESULT ERROR")) {
+    say(T(S_RESULT_ERROR), 4);
   } else if (!strncmp(line, "MSG ", 4)) {
     say(line + 4, 3);
   } else if (!strcmp(line, "STATS")) {  // for tuning: frame rate, work per frame, KB over SPI per frame
@@ -2662,11 +2711,16 @@ static void drawSetup(Canvas& c, float dx, float a) {
   const int by = L.H - 51, printWidth = views ? 112 : 90, backWidth = views ? 84 : 70;
   const int buttons = printWidth + 6 + backWidth, room = views ? w / 2 - 7 : w - buttons - 12;
   c.fillRect(x + 4, by - (views ? 31 : 6), w - 8, 1, LINE, a);
-  if (views)
-    drawChoice(c, x, by, w - buttons - 6, 43, T(S_VIEWS), suSel == suCount, suSel == suCount, a);
-  drawChoice(c, x + w - buttons, by, printWidth, 43, startingAt < 0 ? T(S_ASK_BTN) : "…",
-             suSel == printButton(), suSel == printButton() && !over && !tooMany, a);
-  drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
+  if (startingAt >= 0) {
+    int width = views ? w : buttons;
+    drawChoice(c, x + w - width, by, width, 43, T(S_ASK_STARTING), true, true, a);
+  } else {
+    if (views)
+      drawChoice(c, x, by, w - buttons - 6, 43, T(S_VIEWS), suSel == suCount, suSel == suCount, a);
+    drawChoice(c, x + w - buttons, by, printWidth, 43, T(S_ASK_BTN),
+               suSel == printButton(), suSel == printButton() && !over && !tooMany, a);
+    drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
+  }
   snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
   if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
   const Font& font = !views && Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
@@ -2939,8 +2993,15 @@ static void drawPrint(Canvas& c, float dx, float a) {
     int seconds = waiting ? waitSec : secLeft;
     if (seconds < 0 || (waiting && seconds == 0)) strcpy(time, "--:--");
     else fmtTime(time, sizeof time, seconds);
-    c.text(F_SM, x, 87, T(!waiting && infinite ? S_ELAPSED : S_LEFT), DIM, a);
-    if (waiting) {
+    bool loading = !strcmp(waitKind, "frames") && job.frames > 0;
+    c.text(F_SM, x, 87, T(loading ? S_VIEWS : !waiting && infinite ? S_ELAPSED : S_LEFT), DIM, a);
+    if (loading) {
+      snprintf(time, sizeof time, "%d/%d", decodedFrames, job.frames);
+      snprintf(b, sizeof b, "%d%%", (int)(100.f * decodedFrames / job.frames));
+      c.textRight(F_SM, r, 87, S.lang ? "Preparing" : "Подготовка", DIM, a);
+      c.fillRoundRect(x, 150, w, 8, 3, LINE, a);
+      if (decodedFrames) c.fillRoundRect(x, 150, fmx(4, (float)w * decodedFrames / job.frames), 8, 3, PINK, a);
+    } else if (waiting) {
       const int step = !strcmp(waitKind, "warm") ? 1 : (!strcmp(waitKind, "dark") ? 2 : 0);
       static const Str stages[] = {S_ST_SPIN, S_ST_WARM, S_ST_DARK, S_ST_LIGHT};
       snprintf(b, sizeof b, "%s", T(stages[step]));
@@ -3448,6 +3509,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     if (failed) say(T(S_P_ERROR), 3);
   }
   if (screen == SC_MENU && listing && pv.page == PG_FILES && (!piOk() || now - listAskedT > 15)) {
+    pendingLists = 0;
     nFiles = generation = nTotal = 0;
     listing = false;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
@@ -3468,9 +3530,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   }
   if ((fitRequested >= 0 && now - fitRequested > 4) ||
       (screen == SC_FIT && (!piOk() || (fit.saving && now - fit.sent > 4)))) {
-    fitRequested = -1;
+    cancelFit();
     backFocused = false;
-    H.send("EV FIT CANCEL");
     if (screen == SC_FIT) go(SC_MENU);
     say(T(S_FIT_ERROR), 3);
   }
@@ -3499,7 +3560,12 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   // list geometry (animated between "beside Spinny" and "without him")
   if (!piOk()) selectedPi = false;
   static bool hadPi;
-  if (hadPi != piOk()) { hadPi = piOk(); refreshAddress(); redraw = true; }
+  if (hadPi != piOk()) {
+    hadPi = piOk();
+    if (!hadPi) forgetOffers();
+    refreshAddress();
+    redraw = true;
+  }
   bool dial = screen == SC_CONNECT && qrOk;
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
@@ -3550,8 +3616,16 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   spHide.target = screen == SC_SETUP ? 1 : 0;
 
   // a check the Raspberry never answered (old software, no link); an update that never came back
-  if (updState == UPD_CHECKING && now - updT > 40) { updState = UPD_ERR; say(T(S_UPD_NOANSWER), 4); }
-  if (updRun && now - updRunT > 15 * 60) { updRun = false; updState = UPD_ERR; }
+  if (updState == UPD_CHECKING && now - updT > CHECK_TIMEOUT) { updState = UPD_ERR; say(T(S_UPD_NOANSWER), 4); }
+  // A lost END must not lock every key forever. Allow two 240 s writer runs and USB discovery.
+  if ((updRun || fwFlashing) && now - updRunT > (updRun ? 15 : 9) * 60) {
+    fwFlashing = updRun = false;
+    forgetOffers();
+    updState = UPD_ERR;
+    lastInput = now;
+    say(T(S_UPD_NOANSWER), 4);
+    redraw = true;
+  }
   // sleep: the backlight goes off after S.sleepMin idle minutes on a quiet screen. Anything that
   // needs the screen (a print, "Print?", a message, a key) wakes it.
   // The standard panel's LED is wired to 3V3. It cannot sleep, so its

@@ -427,6 +427,7 @@ class FakePlayer:
     black = lambda self: self.send("BLACK")  # noqa: E731
     stop = lambda self: self.send("STOP")  # noqa: E731
     show_image = lambda self, p: self.send("IMAGE " + p)  # noqa: E731
+    image_ready = lambda self: True  # noqa: E731
     load = server.AngleProjector.load
     angle = server.AngleProjector.angle
     arm = server.AngleProjector.arm
@@ -2894,7 +2895,7 @@ def esp_app(strings):
     head[0], head[1], head[23] = 0xE9, 1, 1
     body = bytes(head) + (0x3C000000).to_bytes(4, "little") + len(seg).to_bytes(4, "little") + seg
     body += b"\x00" * (16 - len(body) % 16)
-    return body + b"\x11" * 32
+    return body + hashlib.sha256(body).digest()
 
 
 def fake_firmware(path, version, pins=PINS, merged=True, build="local"):
@@ -3002,7 +3003,10 @@ class SystemPage(Tmp):
         esp.version, esp.pins = "0.8.5", PINS
         paused = []
         esp.pause = lambda: paused.append("pause") or "/dev/ttyACM0"
-        esp.resume = lambda: paused.append("resume")
+        def resume():
+            paused.append("resume")
+            esp.version = "0.8.6"
+        esp.resume = resume
         fake_firmware(os.path.join(stick, "firmware.bin"), "0.8.6")
         pr.refresh_firmware()
         self.assertEqual(esp.sent[-1], "FW 0.8.6 usb")
@@ -3083,8 +3087,12 @@ class OverTheAir(Tmp):
     def fetch(self, build="release", pins=PINS):
         def f(url, dst):
             self.downloads.append(url)
-            fake_firmware(dst, "0.9.0", pins=pins, build=build)
+            fake_firmware(dst, url.split("/")[-2].lstrip("v"), pins=pins, build=build)
         return f
+
+    def flash(self, f, port):
+        self.esp.version = f["version"]
+        return True, "ok"
 
     def test_nothing_new(self):
         self.esp.version = server.VERSION
@@ -3105,7 +3113,7 @@ class OverTheAir(Tmp):
         self.assertEqual(self.downloads, [server.release_firmware_url("v0.9.0")])
         self.assertEqual(self.pr.status()["update"]["available"], {"version": "0.9.0", "raspberry": True, "board": True})
         flashed, ran = [], []
-        self.pr.run_update(flash=lambda f, port: flashed.append(f["version"]) or (True, "ok"),
+        self.pr.run_update(flash=lambda f, port: flashed.append(f["version"]) or self.flash(f, port),
                            run=lambda cmd, **kw: ran.append(cmd), watch=False)
         self.assertEqual(flashed, ["0.9.0"])  # the board first, while the controller can still write it
         self.assertEqual(len(ran), 1)
@@ -3155,7 +3163,7 @@ class OverTheAir(Tmp):
         self.pr.check_updates(latest=lambda: "v" + server.VERSION, fetch=self.fetch())
         if version_newer(server.VERSION, "0.8.4"):
             self.assertEqual(self.esp.sent[-1], "UPD AVAIL " + server.VERSION)
-            self.pr.run_update(flash=lambda f, port: (True, "ok"), run=lambda *a, **k: self.fail("no Raspberry update"))
+            self.pr.run_update(flash=self.flash, run=lambda *a, **k: self.fail("no Raspberry update"))
             self.assertEqual(self.esp.sent[-1], "UPD IDLE")
 
     def test_a_failed_firmware_stops_there(self):

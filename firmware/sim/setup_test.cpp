@@ -186,6 +186,13 @@ static void completionFeedback() {
   assert(normal == finish("STATE DONE 15 360 360"));
   keys({K_OK});
   EXPECT("EV RESULT ok 15");
+  auto home = steadyFrame("submitted feedback");
+  ui_line("RESULT ERROR", nowMs);
+  frames(640);
+  EXPECT(nullptr);
+  assert(memcmp(home.data(), pixels, sizeof pixels));
+  frames(4400);
+  assert(home == steadyFrame("feedback error dismissed"));
   assert(normal != finish("STATE DONE 16 358 360"));
   keys({K_OK});
   EXPECT(nullptr);  // skip is selected if some angles were never shown
@@ -350,6 +357,22 @@ static void printSetup() {
   frames(10400);  // no job status despite a working serial link
   assert(ui_radio_idle());
   frames(320);
+  // Stop from the web can arrive before FILE / STATE PRINT, on either launch path.
+  ui_line("ASK 5 80 cancel.spin", nowMs);
+  frames(640);
+  ui_line("STATE IDLE", nowMs);  // no launch yet, keep the question open
+  keys({K_OK});
+  EXPECT("EV GO");
+  ui_line("STATE IDLE", nowMs);
+  frames(320);
+  assert(ui_radio_idle());
+  openSetup(true, true);
+  keys({K_OK});
+  EXPECT("EV PRINT_JOB 0 6 1.25 3");
+  assert(!ui_radio_idle() && !ui_back_hit(280, 206));
+  ui_line("STATE IDLE", nowMs);
+  frames(320);
+  assert(ui_radio_idle());
   openSetup(true, true);
   keys({K_OK});
   EXPECT("EV PRINT_JOB 0 6 1.25 3");
@@ -486,10 +509,9 @@ static void fitVial() {
   EXPECT("EV FIT PREVIEW 440 840");
   keys({K_UP, K_OK});  // outside an edit, Back leaves the fit screen without saving
   EXPECT("EV FIT CANCEL");
-  ui_line("FIT END", nowMs);
-
   keys({K_OK});
   EXPECT("EV FIT START");
+  ui_line("FIT END", nowMs);  // the previous cancellation is still in the serial queue
   ui_line("FIT 1280 440 840", nowMs);
   keys({K_OK, K_UP, K_OK});
   EXPECT("EV FIT PREVIEW 439 840");
@@ -533,6 +555,16 @@ static void fitVial() {
   EXPECT("EV FIT START");
   keys({K_BACK});  // cancel while still waiting for the initial bounds
   EXPECT("EV FIT CANCEL");
+  keys({K_OK});
+  EXPECT("EV FIT START");
+  ui_line("FIT 1280 440 840", nowMs);  // cancelled start
+  ui_line("FIT END", nowMs);
+  ui_line("FIT 1280 400 800", nowMs);
+  keys({K_OK, K_DOWN});
+  EXPECT("EV FIT PREVIEW 401 800");
+  keys({K_OK, K_BACK});
+  EXPECT("EV FIT CANCEL");
+  ui_line("FIT END", nowMs);
 }
 
 static void calibration() {
@@ -754,6 +786,19 @@ static void shareSetup() {
   frames(600);
   keys({K_UP, K_OK});
   EXPECT("EV UPDCHECK");
+  ui_line("UPD CHECKING", nowMs);
+  ui_line("UPD STEP Download", nowMs);
+  for (int i = 0; i < 80; ++i) {
+    nowMs += 1000;
+    ui_line("PING", nowMs);
+    ui_frame(canvas, nowMs);
+    if (i == 49) {
+      keys({K_OK});  // the controller still has time to finish a 60-second download
+      EXPECT(nullptr);
+    }
+  }
+  keys({K_OK});  // no answer after the check's deadline
+  EXPECT("EV UPDCHECK");
   ui_line("UPD AVAIL 0.8.15", nowMs);
   keys({K_OK});
   assert(!ui_back_hit(100, 149) && ui_back_hit(240, 149) && !ui_back_hit(32, 13));
@@ -767,6 +812,35 @@ static void shareSetup() {
   ui_line("UPD AVAIL 0.8.15", nowMs);
   keys({K_OK, K_OK});
   EXPECT("EV UPDATE");
+  ui_line("FWUP", nowMs);
+  assert(!ui_radio_idle());
+  ui_line("FWUP END", nowMs);
+  assert(ui_radio_idle());
+  ui_line("FWUP EN", nowMs);  // truncated reply must not start a new installation
+  EXPECT("ERR unknown command");
+  assert(ui_radio_idle());
+  ui_line("FWUP", nowMs);
+  ui_line("UPD IDLE", nowMs);  // controller came back without FWUP END
+  assert(ui_radio_idle());
+  ui_line("FWUP", nowMs);
+  ui_line("UPD RUN pi", nowMs);
+  ui_line("UPD STEP stale", nowMs);
+  assert(!ui_radio_idle());
+  ui_line("UPD IDLE", nowMs);
+  assert(ui_radio_idle());
+  ui_line("FWUP", nowMs);
+  nowMs += 541000;  // no controller to send either completion message
+  ui_frame(canvas, nowMs);
+  assert(ui_radio_idle());
+  ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
+  ui_line("UPD AVAIL 0.8.15", nowMs);
+  keys({K_OK});
+  nowMs += 4000;  // an old confirmation cannot survive losing the controller
+  ui_frame(canvas, nowMs);
+  ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
+  frames(640);
+  keys({K_OK});
+  EXPECT("EV UPDCHECK");
   ui_line("UPD IDLE", nowMs);
   keys({K_DOWN, K_DOWN, K_OK});
   auto pins = steadyFrame("GPIO map");
@@ -831,8 +905,60 @@ static void exposureRow(const char* value, bool views = false) {
     }
 }
 
+static void delayedPages() {
+  auto row = [](int generation, int offset) {
+    char msg[72];
+    snprintf(msg, sizeof msg, "FL BEGIN 1 0 3 5 1 2 %d %d 0", offset, generation);
+    ui_line(msg, nowMs);
+    ui_line("FL 0 4 0 5 4 15 1 test.spin", nowMs);
+    ui_line("FL SPEED 0 10.0000", nowMs);
+    ui_line("FL EXPOSURE 100", nowMs);
+    snprintf(msg, sizeof msg, "FL END %d", generation);
+    ui_line(msg, nowMs);
+  };
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  row(50, 0);
+  keys({K_DOWN, K_OK});
+  EXPECT("EV LIST 1");
+  keys({K_BACK, K_OK});
+  EXPECT("EV LIST 0");
+  row(51, 1);  // this answer belongs to the page we left
+  row(52, 0);
+  keys({K_OK, K_OK});
+  EXPECT("EV RUN 52 0 5 100.00 3.0 auto end");
+  returnHome();
+
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  keys({K_BACK, K_OK});
+  EXPECT("EV LIST 0");
+  row(53, 0);
+  row(54, 0);  // two outstanding responses for the same offset
+  row(55, 0);  // unsolicited after the list is complete
+  keys({K_OK, K_OK});
+  EXPECT("EV RUN 54 0 5 100.00 3.0 auto end");
+  returnHome();
+
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 3 5 1 2 0 56 0", nowMs);
+  keys({K_BACK, K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL END 56", nowMs);  // late tail must not waste a retry
+  EXPECT(nullptr);
+  ui_line("ASK 5 80 remote.spin", nowMs);
+  row(57, 0);  // the file request can finish behind the confirmation
+  keys({K_BACK});
+  EXPECT("EV NO");
+  keys({K_OK, K_OK});
+  EXPECT("EV RUN 57 0 5 100.00 3.0 auto end");
+  returnHome();
+}
+
 static void pagedLibrary() {
   ui_line("SYS ip=- wifi=- hdmi=1 ver=0.8.14 ui=2", nowMs);
+  delayedPages();
   keys({K_OK});
   EXPECT("EV LIST 0");
   ui_line("FL BEGIN 1 0 75.5 5 1 1 0 99 0", nowMs);
