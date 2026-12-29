@@ -38,7 +38,6 @@ static const char PIN_SIG[] = "SPINPINS " SS(PIN_TFT_SCL) "," SS(PIN_TFT_SDA) ",
 // release = takes the wiring the board saved (any board can get it over the air); local = sets it
 static const char BUILD_TAG[] = "SPINBUILD " SPIN_BUILD;
 #include "logo.h"
-#include "vial_art.h"
 #include "symbols.h"
 
 using namespace pal;
@@ -1538,7 +1537,11 @@ void ui_line(const char* line, uint32_t nowMs) {
       else if (!strcmp(t, "wifi")) sysWifi = none ? -1 : atoi(v);
       else if (!strcmp(t, "temp")) sysTemp = none ? -1 : (float)atof(v);
       else if (!strcmp(t, "sd")) sysSd = none ? -1 : (float)atof(v);
-      else if (!strcmp(t, "usb")) sysUsb = none ? -1 : (float)atof(v);
+      else if (!strcmp(t, "usb")) {
+        float freeGb = none ? -1 : (float)atof(v);
+        if (freeGb != sysUsb) knownVideos = -1;
+        sysUsb = freeGb;
+      }
       else if (!strcmp(t, "prints")) sysPrints = none ? -1 : atoi(v);
       else if (!strcmp(t, "proj")) sysProjH = none ? -1 : (float)atof(v);
       else if (!strcmp(t, "hdmi")) sysHdmi = none ? -1 : atoi(v);
@@ -1986,25 +1989,6 @@ static void drawQr(Canvas& c, int cx, int cy, int box, float a) {
         c.fillRect(x + (i + 4) * scale, y + (j + 4) * scale, scale, scale, INK, a);
 }
 
-// Palette indices cover the full range from the card stock to a glass
-// highlight. On the light theme we reverse the ink, not the framebuffer.
-static void drawVial(Canvas& c, int x, int y, uint16_t stock, float alpha) {
-  uint16_t colors[16];
-  uint16_t accent = lightTheme ? hex(0xBC326B) : hex(0xFF699E);
-  for (int i = 0; i < 16; ++i)
-    colors[i] = i < 9 ? mix565(stock, accent, i * 28) : mix565(accent, LIGHT, (i - 9) * 43);
-  const uint32_t opacity = (uint32_t)(256 * clampf(alpha, 0, 1));
-  for (int j = 0; j < 88; ++j) {
-    if (y + j < c.cy0 || y + j >= c.cy1) continue;
-    int pos = x;
-    for (int k = VIAL_ROWS[j]; k < VIAL_ROWS[j + 1]; ++k) {
-      int end = pos + 1 + (VIAL_INK[k] >> 4), ink = VIAL_INK[k] & 15;
-      if (ink) c.fillSpan(pos, end, y + j, colors[ink], opacity);
-      pos = end;
-    }
-  }
-}
-
 static void symbol(Canvas& c, SymbolId id, int x, int cy, uint16_t color, float a) {
   int top = cy - 9;
   if (top >= c.cy1 || top + 18 <= c.cy0 || a <= 0) return;
@@ -2038,32 +2022,36 @@ static SymbolId rowIcon(ItemId item) {
   }
 }
 
-// The home drawing stays still when the dial moves. Only its selection
-// outline, action and text change, so the SPI driver can skip the artwork.
+// Only the selected action is filled. Reserve the right edge for the
+// direction of travel so file count and connection faults have a full line.
 static void drawHome(Canvas& c, const PageView& page, float dx, float a) {
   if (a <= 0.01f) return;
   int x = 8 + (int)dx, w = L.W - 16;
   bool active = page.sel == 0;
-  uint16_t stock = lightTheme ? hex(0xF5E4E9) : hex(0x24151F);
-  c.fillRoundRect(x, 32, w, 96, 11, stock, a);
-  c.strokeRoundRect(x, 32, w, 96, 11, active ? 2 : 1, active ? ACT : EDGE, a);
-  drawVial(c, x + w - 134, 36, stock, a);
+  const uint16_t ink = active ? DARK : LIGHT;
+  c.fillRoundRect(x, 32, w, 80, 10, active ? ACT : PANEL, a);
   int tx = x + 16;
-  c.text(F_LG, tx, 76, T(S_PRINT), active ? LIGHT : ROWTXT, a);
-  int arrow = tx + Canvas::textWidth(F_LG, T(S_PRINT)) + 11;
-  c.text(F_MD, arrow, 74, "→", active ? PINK : DIM, a);
+  c.text(F_LG, tx, 69, T(S_PRINT), ink, a);
+  const int arrow = x + w - 21;
+  c.capsule(arrow - 19, 72, arrow, 72, 1.25f, ink, a);
+  c.capsule(arrow - 8, 64, arrow, 72, 1.25f, ink, a);
+  c.capsule(arrow - 8, 80, arrow, 72, 1.25f, ink, a);
   char info[72], clipped[72];
   bool issue = !piOk() || sysHdmi == 0 || oldController();
   if (issue) snprintf(info, sizeof info, "%s", !piOk() ? (S.lang ? "Pi offline" : "Нет связи с Pi")
                       : sysHdmi == 0 ? (S.lang ? "No HDMI" : "Нет сигнала HDMI") : T(S_OLD_CONTROLLER));
-  else if (knownVideos > 0) snprintf(info, sizeof info, "%s  %d", T(S_FILES), knownVideos);
-  else snprintf(info, sizeof info, "%s", T(S_CARD_PICK));
-  fitText(F_SM, info, clipped, sizeof clipped, w - 156);
-  c.text(F_SM, tx, 100, clipped, issue ? WARN : DIM, a);
+  else if (knownVideos > 0) {
+    int last = knownVideos % 10, pair = knownVideos % 100;
+    const char* unit = S.lang ? (knownVideos == 1 ? "file" : "files") :
+        (pair >= 11 && pair <= 14) ? "файлов" : last == 1 ? "файл" : (last >= 2 && last <= 4) ? "файла" : "файлов";
+    snprintf(info, sizeof info, "%s  ·  %d %s", T(S_CARD_PICK), knownVideos, unit);
+  } else snprintf(info, sizeof info, "%s", T(S_CARD_PICK));
+  fitText(F_SM, info, clipped, sizeof clipped, w - 70);
+  c.text(F_SM, tx, 93, clipped, active ? DARK : issue ? WARN : DIM, a * (active && !issue ? .84f : 1.f));
 
-  int n = pageCount(page), h = n == 4 ? 35 : 46;
+  int n = pageCount(page), h = n == 4 ? 40 : 60;
   for (int i = 1; i < n; ++i) {
-    int cy = 132 + h * (i - 1) + h / 2;
+    int cy = 116 + h * (i - 1) + h / 2;
     bool selected = page.sel == i;
     ItemId item = itemAt(page, i);
     if (selected) c.fillRoundRect(x, cy - h / 2 + 1, w, h - 2, 8, ACT, a);
