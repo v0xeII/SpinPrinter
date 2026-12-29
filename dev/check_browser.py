@@ -470,7 +470,7 @@ def verify_comparison(page, path):
     loc("#webTab").click()
     for version in ("base", "next"):
         loc(f'#webVersions [data-value="{version}"]').click()
-        for state in ("ready", "preparing", "print", "incomplete", "ap", "offline"):
+        for state in ("ready", "confirm", "preparing", "print", "incomplete", "ap", "offline"):
             loc("#webState").select_option(state)
             frame = page.frames[-1]
             frame.wait_for_function("v=>window.__scenario===v && typeof wifi!=='undefined' && !!wifi", arg=state)
@@ -478,6 +478,13 @@ def verify_comparison(page, path):
                 expect(frame.locator("#printer")).to_be_visible()
             assert frame.locator("#wifi").is_visible() == (state in ("ap", "offline"))
             assert frame.locator("#printer").is_visible() == (state != "offline")
+            if state == "confirm" and version=="next":
+                expect(frame.locator("#state")).to_have_text("Решётка.spin")
+                expect(frame.locator("#meta")).to_have_text("Подтверди запуск на экране принтера")
+                expect(frame.locator("#files .go").first).to_be_disabled()
+                frame.locator('[data-act="decline"]').click()
+                expect(frame.locator("#state")).to_have_text("Готов к печати")
+                expect(frame.locator("#files .go").first).to_be_enabled()
             if state == "preparing" and version=="next":
                 expect(frame.locator("#context")).to_have_text("Подготовка кадров")
                 expect(frame.locator("#leftTime")).to_have_text("120 / 360")
@@ -501,6 +508,17 @@ def verify_comparison(page, path):
                 assert recent.locator(":scope > span").evaluate("e => e.scrollWidth <= e.clientWidth")
                 recent.click()
                 expect(frame.locator("#shName")).to_have_text("Решётка.spin")
+                expect(frame.locator("#shMeta")).to_contain_text("24 кадр/с")
+                for percent, target in (("100", "96 с"), ("150", "144 с"), ("80", "76,8 с")):
+                    frame.locator("#shFactor").fill(percent)
+                    expect(frame.locator("#shGo")).to_be_enabled()
+                    expect(frame.locator("#shPlan")).to_contain_text("План засветки " + target)
+                    expect(frame.locator("#shSum .section-head b").last).to_have_text(target)
+                frame.locator("#shTurns").fill("3")
+                frame.locator("#shRpm").fill("4")
+                expect(frame.locator("#shSum .section-head b").last).to_have_text("45 с")
+                expect(frame.locator("#shSum")).to_contain_text("41,4% меньше")
+                expect(frame.locator("#shPlan")).to_contain_text("76,8 с")
                 expect(frame.locator("#state")).to_have_text("Готов к печати")
                 frame.locator("#shBack").click()
                 frame.locator("#files .go").first.click()

@@ -1,7 +1,7 @@
 // No network, USB, serial port or storage. The C++ program supplies every
 // LCD pixel. This object only plays the role of the other end of the cable.
 const demoFiles = [
-  ["Решётка.spin", 4, 6.4, 1],
+  ["Решётка.spin", 4, 6.4, 0],
   ["Кольцо 04.spin", 4, 5.35, 0],
   ["Опора для колбы, версия 12.spin", 3, 5, 0],
   ["Лопасти 9rpm.mp4", 9, -1, 1],

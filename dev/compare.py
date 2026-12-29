@@ -51,6 +51,7 @@ def main():
     parser.add_argument("--base", required=True, help="Local Git revision for the original UI")
     parser.add_argument("--zig", default="zig")
     parser.add_argument("--html-only", action="store_true", help="Reuse previously built Wasm modules")
+    parser.add_argument("--web-first", action="store_true", help="Open the web panel initially")
     parser.add_argument("--sample", type=Path, help="Optional test archive created by compare_sample.py")
     parser.add_argument("--output", type=Path, default=ROOT / "build" / "Compare.html")
     args = parser.parse_args()
@@ -74,6 +75,7 @@ def main():
     data = {
         "BRAND_ICON": html.escape(brand, quote=True),
         "SAMPLE": contents(args.sample) if args.sample else "",
+        "START_TAB": "web" if args.web_first else "lcd",
         "BASE_ID": html.escape(base[:7]), "PREVIEW_ID": html.escape(preview[:7]),
         "BASE_WASM": contents(modules[0]), "PREVIEW_WASM": contents(modules[1]),
         "WEB_DEMO": contents(ASSETS / "web.js"),
