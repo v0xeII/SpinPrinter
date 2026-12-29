@@ -626,13 +626,18 @@ static int run(Out* o) {
       missed += gap - 1;
     }
     if (shown.kind == C_FRAME && want.kind != C_FRAME) {  // the light just went off
+      // Count distinct source frames that reached the output. A late
+      // refresh is not itself a missing angle, especially over several turns.
+      int presented = 0;
       long lo = dose ? dose[0] : 0, hi = lo, sum = 0;
       for (int i = 0; dose && i < nfr; i++) {
         if (dose[i] < lo) lo = dose[i];
         if (dose[i] > hi) hi = dose[i];
         sum += dose[i];
+        presented += dose[i] > 0;
       }
-      if (ended) emit("DONE %ld %ld %ld %ld %.2f %.2f", flips, missed, lo, hi, nfr ? (double)sum / nfr : 0.0, fill_max);
+      if (ended) emit("DONE %ld %ld %ld %ld %.2f %.2f %d", flips, missed, lo, hi,
+                      nfr ? (double)sum / nfr : 0.0, fill_max, presented);
       if (o->title) o->title(o, ended ? "готово, темно" : "темно");
       ended = 0;
     }

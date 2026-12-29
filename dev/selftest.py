@@ -180,6 +180,8 @@ def main():
         # 60 Hz / 24 fps = 2.5: each frame stays up 2 or 3 refreshes per turn (as with any video
         # player), so 6..9 over 3 turns. The frame where the light came on is lit in pieces in the
         # first and the last turn: it may get one refresh more or less. No frame may be skipped.
+        check("все кадры дошли до выхода", 0 < h.get("presented_frames", 0) == h.get("frames_per_rev"),
+              f"{h.get('presented_frames')} из {h.get('frames_per_rev')}")
         lo, hi = h.get("dose_min", 0), h.get("dose_max", 99)
         check("каждый кадр показан 2–3 обновления за оборот, ни один не пропущен", lo >= 3 * 2 - 1 and hi <= 3 * 3 + 1,
               f"за 3 оборота от {lo} до {hi} обновлений экрана, среднее {h.get('dose_mean')}")
@@ -254,6 +256,8 @@ def main():
         h = s["history"][-1]
         check("2 оборота по расчёту, кадры в обратном порядке", s["state"] == "done" and h["revs"] == 2 and h.get("reversed"),
               s["msg"] or f"{h.get('flips')} кадров")
+        check("все кадры дошли до выхода", 0 < h.get("presented_frames", 0) == h.get("frames_per_rev"),
+              f"{h.get('presented_frames')} из {h.get('frames_per_rev')}")
         lo, hi = h.get("dose_min", 0), h.get("dose_max", 99)
         check("в обратном порядке каждый кадр тоже показан 2–3 обновления за оборот", lo >= 2 * 2 - 1 and hi <= 2 * 3 + 1,
               f"от {lo} до {hi}")

@@ -404,6 +404,7 @@ class FakeEsp:
 class FakePlayer:
     """Answers like the player: LOAD -> LOADED, ARM -> LIGHT and, a moment later, DONE."""
     engine = "angle"
+    finished = "600 0 5 5 5.0 1.0"  # also exercise older projector binaries
 
     def __init__(self):
         self.sent, self.events, self.ok, self.err, self.hz, self.stat = [], queue.Queue(), True, "", 60.0, None
@@ -416,7 +417,7 @@ class FakePlayer:
             self.events.put(("LOADED", f"{frames} 1280 800 1.0 0.5 0.1"))
         elif line.startswith("ARM "):
             self.events.put(("LIGHT", "123.5000"))
-            threading.Timer(0.2, lambda: self.events.put(("DONE", "600 0 5 5 5.0 1.0"))).start()
+            threading.Timer(0.2, lambda: self.events.put(("DONE", self.finished))).start()
         return True
 
     def drain(self):
@@ -1825,6 +1826,46 @@ class DisplayLibrary(Tmp):
         self.pr.esp.sent.clear()
         self.pr.on_esp_event(command)
         return self.pr.esp.sent.copy()
+
+    def test_frame_coverage_and_feedback_are_bound_to_the_completed_job(self):
+        pr = self.pr
+        pr.proj.finished = "1198 2 0 2 1.0 1.0 1198"
+        reported = []
+        send = pr.esp.send
+
+        def observe(line):
+            if line.startswith("STATE DONE"):
+                # The completed record is visible before a fast answer can arrive.
+                reported.append((line, pr.state, pr.history[-1].copy() if pr.history else {}))
+            return send(line)
+
+        pr.esp.send = observe
+        self.assertIsNone(pr.start(self.fid, revs=1))
+        self.assertEqual(job_over(pr), "done")
+        line, state, h = reported[0]
+        self.assertEqual((line, state), ("STATE DONE 1 1198 1200", "done"))
+        self.assertEqual(h["presented_frames"], 1198)
+        self.assertEqual(pr.panel_history()[-1]["missed_vsync"], 2)
+        self.assertEqual(pr.panel_history()[-1]["presented_frames"], 1198)
+        self.assertEqual(pr.panel_status()["history"][0]["frames_per_rev"], 1200)
+        self.assertTrue(any(x.startswith("FL REC ") and x.endswith(" 1198 1200") for x in self.send("RECENT")))
+        # The next job can cover all angles with exactly as many late flips.
+        pr.proj.finished = "2398 2 1 3 2.0 1.0 1200"
+        self.assertIsNone(pr.start(self.fid, revs=2))
+        self.assertEqual(job_over(pr), "done")
+        self.assertEqual(reported[1][0], "STATE DONE 2 1200 1200")
+        for number in ("1", "2x", "2 x"):
+            self.assertEqual(self.send("RESULT under " + number), [])
+        self.assertIsNone(pr.history[-1]["result"])
+        self.assertEqual(pr.settings["factor"], 1.0)
+        self.send("RESULT ok 2")
+        self.assertEqual(pr.history[-1]["result"], "ok")
+
+    def test_unavailable_or_invalid_coverage_is_not_guessed(self):
+        for suffix in ("", " ?", " -1", " 1201", " 1200x"):
+            self.pr.proj.events.put(("DONE", "600 0 5 5 5.0 1.0" + suffix))
+            result = self.pr._watch_light({"frames_per_rev": 1200, "rpm": 4, "revs": 1}, threading.Event())
+            self.assertNotIn("presented_frames", result)
 
     def test_paged_files_and_stale_selection(self):
         for i in range(34):

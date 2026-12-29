@@ -2149,6 +2149,8 @@ class Printer:
         for key in ("firmware", "update"):
             d[key] = {"state": state[key]["state"]}
         d["history"] = [self._fields(h, ("n", "file", "result")) for h in state["history"][-1:]]
+        if d["state"] == "done" and d["history"] and self._coverage(state["history"][-1]):
+            d["history"][0].update(self._fields(state["history"][-1], ("presented_frames", "frames_per_rev")))
         return d
 
     def panel_files(self):
@@ -2175,7 +2177,8 @@ class Printer:
         records = []
         for entry in self.history:
             record = self._fields(entry, ("n", "t", "id", "file", "revision", "setup", "rpm", "revs", "time_s",
-                                          "delay_s", "factor", "resin_factor", "manual_rpm", "result"))
+                                          "delay_s", "factor", "resin_factor", "manual_rpm", "result",
+                                          "frames_per_rev", "presented_frames", "missed_vsync"))
             if isinstance(entry.get("resin"), dict):
                 record["resin"] = self._fields(entry["resin"], ("name",))
             records.append(record)
@@ -2744,12 +2747,19 @@ class Printer:
         return 0
 
     @staticmethod
+    def _coverage(h):
+        shown, total = h.get("presented_frames"), h.get("frames_per_rev")
+        if type(shown) is int and type(total) is int and 0 <= shown <= total and 0 < total <= 100000:
+            return f" {shown} {total}"
+        return ""  # older players and mpv do not report coverage
+
+    @staticmethod
     def _history_line(index, h, reason):
         verdict = {"under": 1, "ok": 2, "over": 3}.get(h.get("result"), 0)
         date = h.get("t") or ""
         date = date[8:10] + "." + date[5:7] if re.match(r"\d{4}-\d\d-\d\d", date) else "-"
         return (f"FL REC {index} {h.get('n') or 0} {date} {verdict} {h['revs']} {h['rpm']:.4f} "
-                f"{100 * h['factor']:.2f} {h.get('delay_s') or 0:.1f} {h['time_s']:.1f} {reason}")
+                f"{100 * h['factor']:.2f} {h.get('delay_s') or 0:.1f} {h['time_s']:.1f} {reason}" + Printer._coverage(h))
 
     def frame_count(self, f):
         if not f or f.get("format") != "spin" or f.get("error") or not f.get("rpm"):
@@ -3057,8 +3067,8 @@ class Printer:
             self.board_cfg(d if d in (0, 1) else None, g)
         elif p[0] == "STOP":
             self.stop("с экрана принтера")
-        elif p[0] == "RESULT" and len(p) > 1:
-            pct = self.result(p[1])
+        elif p[0] == "RESULT" and (len(p) == 2 or (len(p) == 3 and p[2].isdecimal())):
+            pct = self.result(p[1], int(p[2]) if len(p) == 3 else None)
             if pct is not None:
                 self.esp.send(f"MSG Экспозиция {100 + pct:.0f}%")
         elif p[0] == "FIT":
@@ -3371,12 +3381,7 @@ class Printer:
             self._expose(j, drops0)
             self.proj.black()
             e.send("SPIN 0")
-            e.send("STATE DONE")
-            self.state = "done"
-            entry["drops"] = self.drops
-            entry["sync_ms"] = self.sync_ms
-            self.history.append(entry)
-            self.save_history()
+            self._finish(entry)
         except InterruptedError:
             self.proj.black()
             e.send("SPIN 0")
@@ -3389,8 +3394,21 @@ class Printer:
             e.send(f"STATE ERROR {str(ex)[:40]}")
             self.state, self.msg = "error", str(ex)
         finally:
-            self.wait = None
+            with self.lock:
+                if self.job is j:
+                    self.wait = None
             self.save_settings()
+
+    def _finish(self, entry):
+        # The dial and HTTP can both answer the instant they see "done".
+        # Publish only after the new record is available to either client.
+        with self.lock:
+            entry.update(drops=self.drops, sync_ms=self.sync_ms)
+            self.history.append(entry)
+            self.save_history()
+            self.wait = None
+            self.state = "done"
+            self.esp.send(f"STATE DONE {entry['n']}" + self._coverage(entry))
 
     # ---- the job thread, projector by angle
     def _feed_angles(self, done, feed_lock):
@@ -3507,12 +3525,7 @@ class Printer:
             result = self._watch_light(j, done)
             entry.update(result)
             end_projection(stop=False)
-            e.send("STATE DONE")
-            self.state = "done"
-            entry["drops"] = self.drops
-            entry["sync_ms"] = self.sync_ms
-            self.history.append(entry)
-            self.save_history()
+            self._finish(entry)
         except InterruptedError:
             end_projection(stop=True)
             e.send("STATE IDLE")
@@ -3524,7 +3537,9 @@ class Printer:
             self.state, self.msg = "error", str(ex)
         finally:
             done.set()
-            self.wait = None
+            with self.lock:
+                if self.job is j:
+                    self.wait = None
             self.save_settings()
 
     def _watch_light(self, j, done):
@@ -3542,8 +3557,11 @@ class Printer:
                 self.drops = int(f[1])
                 j.update(turn=j["revs"], left_s=0, progress=1.0)
                 e.send("PROG 100 0")
-                return {"flips": int(f[0]), "missed_vsync": int(f[1]), "dose_min": int(f[2]), "dose_max": int(f[3]),
-                        "dose_mean": float(f[4]), "fill_ms_max": float(f[5])}
+                result = {"flips": int(f[0]), "missed_vsync": int(f[1]), "dose_min": int(f[2]), "dose_max": int(f[3]),
+                          "dose_mean": float(f[4]), "fill_ms_max": float(f[5])}
+                if len(f) >= 7 and f[6].isdecimal() and 0 <= int(f[6]) <= j["frames_per_rev"]:
+                    result["presented_frames"] = int(f[6])
+                return result
             if w == "ERR":
                 raise PrintError("проектор: " + rest[:60])
             if w == "STOPPED":
@@ -3570,7 +3588,7 @@ class Printer:
                     e.send(f"PROG {100 * prog:.1f} {max(0, int(left + 0.99))} {j['turn']}")
                     e.send(f"SYNC {resid:.0f}")
                     if self.drops:
-                        e.send(f"DROPS {self.drops}")
+                        e.send(f"DROPS {self.drops} HDMI")
 
     def _expose(self, j, drops0):
         e = self.esp
