@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src about: blob:; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src about: blob:; img-src data: blob:; media-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>SpinPrinter · Сравнение прошивки</title>
 <style>
 *{box-sizing:border-box}
@@ -100,6 +100,38 @@ iframe{border:1px solid #bab7b7;border-radius:12px;background:white;width:100%;h
  iframe{height:72vh;border-radius:7px;min-height:420px}
 }
 @media(max-width:400px){nav button{font-size:12px}.brand{font-size:15px}#size{display:none}.seg button,.step{padding:0 8px}#choices button{padding:6px 8px}#more{font-size:12px}}
+.step svg{flex-shrink:0}
+#sourceLine{margin-top:16px;display:flex;align-items:center;gap:14px;min-width:0;background:#fff;border:1px solid var(--rule);padding:10px 12px;border-radius:10px}
+#sourceLine .job{flex:1;min-width:0}
+#sourceLine img{width:53px;height:53px;object-fit:contain;background:#1f1f22;border-radius:7px}
+#sourceLine strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sourceLine span{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#sourceLine:has(+ #lcd:not([hidden])) #goFrames{display:none}
+#closeFilm{width:38px;height:38px}
+dialog{border:none;border-radius:16px;background:#fff;color:var(--ink);padding:24px;width:min(460px,92vw);box-shadow:0 12px 54px #0002}
+dialog::backdrop{background:#12101599}
+dialog h2{font-size:22px}
+dialog p{margin:18px 0;color:var(--muted)}
+dialog .step{margin:4px 0;padding:0 14px;height:42px}
+#chooseSpin{background:var(--ink);border-color:var(--ink);color:#fff}
+#chooseSpin:hover{background:#42343a}
+#chooseSpin:disabled{opacity:.6;cursor:progress}
+#fileError{font-size:14px;color:#a0273d;margin-bottom:0}
+#fileError:empty{display:none}
+#dismiss{padding:9px}
+body.drag main{outline:2px dashed var(--rose);outline-offset:6px}
+body.drag dialog{outline:3px dashed var(--rose);outline-offset:-10px}
+@media(max-width:960px){.offline{display:none}}
+@media(max-width:720px){
+  #sourceLine{gap:7px;padding:8px}#sourceLine img{width:42px;height:42px}
+  #sourceLine span{font-size:12px}
+  #sourceLine .step{display:none}
+  dialog{padding:18px}
+  nav{margin:auto;gap:12px}
+  #openSpin{height:34px;gap:5px}
+}
+@media(max-width:520px){header .brand{font-size:0;gap:0}#openSpin i{display:none}}
+@media(max-width:370px){nav{gap:9px}#openSpin{padding:0 6px;font-size:12px}.brand svg{width:22px;height:22px}#openSpin svg{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -108,7 +140,18 @@ iframe{border:1px solid #bab7b7;border-radius:12px;background:white;width:100%;h
   <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true" style="stroke:none"><rect width="32" height="32" rx="8" fill="#ff91b5"/><circle cx="16" cy="16.5" r="11" fill="#19171a"/><path d="M22 13c-1-3.2-12.4-3.2-12.4.6 0 4 12.6.7 12.6 5.2 0 4-11 4.1-12.7.7" fill="none" stroke="#ff91b5" stroke-width="2.3"/><path d="M11 3.8A14 14 0 0 1 29 13l-2-1.6m2 1.6.7-2.6" fill="none" stroke="#19171a" stroke-width="1.2"/></svg>SpinPrinter</div>
   <nav aria-label="Раздел сравнения"><button id="lcdTab" aria-selected="true">Экран принтера</button><button id="webTab" aria-selected="false">Веб-интерфейс</button></nav>
   <span class="offline"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M6 6a5.5 5.5 0 0 0 1 12h10M10 4a8 8 0 0 1 9 6 4 4 0 0 1 2.5 6"/></svg>Без подключения к принтеру</span>
+  <button id="openSpin" class="step" aria-label="Открыть файл .spin" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 18V5h7l3 3h7v3M3 19l3-8h16l-3 8z"/></svg><span><i style="font-style:normal">Открыть </i>.spin</span></button>
 </div></header>
+<dialog id="importer" aria-labelledby="dialogTitle">
+  <div class="line"><h2 id="dialogTitle">Открыть .spin</h2><button id="dismiss" aria-label="Закрыть"><svg viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19"/></svg></button></div>
+  <p>Файл появится в обеих версиях экрана и в веб-интерфейсе. Всё останется в этой вкладке.</p>
+  <div class="controls">
+    <button class="step" id="chooseSpin" autofocus>Выбрать файл</button>
+    <button class="step" id="trySample" hidden>Открыть пример</button>
+  </div>
+  <input type="file" accept=".spin" id="localFile" hidden>
+  <p id="fileError" role="status"></p>
+</dialog>
 <main class="wrap">
 <div class="toolbar">
 <h1 id="heading">Сравнение прошивки</h1>
@@ -122,6 +165,12 @@ iframe{border:1px solid #bab7b7;border-radius:12px;background:white;width:100%;h
   <div class="seg" id="webVersions"><button aria-pressed="false" data-value="base">Было</button><button aria-pressed="true" data-value="next">Стало</button></div>
   <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="print">Печать</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
 </div>
+</div>
+<div id="sourceLine" hidden>
+  <img id="localPng" alt="" hidden>
+  <div class="job"><strong id="localName"></strong><span id="localInfo"></span></div>
+  <button class="step" id="goFrames">Проекции</button>
+  <button id="closeFilm" aria-label="Закрыть файл" title="Закрыть файл"><svg viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19"/></svg></button>
 </div>
 <div id="lcd">
   <div id="choices" aria-label="Начальный экран"><select id="more" aria-label="Другие экраны"></select></div>
@@ -152,6 +201,7 @@ iframe{border:1px solid #bab7b7;border-radius:12px;background:white;width:100%;h
 </main>
 <script>
 /*BOARD_JS*/
+/*SPIN_JS*/
 const $ = id => document.getElementById(id);
 window.addEventListener("error", event => {$("warning").textContent = "Не удалось открыть эмулятор. " + event.message;});
 const boardCode = ["@@BASE_WASM@@","@@PREVIEW_WASM@@"].map(text => new WebAssembly.Module(decode64(text)));
@@ -186,6 +236,7 @@ const screens = {
 };
 let sceneName = "home", theme = "dark", english = false, linked = true, focused = 1, webVersion = "next";
 let boards = [], tick = 0, lastKey = 0, frameRequest = 0;
+let openedFilm = null, importToken=0;
 const panels = Array.from(document.querySelectorAll(".pair section"));
 function selectValue(el, value) {
   for (const b of el.querySelectorAll("button[data-value]")) b.setAttribute("aria-pressed", b.dataset.value === value);
@@ -211,6 +262,12 @@ function refresh() {
   lastKey = tick;
   frameRequest = requestAnimationFrame(loop);
   $("note").textContent = screens[sceneName][1];
+  if(openedFilm && sceneName==="frames") {
+    const r=openedFilm.row;
+    $("note").textContent="Кадры из «"+r.name+"» в порядке записи. "+
+      (r.width===1280 && r.height===800?"Риски отмечают края колбы в эмуляторе.":"Метки колбы доступны для видео 1280 × 800.");
+  }
+  if(openedFilm && sceneName==="home") $("note").textContent="Твой файл стоит первым в списке печати на обоих экранах.";
   selectValue($("choices"), sceneName);
   $("more").value = $("more").querySelector('option[value="' + sceneName + '"]') ? sceneName : "";
 }
@@ -279,7 +336,7 @@ panels.forEach((pane, i) => {
   };
 });
 document.addEventListener("keydown", e => {
-  if ($("lcd").hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("select")) return;
+  if ($("lcd").hidden || $("importer").open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("select,input")) return;
   const k = {ArrowUp:1,ArrowLeft:1,ArrowRight:2,ArrowDown:2,Enter:3," ":3,Escape:4,Backspace:4}[e.key];
   if (!k || (e.target.closest("button") && k===3 && e.target.matches(":focus-visible"))) return;
   e.preventDefault();
@@ -321,10 +378,109 @@ function loadWeb() {
   const page=decoder.decode(decode64(webCode[webVersion]))
     .replaceAll('/api/thumb?id=${n}&v=${f.size}', () => '${window.__demoThumb(n)}')
     .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
-  const shim=sampleProjection.toString()+';window.__scenario='+JSON.stringify($("webState").value)+';'+
+  const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail}:null;
+  const local=JSON.stringify(picked).replaceAll("<","\\u003c");
+  const shim=sampleProjection.toString()+';'+trialPlan.toString()+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
     decoder.decode(decode64("@@WEB_DEMO@@"));
   $("web").querySelector("iframe").srcdoc=page.replace("<head>",() => "<head><script>"+shim+"<\/script>");
 }
+const sampleData="@@SAMPLE@@";
+const dialog=$("importer");
+const closeDialog=()=>{importToken++;dialog.close();};
+function importing(busy) {
+  $("trySample").disabled=$("chooseSpin").disabled=busy;
+  $("chooseSpin").textContent=busy?"Открываю…":"Выбрать файл";
+}
+function askFile() {
+  $("fileError").textContent="";
+  importing(false);
+  if(!dialog.open) dialog.showModal();
+}
+function openFrames() {
+  showTab(false);
+  sceneName="frames";
+  focused=1;
+  selectValue($("mobile"),"next");
+  panels.forEach((p,i)=>p.classList.toggle("show",i===1));
+  refresh();
+  panels[1].querySelector("canvas").focus({preventScroll:true});
+}
+async function useFile(file) {
+  const token=++importToken;
+  askFile();
+  importing(true);
+  try {
+    const film=await openLocalPrint(file,"film"+token);
+    if(importToken!==token) { film.close(); return; }
+    openedFilm?.close();
+    openedFilm=film;
+    const r=film.row;
+    $("localName").textContent=r.name;
+    $("localName").title=r.name;
+    $("localInfo").textContent=r.width+"×"+r.height+" · "+r.frames_per_rev+" кадр./об. · "+
+      Number(r.rpm.toFixed(2)).toLocaleString("ru-RU")+" об/мин";
+    $("localPng").hidden=!film.picture;
+    if(film.picture) $("localPng").src=film.picture.thumbnail;
+    else $("localPng").removeAttribute("src");
+    $("sourceLine").hidden=false;
+    dialog.close();
+    if($("web").hidden) openFrames();
+    else {
+      sceneName="frames";
+      refresh();
+      $("webState").value="ready";
+      loadWeb();
+    }
+  } catch(e) {
+    if(token===importToken) $("fileError").textContent=e?.message && /^[А-ЯЁ]/.test(e.message)?e.message:badSpin;
+  } finally { if(token===importToken) importing(false); }
+}
+$("openSpin").onclick=askFile;
+$("dismiss").onclick=closeDialog;
+dialog.oncancel=()=>{importToken++;};
+$("chooseSpin").onclick=()=>$("localFile").click();
+$("localFile").onchange=e=>{
+  const file=e.target.files[0];
+  e.target.value="";
+  if(file) useFile(file);
+};
+$("trySample").hidden=!sampleData;
+$("trySample").onclick=()=>useFile(new File([decode64(sampleData)],"Трилистник.spin"));
+$("goFrames").onclick=openFrames;
+$("closeFilm").onclick=()=>{
+  openedFilm?.close(); openedFilm=null;
+  $("localPng").removeAttribute("src");
+  $("sourceLine").hidden=true;
+  $("localName").textContent=$("localInfo").textContent="";
+  sceneName="home";
+  refresh();
+  if(!$("web").hidden) loadWeb();
+};
+document.addEventListener("dragover", e=>{
+  if(!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  document.body.classList.add("drag");
+});
+document.addEventListener("dragleave",e=>{if(!e.relatedTarget) document.body.classList.remove("drag");});
+document.addEventListener("drop",e=>{
+  e.preventDefault();
+  document.body.classList.remove("drag");
+  const file=e.dataTransfer.files[0];
+  if(file) useFile(file);
+});
+window.addEventListener("message",async event=>{
+  const target=$("web").querySelector("iframe").contentWindow;
+  if(event.source!==target || $("web").hidden) return;
+  const d=event.data;
+  if(d?.action==="tryFile" && d.file instanceof File) return useFile(d.file);
+  const film=openedFilm;
+  if(!film || d?.action!=="frame" || d.revision!==film.row.revision || !Number.isInteger(d.ticket)) return;
+  const reply={action:"frameResult",revision:d.revision,ticket:d.ticket};
+  try {
+    reply.frame=await film.frame(d.sample,d.left,d.right,()=>film===openedFilm);
+  } catch {}
+  if(film===openedFilm) target.postMessage(reply,"*");
+});
 refresh();
 </script>
 </body>

@@ -307,6 +307,56 @@ def verify_comparison(page, path):
                 frame.locator("#wifiJoin").click()
                 expect(frame.locator("#wifiTitle")).to_contain_text("подключ")
     print(f"Compare: {count} scenes on each board, both themes, controls, Wi-Fi AP and web modes OK")
+    if page.evaluate("!!sampleData"):
+        verify_local_file(page)
+
+
+def verify_local_file(page):
+    loc = page.locator
+    loc("#lcdTab").click()
+    loc("#openSpin").click()
+    loc("#trySample").click()
+    expect(loc("#localName")).to_have_text("Трилистник.spin")
+    expect(loc("#localPng")).to_be_visible()
+    assert page.evaluate("boards.every(b=>b.rows[0]===b.own)")
+    for w in (320, 375, 414, 540, 720, 768, 980, 1366):
+        viewport(page, w)
+        no_scroll(page, "local print")
+    # Cross a lot of samples during a seek. Only the last requested one may reach the TFT.
+    page.evaluate("()=>{for(let k=0;k<8;k++) press(1,2)}")
+    page.wait_for_function("() => openedFilm.frames.has(80)")
+    assert page.evaluate("""async() => {
+      const a=await openedFilm.frame(0,440,840);
+      const b=await openedFilm.frame(8,440,840);
+      const c=await openedFilm.frame(0,540,940);
+      return a.number===1 && b.number===81 && a.left===66 && a.right===126 &&
+        a.gray.some((p,i)=>Math.abs(p-b.gray[i])>50) && c.left===81 &&
+        a.gray.every((p,i)=>p===0 || p===c.gray[i+15]);
+    }""")
+    loc("#more").select_option("detail")
+    assert page.evaluate("boards.every(b=>b.job.id===b.own && Math.abs(b.job.duration-83.25)<1e-6)")
+    loc("#openSpin").click()
+    # An unreadable new archive must leave the open sample intact.
+    loc("#localFile").set_input_files({"name":"Ошибка.spin", "mimeType":"application/zip", "buffer":b"bad zip"})
+    expect(loc("#fileError")).not_to_be_empty()
+    page.keyboard.press("Escape")
+    expect(loc("#importer")).to_be_hidden()
+    expect(loc("#localName")).to_have_text("Трилистник.spin")
+    loc("#webTab").click()
+    loc("#webState").select_option("ready")
+    f = page.frames[-1]
+    expect(f.locator("#files .go").first).to_contain_text("Трилистник.spin")
+    f.locator("#files .go").first.click()
+    f.locator("#shFrames").click()
+    expect(f.locator("#counter")).to_have_text("Кадр 1 / 360")
+    f.locator("#seek").press("End")
+    expect(f.locator("#counter")).to_have_text("Кадр 351 / 360")
+    assert page.evaluate("openedFilm.frames.has(350)")
+    loc("#closeFilm").click()
+    expect(loc("#sourceLine")).to_be_hidden()
+    expect(page.frames[-1].locator("#files .go").first).to_contain_text("Решётка.spin")
+    assert page.evaluate("!openedFilm && boards.every(b=>!b.film)")
+    print("Local .spin: sample, PNG, changed angles, guides, rapid seek, failed load, web and close OK")
 
 
 def main():
