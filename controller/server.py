@@ -2642,6 +2642,17 @@ class Printer:
             time.sleep(0.1)
         raise InterruptedError
 
+    def _announce_job(self, j):
+        # The first argument of TURNS stays compatible with older screens.
+        e = self.esp
+        self.send_shape(j["id"])
+        e.send("FILE " + screen_text(j["file"]))
+        e.send(f"TURNS {j['revs']} {j['time_s']:.2f} {100 * j['factor']:.2f} "
+               f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
+        e.send(f"RPM {j['rpm']:.4f}")
+        e.send("SPIN 1")
+        e.send("STATE PRINT")
+
     def _run(self):
         j = self.job
         e = self.esp
@@ -2649,12 +2660,7 @@ class Printer:
         try:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
             self.proj.black()
-            self.send_shape(j["id"])
-            e.send("FILE " + screen_text(j["file"]))
-            e.send(f"TURNS {j['revs']}")
-            e.send(f"RPM {j['rpm']:.4f}")
-            e.send("SPIN 1")
-            e.send("STATE PRINT")
+            self._announce_job(j)
             # 1) motor up to speed
             t0 = time.monotonic()
 
@@ -2768,12 +2774,7 @@ class Printer:
             # unpacks while the motor spins up
             pr.load(j["path"], frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
             threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
-            self.send_shape(j["id"])
-            e.send("FILE " + screen_text(j["file"]))
-            e.send(f"TURNS {j['revs']}")
-            e.send(f"RPM {j['rpm']:.4f}")
-            e.send("SPIN 1")
-            e.send("STATE PRINT")
+            self._announce_job(j)
             t0 = time.monotonic()
             loaded = {}
 
@@ -2893,10 +2894,10 @@ class Printer:
                 prog = max(0.0, min(1.0, deg / total))
                 left = (total - deg) / (j["rpm"] * 6.0)
                 self.drops, self.sync_ms = int(missed), resid
-                j.update(turn=min(j["revs"], int(prog * j["revs"]) + 1), left_s=left, progress=prog)
+                j.update(turn=min(j["revs"], int(max(0.0, deg) / 360.0) + 1), left_s=left, progress=prog)
                 if now - last_msg > 0.5:
                     last_msg = now
-                    e.send(f"PROG {100 * prog:.1f} {int(left + 0.99)}")
+                    e.send(f"PROG {100 * prog:.1f} {max(0, int(left + 0.99))} {j['turn']}")
                     e.send(f"SYNC {resid:.0f}")
                     if self.drops:
                         e.send(f"DROPS {self.drops}")
@@ -2956,10 +2957,11 @@ class Printer:
             self.drops = max(0, drops - drops0)
             prog = max(0.0, min(1.0, (angle_now - j.get("angle0", 0.0)) / (j["revs"] * 360.0)))
             left = remaining / (j["rpm"] * 6.0)
-            j.update(turn=min(j["revs"], int(prog * j["revs"]) + 1), left_s=left, progress=prog)
+            turn = 1 + int(max(0, angle_now - j.get("angle0", 0.0)) / 360.0)
+            j.update(turn=min(j["revs"], turn), left_s=left, progress=prog)
             if now - last_msg > 0.5:
                 last_msg = now
-                e.send(f"PROG {100 * prog:.1f} {int(left + 0.99)}")
+                e.send(f"PROG {100 * prog:.1f} {max(0, int(left + 0.99))} {j['turn']}")
                 if self.sync_ms is not None:
                     e.send(f"SYNC {self.sync_ms:.0f}")
                 if self.drops:

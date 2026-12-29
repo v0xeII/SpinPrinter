@@ -173,12 +173,12 @@ int main(int argc, char** argv) {
   line("RPM 4");
   line("SPIN 1");
   line("STATE PRINT");
-  line("TURNS 6");
+  line("TURNS 6 90.00 100 3 360 4");
   frames(300);
   line("WAIT 272 warm");
   frames(700);
   shot("print_wait");
-  line("PROG 42 51");
+  line("PROG 42 51 3");
   line("SYNC 3");
   frames(1500);
   shot("print");
@@ -318,5 +318,16 @@ int main(int argc, char** argv) {
   line("STATE ERROR Видео рассчитано на другое направление вращения. Нужен режим angle");
   frames(900);
   shot("error");
+  line("FILE Решётка.spin");
+  line("TURNS 6 90.00 100 3 360 4");
+  line("STATE PRINT");
+  line("PROG 42 51 3");
+  frames(550);
+  key(K_OK);
+  shot("detail");
+  key(K_UP);
+  line("PROG 67.8 7614 5");
+  frames(500);
+  shot("long_print");
   return 0;
 }

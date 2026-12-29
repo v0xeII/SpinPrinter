@@ -106,7 +106,7 @@ static void printTelemetry() {
   ui_line("SHAPE 0 183c7edbdb7e3c18", nowMs);
   ui_line("SHAPE END", nowMs);
   ui_line("FILE cube.spin", nowMs);
-  ui_line("TURNS 6", nowMs);
+  ui_line("TURNS 6 91.125 101.25 3 360 3.9506", nowMs);
   ui_line("RPM 3.9506", nowMs);
   ui_line("SPIN 1", nowMs);
   ui_line("STATE PRINT", nowMs);
@@ -131,6 +131,16 @@ static void printTelemetry() {
     exit(1);
   }
   ui_line("DROPS 0", nowMs);
+  keys({K_OK});
+  assert(printing != steadyFrame("Job details"));
+  keys({K_DOWN});
+  assert(printing == steadyFrame("Back to live telemetry"));
+  // Rounded telemetry at a turn boundary can stand for either side.
+  ui_line("PROG 50.0 46 3", nowMs);
+  auto lastFrame = steadyFrame("End of third turn");
+  ui_line("PROG 50.0 46 4", nowMs);
+  assert(lastFrame != steadyFrame("Start of fourth turn"));
+  EXPECT(nullptr);
   if (warm == printing) {
     fprintf(stderr, "Display did not react to the change from warm-up to printing\n");
     exit(1);
@@ -251,9 +261,18 @@ static void backButton() {
 }
 
 static void printSetup() {
+  ui_line("ASK 5 80 sample.spin", nowMs);
+  ui_key(K_OK, nowMs);  // a click already queued before the prompt appeared
+  EXPECT(nullptr);
+  frames(600);
+  assert(ui_back_hit(280, 186));
+  keys({K_DOWN, K_OK});
+  EXPECT("EV NO");
   openSetup(true, true);
   keys({K_OK});
   EXPECT("EV PRINT_JOB 0 6 1.25 3");
+  keys({K_OK});
+  EXPECT(nullptr);  // waiting for the controller, no duplicate start
   printTelemetry();
 
   openSetup(true, true);
