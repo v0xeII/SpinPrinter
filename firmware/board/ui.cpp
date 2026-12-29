@@ -2195,9 +2195,7 @@ static void drawTopBar(Canvas& c) {
       }
       if (screen == SC_WIFI && !scanOnPi && Canvas::textWidth(F_SM, title) > room)
         title = S.lang ? "ESP32 · 2.4 GHz" : "ESP32 · 2,4 ГГц";
-      bool home = screen == SC_MENU && pv.page == PG_MAIN;
-      int x = home ? 35 : 12;
-      if (home) drawLogo(c, 19, 14, 18, 1, 0);
+      const int x = screen == SC_MENU && pv.page == PG_MAIN ? 8 : 12;
       const Font& font = Canvas::textWidth(F_MD, title) <= headerRight - x ? F_MD : F_SM;
       fitText(font, title, tt, sizeof tt, headerRight - x);
       c.text(font, x, &font == &F_MD ? 20 : 19, tt, screen == SC_FRAMES && film.warning() ? WARN : LIGHT);

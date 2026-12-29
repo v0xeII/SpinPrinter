@@ -57,8 +57,22 @@ def no_scroll(frame, scenario):
     assert width >= content, (scenario, width, content)
 
 
+def verify_logo(frame):
+    import base64
+    import hashlib
+    logo = frame.locator("#brandMark")
+    logo.evaluate("img => img.decode()")
+    src = logo.get_attribute("src")
+    assert src == frame.locator("#brandIcon").get_attribute("href")
+    assert src.startswith("data:image/svg+xml;base64,")
+    # SpinSlicer/assets/spinslicer.svg and website/logo.svg, without re-drawing its S or arrow.
+    assert hashlib.sha256(base64.b64decode(src.split(",", 1)[1])).hexdigest() == (
+        "c5be1bb8e8292cfd0d33e21c941f031add1bf66294ff20d4897e5ce7fbb68fc3")
+
+
 def verify_web(page, url, pr):
     page.goto(url)
+    verify_logo(page)
     loc = page.locator
     expect(loc("#printer")).to_be_visible()
     expect(loc("#files .go")).to_have_count(2)
@@ -289,6 +303,7 @@ def verify_optics(page):
 
 def verify_comparison(page, path):
     page.goto(path.resolve().as_uri())
+    verify_logo(page)
     loc = page.locator
     expect(loc("#warning")).to_be_empty()
     page.keyboard.press("Enter")
@@ -353,7 +368,8 @@ def verify_comparison(page, path):
                     no_scroll(frame, "web log")
                 viewport(page)
             if state in ("ready", "ap") and version=="next":
-                expect(frame.locator("#vial,#knot")).to_have_count(0)
+                verify_logo(frame)
+                expect(frame.locator("#vial,#knot,.brand svg")).to_have_count(0)
                 recent = frame.locator("#heroBtns .recent button")
                 expect(recent).to_have_text("Решётка.spin")
                 assert recent.locator("span").evaluate("e => e.scrollWidth <= e.clientWidth")
