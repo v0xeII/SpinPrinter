@@ -35,7 +35,7 @@ enum Str {
   S_TAGLINE,
   // exposure
   S_TURNS_UNIT, S_PLAN, S_NO_PLAN, S_W_CADENCE, S_W_DOSE, S_OF,
-  S_DROPS, S_HOW, S_R_UNDER, S_R_OK, S_R_OVER, S_PI_LOST,
+  S_DROPS, S_HOW, S_R_UNDER, S_R_OK, S_R_OVER, S_PI_LOST, S_RESULT_ERROR,
   // axolotl
   S_AXO_SHOW, S_AXO_COLOR, S_C_PINK, S_C_GOLD, S_C_WILD, S_C_BLACK, S_C_BLUE, S_C_RGB,
   // customisation
@@ -96,6 +96,7 @@ static constexpr const char* STR[2][S_COUNT] = {
         "оборотов", "цель", "без расчёта SpinSlicer: подбери обороты", "Экспорт 30 к/с",
         "доза", "из",
         "пропуски кадров", "Как получилось?", "Недосвет", "Норма", "Пересвет", "Нет связи с Pi. Стоп",
+        "Оценка не сохранена",
         "Главная", "Окраска", "Розовый", "Золотой", "Дикий", "Чёрный", "Голубой", "Радуга RGB",
         "Выбрать файл", "Карточка", "Аксолотль",
         "Ещё удержание для стопа", "из SpinSlicer", "Запускаю…", "Печать отменена",
@@ -153,6 +154,7 @@ static constexpr const char* STR[2][S_COUNT] = {
         "turns", "target", "no SpinSlicer plan: pick the turns", "Export at 30 fps",
         "dose", "of",
         "dropped frames", "How did it come out?", "Under", "Good", "Over", "Pi offline. Print stopped",
+        "Rating not saved",
         "Home", "Colour", "Pink", "Golden", "Wild", "Black", "Blue", "Rainbow RGB",
         "Select a file", "Card", "Axolotl",
         "Hold again to stop", "from SpinSlicer", "Starting…", "Print cancelled",

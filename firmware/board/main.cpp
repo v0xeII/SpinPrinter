@@ -27,6 +27,7 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 static Preferences prefs;
 static bool haveScreen = false;
+static bool wiringSaved = false;
 static Board board;
 static char boardSig[96];  // the wiring in use, for the PINS answer
 static char tftBoot[128];  // readable even if USB connected after the startup log
@@ -36,8 +37,8 @@ static Board loadBoard() {
   Board saved;
   bool have = prefs.getBytesLength("board") == sizeof(Board) && prefs.getBytes("board", &saved, sizeof saved) == sizeof saved;
   Board mine = board_for_boot(have ? &saved : nullptr);
-  if ((!have || memcmp(&saved, &mine, sizeof mine) != 0) && prefs.putBytes("board", &mine, sizeof mine) != sizeof mine)
-    Serial.println("ERR wiring not saved");
+  wiringSaved = (have && !memcmp(&saved, &mine, sizeof mine)) || prefs.putBytes("board", &mine, sizeof mine) == sizeof mine;
+  if (!wiringSaved) Serial.println("ERR wiring not saved");
   return mine;
 }
 
@@ -130,14 +131,17 @@ static void handleLine(const char* buf) {
     sendLine(tftBoot);
     return;
   }
+  // A release can preserve custom pins only if this exact map reached NVS.
+  if ((!wiringSaved || !haveScreen) && !strcmp(buf, "PINS")) {
+    char line[120];
+    snprintf(line, sizeof line, "SPINPINS %s%s", boardSig, wiringSaved ? " nvs" : "");
+    sendLine(line);
+    sendLine("SPINBUILD " SPIN_BUILD);
+    return;
+  }
   if (!haveScreen) {  // no UI to hand the rest to: say why
     if (!strcmp(buf, "PING")) sendLine(USB_PONG FW_VERSION);  // (the controller reads the version as the last word)
-    else if (!strcmp(buf, "PINS")) {
-      char line[120];
-      snprintf(line, sizeof line, "SPINPINS %s nvs", boardSig);
-      sendLine(line);
-      sendLine("SPINBUILD " SPIN_BUILD);
-    } else sendLine("ERR no screen: check the screen's wires (config.h)");
+    else sendLine("ERR no screen: check the screen's wires (config.h)");
     return;
   }
   if (!strcmp(buf, "POS")) {  // time-critical: answer right here

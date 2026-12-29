@@ -27,6 +27,7 @@ import queue
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -461,19 +462,21 @@ class Esp:
             if line == "EV STOP":  # never waits behind a slow event (a list of a big USB stick)
                 threading.Thread(target=self.on_event, args=("STOP",), daemon=True).start()
             elif (hasattr(self, "on_print_event") and
-                  (line in ("EV GO", "EV NO") or line.startswith(("EV RUN ", "EV PRINT")))):
+                  (line in ("EV GO", "EV NO") or line.startswith(("EV RUN ", "EV PRINT", "EV RESULT ")))):
                 self.events.put((line[3:], time.monotonic()))
             else:
                 self.events.put(line[3:])
 
     def pause(self, timeout=3.0):
         """Let go of the serial port (esptool needs it). Returns the port the ESP was on."""
+        if not self.connected or self.ser is None:
+            return None
         port = self.port
         self.paused.set()
         end = time.monotonic() + timeout
         while self.ser is not None and time.monotonic() < end:
             time.sleep(0.05)
-        return port
+        return port if self.ser is None and self.port == port else None
 
     def resume(self):
         self.connected = False
@@ -728,13 +731,17 @@ class AngleProjector:
         return self.send("IMAGE " + path)
 
     def image_ready(self):
-        # IMAGE has no success reply. The player handles stdin in order, so by PONG a
-        # failed IMAGE has already put its ERR in the queue. Only static targets wait.
+        # IMAGE and BLACK have no success reply. The player reads commands in
+        # order, so PONG puts the boundary after any prior errors or progress.
         self.image_ping.clear()
         return self.send("PING") and self.image_ping.wait(0.5)
 
     def load(self, path, frames_per_turn, offset_px, reverse=False, phase_deg=0.0):
         """reverse: the video was made for the other turning direction; phase_deg: angle of frame 0."""
+        # The previous job may have been cancelled in the middle of LOAD.
+        # Do not let an old, still in-flight LOADED satisfy this job.
+        if not self.image_ready():
+            raise PrintError("Плеер не подтвердил готовность к загрузке")
         self.drain()
         self.stat = None
         for line in (f"OFFSET {int(offset_px)}", f"REVERSE {1 if reverse else 0}",
@@ -941,6 +948,10 @@ class SpinError(ValueError):
     """A .spin file that cannot be printed: the message is for the user (Russian, like the screen)."""
 
 
+class SpinStorageError(SpinError):
+    """A temporary I/O failure. Retry on the next scan instead of caching a bad archive."""
+
+
 def _num(v, positive=False):
     ok = isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= sys.float_info.max
     return ok and (not positive or v > 0)
@@ -973,6 +984,8 @@ def check_spin_meta(meta, names=None):
     if video.get("fps") is not None and not _num(video["fps"], positive=True):
         raise SpinError("video.fps должно быть > 0")
     turn = video.get("frames_per_rev") or video.get("frames")
+    if video.get("frames") and turn > video["frames"]:
+        raise SpinError("video.frames_per_rev больше числа кадров в видео")
     if turn and video.get("fps") and not _printable_timing(turn, video["fps"]):
         raise SpinError("video.fps и число кадров за оборот дают недопустимую скорость")
     if video.get("frame0_angle_deg") is not None and not _num(video["frame0_angle_deg"]):
@@ -1001,8 +1014,11 @@ def _spin_manifest(z):
     except (ValueError, RecursionError):
         raise SpinError("spin.json не читается (это не JSON)") from None
     check_spin_meta(meta, names)
-    if names.count(meta["video"].get("file") or "video.mp4") != 1:
+    video = meta["video"].get("file") or "video.mp4"
+    if names.count(video) != 1:
         raise SpinError("в .spin несколько видео с одним именем")
+    if video == "spin.json" or z.getinfo(video).is_dir() or z.getinfo(video).file_size == 0:
+        raise SpinError("В .spin нет данных видео")
     return meta
 
 
@@ -1049,12 +1065,14 @@ def extract_spin(path, dst):
                         continue
                     with open(os.path.join(dst, extra), "wb") as f:
                         f.write(data)
-    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError, zlib.error, UnicodeError) as e:
-        for n in ("video.mp4.part",):
-            try:
-                os.unlink(os.path.join(dst, n))
-            except OSError:
-                pass
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, NotImplementedError,
+            zlib.error, UnicodeError) as e:
+        try:
+            os.unlink(out + ".part")
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            raise SpinStorageError("Не удалось распаковать .spin. Проверь носитель и свободное место.") from e
         raise SpinError(f"файл .spin повреждён ({e})") from None
     return meta
 
@@ -1322,6 +1340,10 @@ class Library:
         os.makedirs(self.spin_root, exist_ok=True)
         self.meta_path = os.path.join(root, "library.json")
         self.meta = load_json(self.meta_path, {})
+        self.dirty = False
+        self.resume_thumbs = set(self.meta)
+        self.thumb_jobs = {}
+        self.thumb_worker = None
         self.frame_inputs = {}  # only already-listed .spin sources, keyed by their opaque file ID
         self.sources = {}  # IDs observed during a scan or an upload, never paths supplied by the client
         self.usb_dirs_fn = usb_dirs_fn
@@ -1335,6 +1357,17 @@ class Library:
 
     def _save(self):
         save_json(self.meta_path, self.meta, indent=1)
+        self.dirty = False
+
+    def _flush(self):
+        # A scan can discover hundreds of files. Persist the index once, including
+        # changes made by any concurrent readers, instead of fsync for every row.
+        with self.lock:
+            if self.dirty:
+                try:
+                    self._save()
+                except OSError as error:
+                    log("could not save library cache:", error)
 
     def lib_path(self, name):
         return os.path.join(self.root, safe_name(name))
@@ -1351,23 +1384,63 @@ class Library:
     def spin_dir(self, fid):
         return os.path.join(self.spin_root, hashlib.sha1(fid.encode()).hexdigest()[:16])
 
-    @staticmethod
-    def _thumb_from_video(video, out):
+    def _thumb_from_video(self, video, out):
+        # A cold library scan must not start a separate decoder for every
+        # pending thumbnail at once. Each output keeps just its newest request.
         try:
-            subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", "scale=320:-2", "-frames:v", "1", out],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:  # no ffmpeg (a PC test): no picture
-            pass
+            stamp = self._stamp(os.stat(video))
+        except OSError:
+            return
+        with self.lock:
+            self.thumb_jobs[out] = (video, stamp)
+            if self.thumb_worker is None:
+                self.thumb_worker = threading.Thread(target=self._render_thumbs, name="thumbnails", daemon=True)
+                try:
+                    self.thumb_worker.start()
+                except RuntimeError:
+                    self.thumb_worker = None
+                    self.thumb_jobs.clear()
+
+    def _render_thumbs(self):
+        while True:
+            with self.lock:
+                if not self.thumb_jobs:
+                    self.thumb_worker = None
+                    return
+                out, job = next(iter(self.thumb_jobs.items()))
+            video, stamp = job
+            try:
+                if self._stamp(os.stat(video)) != stamp:
+                    continue
+                with tempfile.TemporaryDirectory(dir=self.thumbs) as stage:
+                    tmp = os.path.join(stage, "frame.jpg")
+                    result = subprocess.run(
+                        ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+                         "-i", video, "-vf", "scale=320:-2", "-frames:v", "1", tmp],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                    if result.returncode == 0 and self._stamp(os.stat(video)) == stamp:
+                        with self.lock:
+                            if self.thumb_jobs.get(out) is job:
+                                os.replace(tmp, out)
+            except (OSError, subprocess.SubprocessError):
+                pass  # a missing decoder or USB stick must not prevent printing
+            finally:
+                with self.lock:
+                    if self.thumb_jobs.get(out) is job:
+                        del self.thumb_jobs[out]
 
     def _spin_info(self, fid, path):
         """Unpack and check a .spin; metadata from spin.json (ffprobe only for what it leaves out)."""
         d = self.spin_dir(fid)
         try:
             meta = extract_spin(path, d)
+            info = self._spin_details(d, meta)
+        except SpinStorageError:
+            raise
         except SpinError as e:
             log("bad .spin", path, e)
+            self._clear_thumb(fid)
             return {"error": str(e), "format": "spin"}
-        info = self._spin_details(d, meta)
         self._spin_images(fid, d, info)
         return info
 
@@ -1380,19 +1453,31 @@ class Library:
         if len(info) < 4:
             info = dict(probe(video) or {}, **info)
             info.pop("plan", None)
+        if not (_num(info.get("frames"), True)
+                and _printable_timing(v.get("frames_per_rev") or info["frames"], info.get("fps"))):
+            raise SpinError("Не удалось определить число кадров и частоту видео")
+        if (v.get("frames_per_rev") or 0) > info["frames"]:
+            raise SpinError("В видео не хватает кадров на полный оборот")
         info.update(plan=plan, format="spin", title=meta.get("name"))
         return info
 
-    def _spin_images(self, fid, d, info):
-        info["video"] = os.path.join(d, "video.mp4")
+    def _clear_thumb(self, fid):
         thumb = self.thumb_path(fid)
-        png = thumb[:-4] + ".png"
-        preview = os.path.join(d, "preview.png")
-        for p in (png, thumb):
+        with self.lock:
+            self.thumb_jobs.pop(thumb, None)
+        for p in (thumb[:-4] + ".png", thumb):
             try:
                 os.unlink(p)
             except OSError:
                 pass
+
+    def _spin_images(self, fid, d, info):
+        info["video"] = os.path.join(d, "video.mp4")
+        info["video_stamp"] = self._stamp(os.stat(info["video"]))
+        thumb = self.thumb_path(fid)
+        png = thumb[:-4] + ".png"
+        preview = os.path.join(d, "preview.png")
+        self._clear_thumb(fid)
         if os.path.exists(preview):
             with open(preview, "rb") as src, open(png, "wb") as dst:
                 dst.write(src.read())
@@ -1401,18 +1486,54 @@ class Library:
             self._thumb_from_video(info["video"], thumb)
 
     @staticmethod
-    def _stat(path):
+    def _stamp(st):
+        return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+
+    @classmethod
+    def _stat(cls, path, cached_key=None):
         st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
         key = f"{st.st_size}:{st.st_mtime_ns}"
         if path.lower().endswith(SPIN_EXT):
-            key += ":vial"
+            # FAT timestamps are coarse, and a replacement stick can reuse the
+            # same label, file name and length. Read only the ZIP directory.
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    members = [(i.filename, i.CRC, i.file_size) for i in archive.infolist()]
+                signature = hashlib.sha256(json.dumps(members).encode()).hexdigest()[:24]
+            except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError, UnicodeError):
+                signature = "invalid:" + cls._stamp(st)
+            key += ":vial:" + signature
+        else:
+            key += f":{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:"
+            if cached_key and cached_key.startswith(key):
+                return st, cached_key  # paging through a previously listed plain video
+            # FAT and Windows can report identical attributes for two different
+            # clips. On selection and before exposure, also check up to 12 KiB
+            # spread over the video. A normal page turn only needs stat().
+            sample = hashlib.sha256()
+            block = 4096
+            with open(path, "rb", buffering=0) as src:
+                if st.st_size <= 3 * block:
+                    sample.update(src.read(3 * block))
+                else:
+                    for offset in (0, (st.st_size - block) // 2, st.st_size - block):
+                        src.seek(offset)
+                        sample.update(src.read(block))
+            key += sample.hexdigest()[:24]
         return st, key
 
     def _cache(self, fid, info, st, key, old):
-        m = dict(info, key=key, size=st.st_size, added=old.get("added", time.time()), revs=old.get("revs"))
+        # A manual video override belongs to the bytes the user inspected. The
+        # shorter key is from controllers predating file identity tracking.
+        same = old.get("key") in (key, f"{st.st_size}:{st.st_mtime_ns}")
+        revs = old.get("revs") if same and info.get("format") != "spin" else None
+        m = dict(info, key=key, size=st.st_size, added=old.get("added", time.time()), revs=revs)
         with self.lock:
             self.meta[fid] = m
-            self._save()
+            self.resume_thumbs.discard(fid)
+            self.dirty = True
         return m
 
     def accept_upload(self, name, src, info, unpacked):
@@ -1420,42 +1541,73 @@ class Library:
         fid = "lib/" + name
         dst = self.lib_path(name)
         with self._guard(fid):
-            os.replace(src, dst)
+            # Validate the resulting plan, including MP4 tags and filename RPM,
+            # while the old file and all its previews are still intact.
+            self._describe(fid, dst, "lib", info)
+            if unpacked:
+                # The original archive is the source of truth. Publish it last,
+                # after staging the cache and thumbnail. Directory renames avoid
+                # copying a second full video on a small SD card.
+                d, thumb = self.spin_dir(fid), self.thumb_path(fid)
+                backups = []
+                moved = False
+                try:
+                    for target in (d, thumb, thumb[:-4] + ".png"):
+                        if os.path.exists(target):
+                            backup = os.path.join(os.path.dirname(src), ".old-" + os.path.basename(target))
+                            os.replace(target, backup)
+                            backups.append((target, backup))
+                    os.replace(unpacked, d)
+                    moved = True
+                    self._spin_images(fid, d, info)
+                    os.replace(src, dst)
+                except OSError:
+                    if moved:
+                        self._clear_thumb(fid)
+                        os.replace(d, unpacked)
+                    for target, backup in reversed(backups):
+                        os.replace(backup, target)
+                    raise
+            else:
+                os.replace(src, dst)
+                self._clear_thumb(fid)
+                self._thumb_from_video(dst, self.thumb_path(fid))
             with self.lock:
                 self.frame_inputs.pop(fid, None)
-                self.meta.pop(fid, None)
-            if unpacked:
-                d = self.spin_dir(fid)
-                os.makedirs(d, exist_ok=True)
-                for n in ("video.mp4", "preview.png", "slicer.json"):
-                    pending, target = os.path.join(unpacked, n), os.path.join(d, n)
-                    if os.path.exists(pending):
-                        os.replace(pending, target)
-                    elif os.path.exists(target):
-                        os.unlink(target)
-                self._spin_images(fid, d, info)
-            else:
-                self._thumb_from_video(dst, self.thumb_path(fid))
             st, key = self._stat(dst)
             self._cache(fid, info, st, key, {})
             return self.added(name)
 
-    def _info(self, fid, path):
+    def _info(self, fid, path, listing=False):
         """Cached metadata; re-probed (a .spin: unpacked again) when the file changes."""
-        st, key = self._stat(path)
         with self.lock:
             old = m = self.meta.get(fid)
-        if m is not None and m.get("video") and not os.path.exists(m["video"]):
-            m = None  # the unpacked video is gone: unpack again
+        st, key = self._stat(path, m.get("key") if listing and m else None)
+        if m is not None and m.get("video"):
+            try:
+                if m.get("video_stamp") != self._stamp(os.stat(m["video"])):
+                    m = None  # a truncated or replaced cache must be rebuilt from the archive
+            except FileNotFoundError:
+                m = None
         if m is None or m.get("key") != key:
             if path.lower().endswith(SPIN_EXT):
                 info = self._spin_info(fid, path)
             else:
                 info = probe(path) or {}
-                self._thumb_from_video(path, self.thumb_path(fid))
+                self._clear_thumb(fid)
+                if _printable_timing(info.get("frames"), info.get("fps")):
+                    self._thumb_from_video(path, self.thumb_path(fid))
+                else:
+                    info = {"error": "Не удалось прочитать видео"}
             if self._stat(path)[1] != key:
                 raise OSError("file changed while reading")
             m = self._cache(fid, info, st, key, old or {})
+        elif fid in self.resume_thumbs:
+            # A reboot may have interrupted queued JPEG generation after the
+            # index was saved. Check each restored row just once.
+            self.resume_thumbs.discard(fid)
+            if m.get("frames") and not m.get("preview") and not os.path.isfile(self.thumb_path(fid)):
+                self._thumb_from_video(m.get("video") or path, self.thumb_path(fid))
         return m
 
     @staticmethod
@@ -1479,25 +1631,33 @@ class Library:
             changed["revision"] = f["revision"].partition(":")[0] + ":" + str(float(revs))
         return changed
 
-    def _entry(self, fid, path, source):
+    def _entry(self, fid, path, source, *, listing=False):
         with self._guard(fid):
-            row = self._entry_locked(fid, path, source)
+            try:
+                row = self._describe(fid, path, source, self._info(fid, path, listing))
+            except SpinError as error:
+                # One bad filename, MP4 tag or older sidecar on a USB stick
+                # must not prevent another file from being opened.
+                info = self.meta.get(fid) or {}
+                row = {"id": fid, "name": os.path.basename(path), "source": source, "error": str(error),
+                       "size": info.get("size", 0), "format": "spin" if path.lower().endswith(SPIN_EXT) else "video"}
             with self.lock:
                 self.sources[fid] = (path, source)
             return row
 
-    def _entry_locked(self, fid, path, source):
-        # A bad filename, MP4 tag or older sidecar on a USB stick must not
-        # prevent another file from being opened, including from the screen.
-        try:
-            return self._describe(fid, path, source)
-        except SpinError as error:
-            info = self.meta.get(fid) or {}
-            return {"id": fid, "name": os.path.basename(path), "source": source, "error": str(error),
-                    "size": info.get("size", 0), "format": info.get("format", "video")}
+    @staticmethod
+    def _revision(m, plan):
+        key = m.get("key")
+        if key and m.get("format") == "spin" and isinstance(plan, dict) and plan.get("sha256"):
+            # Old job history already includes the video digest in the plan.
+            key = key.partition(":vial")[0] + ":vial"
+        version = json.dumps([key, plan], sort_keys=True)
+        revision = hashlib.sha256(version.encode()).hexdigest()[:20]
+        if m.get("format") != "spin" and m.get("revs"):
+            revision += ":" + str(float(m["revs"]))
+        return revision
 
-    def _describe(self, fid, path, source):
-        m = self._info(fid, path)
+    def _describe(self, fid, path, source, m):
         name = os.path.basename(path)
         # A stick mounted by another service may already have lost the Cyrillic
         # letters. Use the job title for display only. The file ID stays intact.
@@ -1506,15 +1666,14 @@ class Library:
             if isinstance(title, str) and title.strip():
                 title = " ".join(title.split())
                 name = title if title.lower().endswith(SPIN_EXT) else title + SPIN_EXT
-        d = {k: v for k, v in m.items() if k not in ("key", "video")}
+        d = {k: v for k, v in m.items() if k not in ("key", "video", "video_stamp")}
         d.update(id=fid, name=name, source=source)
         d.setdefault("format", "video")
         plan = m.get("plan") if d["format"] == "spin" else (self._sidecar(path) or m.get("plan"))
         d["plan"] = plan
         # A filename can be reused by an upload or a replacement USB stick.
         # Sidecar plans and the manual turns/video setting matter as well.
-        version = json.dumps([m.get("key"), plan], sort_keys=True)
-        d["revision"] = hashlib.sha256(version.encode()).hexdigest()[:20]
+        d["revision"] = self._revision(m, plan)
         plan = plan if isinstance(plan, dict) else {}
         if plan.get("revolutions") not in (None, 0) and not (
                 _num(plan["revolutions"]) and MIN_PLAN_TURNS <= plan["revolutions"] <= MAX_TURNS):
@@ -1544,9 +1703,7 @@ class Library:
                 return self.with_video_revs(d, m["revs"])
             dur = m["frames"] / m["fps"]
             hint = RPM_IN_NAME.search(name)
-            if m.get("revs"):  # set by hand on the web page
-                rev_s = dur / m["revs"]
-            elif fpr:  # the slicer says how many frames make one turn
+            if fpr:  # the slicer says how many frames make one turn
                 rev_s = fpr / m["fps"]
             elif hint and d["format"] != "spin":  # OpenCAL-style file name
                 speed = float(hint.group(1))
@@ -1571,16 +1728,16 @@ class Library:
                 return None
         path, entry, m = src
         try:
-            st = os.stat(path)
-            if f"{st.st_size}:{st.st_mtime_ns}:vial" != m["key"]:
+            if not self._mounted(fid, path) or self._stat(path)[1] != m["key"]:
                 return None
             file = os.stat(m["video"])
+            if self._stamp(file) != m.get("video_stamp"):
+                return None
             return entry, m["video"], (file.st_ino, file.st_size, file.st_mtime_ns)
         except OSError:
             return None
 
-    def list(self):
-        out = []
+    def _usb_files(self):
         for mount in self.usb_dirs_fn():
             label = os.path.basename(mount.rstrip("/"))
             for dirpath, dirs, names in os.walk(mount):
@@ -1591,49 +1748,89 @@ class Library:
                     if n.lower().endswith(PRINT_EXT) and not n.startswith(".") and "recording" not in n.lower():
                         p = os.path.join(dirpath, n)
                         rel = os.path.relpath(p, mount)
-                        try:
-                            out.append(self._entry(f"usb/{label}/{rel}", p, "usb"))
-                        except OSError:
-                            pass
-        lib = []
+                        yield f"usb/{label}/{rel}", p, "usb"
+
+    def _uploaded_files(self):
         for n in os.listdir(self.root):
             p = os.path.join(self.root, n)
             if os.path.isfile(p) and not n.startswith(".") and not n.endswith(".part"):
-                try:
-                    lib.append(self._entry("lib/" + n, p, "lib"))
-                except FileNotFoundError:  # removed by another client after listdir
-                    pass
+                yield "lib/" + n, p, "lib"
+
+    def list(self):
+        out, lib = [], []
+        for item in self._usb_files():
+            try:
+                out.append(self._entry(*item, listing=True))
+            except OSError:
+                pass
+        for item in self._uploaded_files():
+            try:
+                lib.append(self._entry(*item, listing=True))
+            except FileNotFoundError:  # removed by another client after listdir
+                pass
         lib.sort(key=lambda f: -f.get("added", 0))
+        self._flush()
         return out + lib
+
+    def _mounted(self, fid, path):
+        if not fid.startswith("usb/"):
+            return True
+        _, label, rel = fid.split("/", 2)
+        return any(os.path.basename(m.rstrip("/")) == label and os.path.join(m, rel) == path
+                   for m in self.usb_dirs_fn())
+
+    def current_video(self, job, video):
+        """Validate a queued or warming job without rescanning or unpacking anything."""
+        fid = job["id"]
+        with self.lock:
+            src, m = self.sources.get(fid), self.meta.get(fid)
+        if not src or not m or m.get("error"):
+            return False
+        path, _ = src
+        try:
+            if not self._mounted(fid, path) or self._stat(path)[1] != m["key"]:
+                return False
+            actual = os.stat(m.get("video") or path)
+            if not os.path.samestat(actual, os.fstat(video.fileno())):
+                return False
+            if m.get("video") and self._stamp(actual) != m.get("video_stamp"):
+                return False
+            plan = m.get("plan") if m.get("format") == "spin" else (self._sidecar(path) or m.get("plan"))
+            return self._revision(m, plan) == job["revision"]
+        except OSError:
+            return False
 
     def resolve(self, fid):
         """id -> (entry, path of the video to play) or (None, None). A .spin plays its unpacked video."""
         with self.lock:
             source = self.sources.get(fid)
         if source is None:
-            self.list()  # e.g. a direct slicer request immediately after a restart
-            with self.lock:
-                source = self.sources.get(fid)
+            # A direct slicer request after a restart only needs the selected
+            # file. Search observed names without probing the whole library.
+            files = self._uploaded_files() if fid.startswith("lib/") else self._usb_files()
+            source = next(((p, origin) for name, p, origin in files if name == fid), None)
         if source is None:
             return None, None
         path, origin = source
-        if origin == "usb":
-            _, label, rel = fid.split("/", 2)
-            if not any(os.path.basename(m.rstrip("/")) == label and os.path.join(m, rel) == path
-                       for m in self.usb_dirs_fn()):
-                return None, None
+        if not self._mounted(fid, path):
+            return None, None
         with self._guard(fid):
             try:
-                f = self._entry_locked(fid, path, origin)
+                f = self._entry(fid, path, origin)
             except OSError:
                 return None, None
+            self._flush()
+            if f.get("error"):
+                return f, None
             if f.get("format") == "spin":
                 with self.lock:
                     return f, self.meta[fid].get("video")
             return f, path
 
     def added(self, name):
-        return self._entry("lib/" + name, self.lib_path(name), "lib")
+        entry = self._entry("lib/" + name, self.lib_path(name), "lib")
+        self._flush()
+        return entry
 
     def remove(self, fid):
         if not fid.startswith("lib/") or safe_name(fid[4:]) != fid[4:]:
@@ -1642,6 +1839,8 @@ class Library:
             return self._remove_locked(fid)
 
     def _remove_locked(self, fid):
+        with self.lock:
+            self.thumb_jobs.pop(self.thumb_path(fid), None)
         for p in (self.lib_path(fid[4:]), self.thumb_path(fid), self.thumb_path(fid)[:-4] + ".png"):
             try:
                 os.unlink(p)
@@ -1666,16 +1865,35 @@ class Library:
 
     def forget(self, fid):
         with self._guard(fid), self.lock:
+            self.thumb_jobs.pop(self.thumb_path(fid), None)
             self.sources.pop(fid, None)
             self.frame_inputs.pop(fid, None)
             if self.meta.pop(fid, None) is not None:
                 self._save()
 
-    def set_revs(self, fid, revs):
-        with self._guard(fid), self.lock:
-            if fid in self.meta:
-                self.meta[fid]["revs"] = max(0.01, float(revs))
-                self._save()
+    def set_revs(self, fid, revs, revision=None):
+        """Only change the plain video that was used to preview this adjustment."""
+        with self._guard(fid):
+            with self.lock:
+                src, m = self.sources.get(fid), self.meta.get(fid)
+            if not src or not m or m.get("error") or m.get("format") == "spin":
+                return False
+            path, _ = src
+            try:
+                if not self._mounted(fid, path) or self._stat(path)[1] != m["key"]:
+                    return False
+                if revision is not None and revision != self._revision(m, self._sidecar(path) or m.get("plan")):
+                    return False
+            except OSError:
+                return False
+            with self.lock:
+                self.meta[fid] = dict(m, revs=max(0.01, float(revs)))
+                try:
+                    self._save()
+                except OSError:
+                    self.meta[fid] = m
+                    raise
+            return True
 
 
 # =============================================================================== USB sticks
@@ -1845,6 +2063,7 @@ class Printer:
         self.settings.setdefault("projector_s", 0.0)  # how long the projector has been on, all in all
         self.counters_saved = time.monotonic()
         self.fw_offer = None  # a firmware for the board (firmware_info), offered on its screen
+        self.fw_board = None  # wiring and connection that received the offer
         self.fw_state = {"state": "idle", "msg": ""}  # idle | flashing | ok | error
         self.update = None  # what the last "Check for updates" found: {tag, version, pi, fw}
         self.preview = self.view_ticket = None
@@ -1855,7 +2074,10 @@ class Printer:
         # an update of the Raspberry ran before this start: say how it went once the board is there
         self.update_done = self.settings.pop("update_pending", None)
         if self.update_done:
-            self.save_settings()
+            try:
+                self.save_settings()
+            except OSError as e:
+                log("cannot clear update marker:", e)
         self.history = load_json(self.history_path, [])
         self.on_profile = None  # called after the profile changes (mDNS name)
         self.state = "idle"  # idle | wait | print | done | error
@@ -1899,9 +2121,11 @@ class Printer:
             if changes:
                 self.settings.update(changes)
 
-    def save_history(self, entry=None):
+    def save_history(self, entry=None, *, latest=None):
         with self.save_lock:
             history = (self.history + [entry] if entry else self.history)[-200:]
+            if latest is not None:
+                history[-1] = latest
             save_json(self.history_path, history, indent=1, ensure_ascii=False)
             self.history = history
 
@@ -2184,6 +2408,8 @@ class Printer:
                                               "reversed")}
             d["job"].update(turn=j.get("turn", 0), left_s=j.get("left_s", j["time_s"]),
                             progress=j.get("progress", 0.0))
+            if state == "wait" and d["wait"] and d["wait"][1] == "frames":
+                d["job"].update(decoded_frames=j.get("decoded_frames", 0), frames_per_rev=j.get("frames_per_rev"))
         return d
 
     @staticmethod
@@ -2199,7 +2425,8 @@ class Printer:
                                  "wait", "motor_rpm", "manual_motor", "drops", "fit", "optics", "version", "engine"))
         d["settings"] = self._fields(state["settings"], ("last_id", "delay_s", "factor", "warmup_min", "default_revs"))
         if state.get("job") and d["state"] in ("wait", "print"):
-            d["job"] = self._fields(state["job"], ("file", "rpm", "revs", "turn", "left_s", "progress"))
+            d["job"] = self._fields(state["job"], ("file", "rpm", "revs", "turn", "left_s", "progress",
+                                                    "decoded_frames", "frames_per_rev"))
         req = state.get("request")
         if req and req.get("state") == "waiting_confirm":
             d["request"] = self._fields(req, ("state", "name"))
@@ -2289,6 +2516,8 @@ class Printer:
     # A print sent from SpinSlicer does not start by itself: the vial has to be in place, so the
     # printer's screen asks (ASK) and a yes there (EV GO) starts it. Unanswered, it goes after 10 min.
     ASK_TIMEOUT_S = 600.0
+    SCREEN_START_S = 10.0  # ui.cpp leaves the pending GO / RUN screen after ten seconds
+    STALE_CLICK = "Время ожидания запуска истекло"
     NO_SCREEN = "экран принтера не подключён"
 
     def ask(self, fid, revs=None, factor=None, delay_s=None, *, per_job=False, rpm=None, revision=None, plan_id=None):
@@ -2312,19 +2541,20 @@ class Printer:
         name = screen_name(f["name"])
         lines = [f"ASK {int(p['revs'])} {int(round(p['time_s']))} {name}"]
         lines += [f"ASKW {w}"[:150] for w in self.ask_warnings(f, p)[:2]]
+        # A click received while making the thumbnail still answers the old question.
+        self.send_shape(fid)
+        sent = self.esp.send(lines[0])
         self.request = {"state": "waiting_confirm", "id": fid, "name": f["name"], "revs": p["revs"],
                         "time_s": p["time_s"], "error": None, "t": time.monotonic(),
                         "args": args, "lines": lines}
-        self.send_shape(fid)
-        for line in lines:
-            if not self.esp.send(line):
-                self.request.update(state="error", error=self.NO_SCREEN)
-                self.esp.send("ASK END")
-                return self.NO_SCREEN
+        if not sent or not all(self.esp.send(line) for line in lines[1:]):
+            self.request.update(state="error", error=self.NO_SCREEN)
+            self.esp.send("ASK END")
+            return self.NO_SCREEN
         log("print request:", f["name"], "waits for a yes on the screen")
         return None
 
-    def answer(self, yes):
+    def answer(self, yes, *, received=None):
         with self.lock:
             self.expire_request()
             r = self.request
@@ -2335,7 +2565,11 @@ class Printer:
                 log("print request: cancelled on the screen")
                 return
             r["state"] = "starting"
-            err = self.start(**r["args"])
+            err = self.start(**r["args"], received=received)
+            if err == self.STALE_CLICK:
+                r["state"] = "cancelled" if received is not None and received < self.last_stop else "expired"
+                self.esp.send("ASK END")
+                return
             if err is None:
                 r["job_seq"] = self.job["seq"]
             r["state"], r["error"] = ("started", None) if err is None else ("error", err)
@@ -2401,6 +2635,20 @@ class Printer:
         """What a freshly (re)started board has to hear besides the greeting."""
         if self.optics_end_pending and not self.optics and self.esp.send("OPTICS END"):
             self.optics_end_pending = False
+        # A network or calibration change also replays the greeting. It must
+        # not cancel an active check or dismiss a running installation.
+        with self.lock:
+            if self.fw_offer and not self._same_board(self.fw_board):
+                self.fw_offer = self.fw_board = None
+                self.esp.send("FW -")
+            if self.update and not self._same_board(self.update.get("board")):
+                self.update = None
+                self.upd_state = {"state": "idle", "msg": ""}
+            if self.fw_state["state"] != "flashing":
+                if self.upd_state["state"] == "updating":
+                    self.esp.send("UPD RUN pi")
+                elif self.upd_state["state"] not in ("checking", "available"):
+                    self.esp.send("UPD IDLE")
         self.esp.send("GET")  # its direction and gear come back as a CFG line
         self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
         self.esp.send("EXPOSURE " + self.exposure_pct())
@@ -2430,15 +2678,25 @@ class Printer:
                 self.on_profile()
         self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
 
-    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None, plan_id=None):
+    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None, plan_id=None,
+              received=None):
         # Two starts at once (a yes on the screen and Print on the page) both found the printer idle,
         # because the job thread set "wait" only once it ran: two threads drove one motor. Now the
         # check and "wait" happen together, under the lock.
         with self.lock:
-            return self._start(fid, revs, factor, delay_s, rpm, per_job, revision, plan_id=plan_id)
+            return self._start(fid, revs, factor, delay_s, rpm, per_job, revision, plan_id=plan_id, received=received)
 
-    def _start(self, fid, revs, factor, delay_s, rpm, per_job, revision=None, resin_factor=None, plan_id=None):
+    def _stale_click(self, received):
+        return received is not None and (time.monotonic() - received >= self.SCREEN_START_S or
+                                         received < max(self.last_stop, getattr(self.esp, "reset_at", 0)))
+
+    def _start(self, fid, revs, factor, delay_s, rpm, per_job, revision=None, resin_factor=None, plan_id=None,
+               received=None):
+        if self._stale_click(received):
+            return self.STALE_CLICK
         err, f, path, p = self._check(fid, revs, factor, rpm, revision, plan_id)
+        if self._stale_click(received):  # resolving a file on a slow USB drive can outlive the click
+            return self.STALE_CLICK
         if err:
             return err
         if resin_factor is not None and p["resin_factor"] != resin_factor:
@@ -2452,8 +2710,13 @@ class Printer:
                 changes["factor"] = p["factor"]
             if not f.get("plan_revs"):
                 changes["default_revs"] = p["revs"]
+        previous_settings = {key: self.settings[key] for key in changes}
         try:
             self.save_settings(changes)
+            if self._stale_click(received):
+                if changes != previous_settings:
+                    self.save_settings(previous_settings)
+                return self.STALE_CLICK
         except OSError:
             return "Не удалось записать настройки"
         self.expire_request(replaced=True)  # started some other way: the question on the screen goes
@@ -2469,6 +2732,8 @@ class Printer:
                         offset_px=self.offset_for(f), size_mismatch=self.size_mismatch(f))
         self.job_seq += 1
         self.job["seq"] = self.job_seq
+        if received is not None:
+            self.job["screen_click"] = received
         if self.job["size_mismatch"]:  # it still prints, but the screen says why the part may come out wrong
             log("print:", self.size_warning(f))
             self.esp.send(f"MSG Кадры {f['width']}×{f['height']}, проектор {self.pw}×{self.ph}: размер не тот")
@@ -2490,9 +2755,10 @@ class Printer:
         return None
 
     def stop(self, reason="со страницы принтера"):
-        # Serialize with answer(): a delayed GO must not resurrect a cancelled print.
+        # A USB file check may hold the lock. Publish the cutoff before waiting
+        # so a pending screen click can still be cancelled before it starts a worker.
+        self.last_stop = time.monotonic()
         with self.lock:
-            self.last_stop = time.monotonic()
             self.cancel_request()
             if self.busy() and not self.stop_flag.is_set():
                 log("print stop:", reason)
@@ -2528,7 +2794,11 @@ class Printer:
 
     def history_entry(self, j, engine):
         """One line of the print log: also what SpinSlicer reads back (GET /api/history) to tune the resin."""
-        self.settings["prints"] = int(self.settings.get("prints") or 0) + 1
+        # A power cut can leave history.json one write ahead of the settings
+        # counter. Reusing the last number would accept a late verdict for a different job.
+        previous = self.history[-1].get("n") if self.history and isinstance(self.history[-1], dict) else None
+        count = int(self.settings.get("prints") or 0)
+        self.settings["prints"] = max(count, previous if type(previous) is int else 0) + 1
         plan = j.get("plan") or {}
         keep = ("revolutions", "tolerance_pct", "revolution_s", "print_time_s", "rpm", "exposure_factor", "brightness",
                 "generator", "created", "sha256")
@@ -2549,32 +2819,47 @@ class Printer:
     def result(self, verdict, number=None):
         """Feedback after a print: under / ok / over. Moves the correction for next time: the resin's
         when the print named one, else the general one. Returns the correction now, in %."""
+        return self.submit_result(verdict, number)["factor_pct"]
+
+    def submit_result(self, verdict, number=None):
         with self.lock:
-            return self._result(verdict, number)
+            pct, code = self._result(verdict, number)
+            if code:
+                return {"ok": False, "factor_pct": None, "code": code}
+            return {"ok": True, "factor_pct": pct}
 
     def _result(self, verdict, number=None):
-        if not self.history or verdict not in ("under", "ok", "over"):
-            return None
+        if verdict not in ("under", "ok", "over"):
+            return None, "invalid"
+        if not self.history or (number is not None and number != self.history[-1].get("n")):
+            return None, "stale"
         h = self.history[-1]
-        if h.get("result") is not None or (number is not None and number != h.get("n")):
+        if h.get("result") is not None:
             # The web page and the dial may both submit feedback for this print.
-            return None
+            return None, "already"
+        if self.controls_busy():
+            return None, "busy"
         tol = h.get("tolerance_pct") or 5.0
         step = min(0.15, max(0.02, tol / 100.0))
         k = 1 + step if verdict == "under" else (1 - step if verdict == "over" else 1.0)
         rid = h.get("resin_id")
-        if rid:
-            if self.set_controls({}, resin=(rid, self.resin_factor(h) * k)):
-                return None
-            after = self.resin_factor(h)
-        else:
-            if self.set_controls({"factor": max(0.3, min(3.0, self.settings["factor"] * k))}):
-                return None
-            after = self.settings["factor"]
-        h["result"] = verdict
-        h["factor_after"] = after
-        self.save_history()
-        return 100 * (after - 1)
+        before = self.resin_factor(h) if rid else self.settings["factor"]
+        after = round(max(0.3, min(3.0, before * k)), 4)
+        # Record the verdict before applying a correction. Otherwise a full SD card
+        # leaves an unanswered print on disk and a retry applies the factor twice.
+        try:
+            self.save_history(latest=dict(h, result=verdict, factor_after=after))
+        except OSError:
+            return None, "store"
+        if after != before:
+            err = self.set_controls({}, resin=(rid, after)) if rid else self.set_controls({"factor": after})
+            if err:
+                try:
+                    self.save_history(latest=h)
+                except OSError:
+                    log("feedback: could not undo the verdict after a settings write error")
+                return None, "store"
+        return 100 * (after - 1), None
 
     def reset_resin_factor(self, rid, value=1.0):
         """SpinSlicer took the correction into the resin's dose ("Apply"): it starts again from 1."""
@@ -2586,7 +2871,7 @@ class Printer:
 
     def show_pattern(self, name):
         with self.lock:
-            if self.busy() or ((self.fit_owner or self.optics) and name != "black"):
+            if self.busy() or ((self.fit_owner or self.optics or self._updating()) and name != "black"):
                 return "busy"
             if name == "black":
                 self._black()
@@ -2659,7 +2944,7 @@ class Printer:
 
     def calibrate(self, offset=None, vial=None, show=None):
         with self.lock:
-            if self.busy() or self.fit_owner or self.optics:
+            if self.busy() or self.fit_owner or self.optics or self._updating():
                 return "busy"
             if offset is not None or vial is not None:
                 self._save_calibration(self.settings["offset_px"] if offset is None else max(-2000, min(2000, int(offset))),
@@ -2768,7 +3053,7 @@ class Printer:
             if action == "cancel":
                 self._black()
                 return {"ok": True, "fit": None}
-            if self.busy() or self.wifi_busy or (self.request and self.request["state"] == "waiting_confirm"):
+            if self.busy() or self.wifi_busy or self._updating() or (self.request and self.request["state"] == "waiting_confirm"):
                 return {"ok": False, "error": "busy"}
             error = self._target_size_error()
             if error:
@@ -2842,7 +3127,7 @@ class Printer:
         verdict = {"under": 1, "ok": 2, "over": 3}.get(h.get("result"), 0)
         date = h.get("t") or ""
         date = date[8:10] + "." + date[5:7] if re.match(r"\d{4}-\d\d-\d\d", date) else "-"
-        return (f"FL REC {index} {h.get('n') or 0} {date} {verdict} {h['revs']} {h['rpm']:.4f} "
+        return (f"FL REC {index} {int(h.get('n') or 0)} {date} {verdict} {int(h['revs'])} {h['rpm']:.4f} "
                 f"{100 * h['factor']:.2f} {h.get('delay_s') or 0:.1f} {h['time_s']:.1f} {reason}" + Printer._coverage(h))
 
     def frame_count(self, f):
@@ -2961,11 +3246,24 @@ class Printer:
         entries = []
         if recent:
             by_id = {f["id"]: f for f in every}
-            for h in reversed(self.history[-self.RECENT_SIZE:]):
-                if not all(_num(h.get(k), positive=True) for k in ("rpm", "revs", "factor", "time_s")):
+            for h in reversed(self.history):
+                # ui.cpp discards a whole page if any REC field is missing or out
+                # of bounds. Skip damaged records and accept old integral floats.
+                if not isinstance(h, dict) or not all(_num(h.get(k), positive=True)
+                                                      for k in ("rpm", "revs", "factor", "time_s")):
+                    continue
+                delay, number = h.get("delay_s"), h.get("n") or 0
+                if (not _num(number) or not 0 <= number <= 2147483647 or number % 1 or
+                        not 1 <= h["revs"] <= MAX_TURNS or h["revs"] % 1 or
+                        not 0.0001 <= h["rpm"] <= 100000 or not 0.05 <= h["factor"] <= 20 or
+                        h["time_s"] > 6000000 or (delay is not None and (not _num(delay) or not 0 <= delay <= 600)) or
+                        any(v is not None and not isinstance(v, str) for v in
+                            (h.get("id"), h.get("file"), h.get("result"), h.get("t")))):
                     continue
                 f = by_id.get(h.get("id"))
                 entries.append((h, self._replay_reason(h, f), f))
+                if len(entries) == self.RECENT_SIZE:
+                    break
             files = [f or {"id": h.get("id"), "name": h.get("file", "—"), "source": "lib"}
                      for h, _, f in entries]
             total, start = len(files), 0
@@ -3027,7 +3325,25 @@ class Printer:
         e.send("FL EXPOSURE " + self.exposure_pct())
         e.send(f"FL END {self.list_generation}" if extended else "FL END")
 
-    def _run_selection(self, args):
+    def _screen_start(self, p, received):
+        if p[0] == "RUN":
+            return self._run_selection(p[1:], received)
+        # Older screens send an unpaged index and a relative exposure.
+        manual = p[0] == "PRINT_RPM"
+        if len(p) < 2 or not p[1].isdecimal() or int(p[1]) >= len(self.esp_list):
+            return "список файлов устарел: открой «Печать» заново"
+        try:
+            revs, pct, delay = map(float, p[2:5])
+            rpm = float(p[5]) if manual else None
+            if (len(p) != (6 if manual else 5) or not revs.is_integer() or not 1 <= revs <= MAX_TURNS
+                    or not -95 <= pct <= 1900 or not 0 <= delay <= 600):
+                raise ValueError
+        except (ValueError, IndexError):
+            return "проверьте обороты, экспозицию, задержку и скорость печати"
+        return self.start(self.esp_list[int(p[1])], revs=int(revs), factor=1 + pct / 100, delay_s=delay,
+                          rpm=rpm, per_job=p[0] != "PRINT", received=received)
+
+    def _run_selection(self, args, received=None):
         # A fresh page invalidates every numeric index on the previous one.
         # A truncated manual speed can still be a valid number. Require the complete line.
         if len(args) != 7 or args[-1] != "end" or not all(v.isdecimal() for v in args[:3]):
@@ -3050,7 +3366,7 @@ class Printer:
         with self.lock:
             if setup != self.job_setup():
                 return self.STALE_LIST
-            err = self._start(fid, revs, pct / 100, delay, rpm, True, revision, resin_factor)
+            err = self._start(fid, revs, pct / 100, delay, rpm, True, revision, resin_factor, received=received)
             if err is None:
                 self.list_selection = []  # consume the page, including any late duplicate clicks
             return err
@@ -3104,11 +3420,11 @@ class Printer:
         with self.lock:
             if received < max(self.last_stop, getattr(self.esp, "reset_at", 0)):
                 return
-            if ev in ("GO", "NO") and self.request and received < self.request["t"]:
+            if self.request and received < self.request["t"]:
                 return
-            self.on_esp_event(ev)
+            self.on_esp_event(ev, received=received)
 
-    def on_esp_event(self, ev):
+    def on_esp_event(self, ev, *, received=None):
         p = ev.split()
         if not p:
             return
@@ -3129,10 +3445,13 @@ class Printer:
             self.send_list(recent=True)
         elif p[0] == "VIEW":
             self._view_request(p[1:])
-        elif p[0] == "RUN":
-            err = self._run_selection(p[1:])
-            if err:
-                self.esp.send(f"STATE ERROR {err}")
+        elif p[0] in ("RUN", "PRINT", "PRINT_JOB", "PRINT_RPM"):
+            with self.lock:
+                if self.busy() or (self.request and self.request["state"] == "waiting_confirm"):
+                    return  # the web has already opened a new job or a confirmation on the screen
+                err = self._screen_start(p, received)
+                if err and not self._stale_click(received):
+                    self.esp.send(f"STATE ERROR {err}")
         elif p[0] == "EXPOSURE":
             if p == ["EXPOSURE", "GET"]:
                 with self.lock:
@@ -3140,28 +3459,8 @@ class Printer:
             elif (len(p) != 3 or p[1] != "SET" or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", p[2])
                   or self.set_controls({"factor": float(p[2]) / 100}, screen=True)):
                 self.esp.send("EXPOSURE ERROR")
-        elif p[0] in ("PRINT", "PRINT_JOB", "PRINT_RPM"):
-            # EV PRINT[_JOB|_RPM] <number in last list> <turns> <correction %> <pause s> [rpm].
-            # Never fall back to auto on a cut manual command, or to the last file on a stale list.
-            manual = p[0] == "PRINT_RPM"
-            if len(p) < 2 or not p[1].isdecimal() or int(p[1]) >= len(self.esp_list):
-                err = "список файлов устарел: открой «Печать» заново"
-            else:
-                try:
-                    revs, pct, delay = map(float, p[2:5])
-                    rpm = float(p[5]) if manual else None
-                    if (len(p) != (6 if manual else 5) or not revs.is_integer() or not 1 <= revs <= MAX_TURNS
-                            or not -95 <= pct <= 1900 or not 0 <= delay <= 600):
-                        raise ValueError
-                except (ValueError, IndexError):
-                    err = "проверьте обороты, экспозицию, задержку и скорость печати"
-                else:
-                    err = self.start(self.esp_list[int(p[1])], revs=int(revs), factor=1 + pct / 100,
-                                     delay_s=delay, rpm=rpm, per_job=p[0] != "PRINT")
-            if err:
-                self.esp.send(f"STATE ERROR {err}")
         elif p in (["GO"], ["NO"]):
-            self.answer(p[0] == "GO")
+            self.answer(p[0] == "GO", received=received)
         elif p[0] == "CFG":  # EV CFG DIR 0 GEAR 1.0000 (a change on the screen) / CFG RPM … DIR … GEAR … (GET)
             kv = dict(zip(p[1::2], p[2::2]))
             with self.lock:
@@ -3176,9 +3475,11 @@ class Printer:
         elif p[0] == "STOP":
             self.stop("с экрана принтера")
         elif p[0] == "RESULT" and (len(p) == 2 or (len(p) == 3 and p[2].isdecimal())):
-            pct = self.result(p[1], int(p[2]) if len(p) == 3 else None)
-            if pct is not None:
-                self.esp.send(f"MSG Экспозиция {100 + pct:.0f}%")
+            answer = self.submit_result(p[1], int(p[2]) if len(p) == 3 else None)
+            if answer["ok"]:
+                self.esp.send(f"MSG Экспозиция {100 + answer['factor_pct']:.0f}%")
+            elif answer["code"] == "store":
+                self.esp.send("RESULT ERROR" if len(p) == 3 else "MSG Оценка не сохранена")
         elif p[0] == "FIT":
             action = p[1].lower() if len(p) > 1 else ""
             valid = len(p) == (4 if action in ("preview", "save") else 2) and all(v.isdecimal() for v in p[2:])
@@ -3197,12 +3498,17 @@ class Printer:
             self.calibrate(offset=int(p[1]))
         elif p[0] == "VIALW" and len(p) > 1:
             self.calibrate(vial=int(p[1]))
-        elif p[0] == "FWUPDATE":
-            threading.Thread(target=self.firmware_update, daemon=True).start()
-        elif p[0] == "UPDCHECK":
-            threading.Thread(target=self.check_updates, daemon=True).start()
-        elif p[0] == "UPDATE":
-            threading.Thread(target=self.run_update, daemon=True).start()
+        elif ev in ("FWUPDATE", "UPDCHECK", "UPDATE"):
+            target = {"FWUPDATE": self.firmware_update, "UPDCHECK": self.check_updates, "UPDATE": self.run_update}[ev]
+            try:
+                threading.Thread(target=target, daemon=True).start()
+            except RuntimeError:
+                with self.lock:
+                    if not self._updating() and self.upd_state["state"] != "checking":
+                        if ev == "UPDCHECK":
+                            self._update_error("Принтер занят")
+                        else:
+                            self.esp.send("MSG Принтер занят")
         elif p[0] in ("REBOOT", "POWEROFF"):
             self.stop("перезагрузка" if p[0] == "REBOOT" else "выключение")
             self.proj.black()
@@ -3243,62 +3549,151 @@ class Printer:
                 "hdmi": getattr(self.warm, "connected", None)}
 
     def firmware_view(self):
-        offer = {k: self.fw_offer[k] for k in ("version", "source")} if self.fw_offer else None
-        return dict(self.fw_state, offer=offer)
+        with self.lock:
+            f = self.fw_offer if self._same_board(self.fw_board) else None
+            offer = {k: f[k] for k in ("version", "source")} if f else None
+            return dict(self.fw_state, offer=offer)
+
+    def _updating(self):
+        return self.fw_state["state"] == "flashing" or self.upd_state["state"] == "updating"
+
+    def _update_blocked(self):
+        return (self.controls_busy() or self.upd_state["state"] == "checking" or self.motor_requested
+                or self.motor_rpm != 0 or self.pattern != "black")
+
+    def _board_identity(self):
+        e = self.esp
+        return e.version, getattr(e, "pins", None), getattr(e, "nvs", False), getattr(e, "reset_at", None)
+
+    def _same_board(self, board):
+        if not board or not self.esp.connected:
+            return False
+        now = self._board_identity()
+        # A first answer to PINS during a check can fill in previously unknown wiring.
+        return board[0] == now[0] and board[3] == now[3] and (board[1] is None or board[1:3] == now[1:3])
 
     def refresh_firmware(self):
         """Looks for a firmware to offer and tells the screen (FW <version> <source> / FW -)."""
-        if self.fw_state["state"] == "flashing":
+        if self._updating() or not self.esp.connected:
             return
-        f = pick_firmware(firmware_files(self.lib.usb_dirs_fn()), self.esp.version,
-                          getattr(self.esp, "pins", None), getattr(self.esp, "nvs", False))
-        self.fw_offer = f
-        self.esp.send(f"FW {f['version']} {f['source']}" if f else "FW -")
+        board = self._board_identity()
+        f = pick_firmware(firmware_files(self.lib.usb_dirs_fn()), *board[:3])
+        with self.lock:
+            if self._updating() or not self.esp.connected or board != self._board_identity():
+                return
+            if f and self.fw_offer and (f != self.fw_offer or self.fw_board != board):
+                self.esp.send("FW -")  # revoke a confirmation even if the new version label is identical
+            self.fw_offer = f
+            self.fw_board = board if f else None
+            self.esp.send(f"FW {f['version']} {f['source']}" if f else "FW -")
 
     def firmware_update(self, flash=None, f=None):
-        """EV FWUPDATE from the screen: writes the offered firmware with esptool, then waits for the board.
-        Returns True when it was written."""
-        f = f or self.fw_offer
-        if self.busy():
-            self.esp.send("MSG Сначала дождись конца печати")
-            return False
+        """Reserve the printer before taking the serial port away from the controller."""
         with self.lock:
-            if not f or self.optics or self.wifi_busy or self.fw_state["state"] == "flashing":
+            if self._update_blocked():
+                self.esp.send("MSG Принтер занят")
                 return False
+            board = self._board_identity()
+            if not f and self.fw_board == board:
+                f = self.fw_offer
+            self.fw_offer = self.fw_board = None
+            if not f:
+                self.esp.send("FW -")
+                return False
+            if self.update:
+                self.update = None
+                self.upd_state = {"state": "idle", "msg": ""}
+                self.esp.send("UPD IDLE")
             self.fw_state = {"state": "flashing", "msg": f["version"]}
-        self.esp.send("FWUP")
-        time.sleep(0.5)  # the screen draws "Updating…" before it stops answering
-        port = self.esp.pause()
+        return self._write_firmware(f, flash, board)
+
+    BOARD_BOOT_S = 25
+    BOARD_UNCONFIRMED = "Плата не подтвердила версию и распиновку"
+
+    def _write_firmware(self, f, flash, board):
+        """The caller reserved the printer. Leave the lock free for USB discovery and status."""
+        ok = announced = False
+        msg = "Не удалось обновить плату"
         try:
-            ok, msg = (flash or flash_firmware)(f, port) if port else (False, "плата не найдена")
+            version, pins, nvs, _ = board
+            if not self._same_board(board) or not version or not firmware_fits(f, pins, nvs, version):
+                raise ValueError("Проверь подключение и распиновку платы")
+            if version == f["version"] or (f["source"] == "release" and
+                                           version_tuple(version) >= version_tuple(f["version"])):
+                raise ValueError("Версия платы изменилась")
+            if firmware_info(f["path"], f["source"]) != f:
+                raise ValueError("Файл прошивки изменился или недоступен")
+            announced = self.esp.send("FWUP")
+            if not announced:
+                raise OSError("Плата не отвечает")
+            time.sleep(0.5)  # let the board draw the progress screen
+            pos = self.esp.query_pos()
+            if not pos or not self.esp.connected or self._board_identity() != board:
+                raise OSError("Связь с платой прервалась")
+            if pos[1] or self.motor_requested:
+                raise ValueError("Мотор ещё вращается")
+            try:
+                port = self.esp.pause()
+                if not port:
+                    raise OSError("Не удалось освободить порт USB")
+                written, msg = (flash or flash_firmware)(f, port)
+            finally:
+                self.esp.resume()
+
+            # The USB device may reappear on a different port. A writer exit
+            # code alone does not confirm the version or the active pin map.
+            end, ask = time.monotonic() + self.BOARD_BOOT_S, 0
+            while True:
+                now = time.monotonic()
+                if self.esp.connected:
+                    if not written:
+                        break
+                    if self.esp.version == f["version"]:
+                        if self.esp.pins == pins:
+                            ok, msg = True, f["version"]
+                            break
+                        if now >= ask:
+                            self.esp.send("PINS")
+                            ask = now + 1
+                if now >= end:
+                    if written:
+                        msg = self.BOARD_UNCONFIRMED
+                    break
+                time.sleep(0.2)
+        except Exception as e:  # noqa: BLE001 - a removed USB stick must not leave the screen locked
+            msg = str(e) or msg
         finally:
-            self.esp.resume()
-        end = time.monotonic() + 25  # the board restarts with the new firmware
-        while not self.esp.connected and time.monotonic() < end:
-            time.sleep(0.2)
-        self.esp.send("FWUP END")
-        if ok:
-            self.fw_state = {"state": "ok", "msg": f["version"]}
-            self.esp.send(f"MSG Прошивка {self.esp.version or f['version']} установлена")
-        else:
-            self.fw_state = {"state": "error", "msg": msg}
-            self.esp.send(f"MSG Прошивка не записана: {msg}"[:150])
+            with self.lock:
+                self.fw_state = {"state": "ok" if ok else "error", "msg": msg}
+                if announced:
+                    self.esp.send("FWUP END")
+                self.esp.send("FW -")
+                self.esp.send("MSG " + screen_text(f"Прошивка {msg} установлена" if ok else msg, 95))
         log("firmware update:", self.fw_state)
-        self.fw_offer = None
         return ok
 
     # ---- updates over the air (Settings → System → "Check for updates")
+    def _update_error(self, message, detail=""):
+        with self.lock:
+            self.update = None
+            self.upd_state = {"state": "error", "msg": str(detail or message)[:120]}
+            self.esp.send("UPD ERR " + screen_text(message, 95))
+
     def check_updates(self, latest=None, fetch=None):
         """EV UPDCHECK: asks GitHub for the latest release. The Raspberry needs it when it is newer than
         this controller; the board when it is newer than its firmware and the release's firmware fits it
         (downloaded here to check). Tells the screen: UPD AVAIL <version> / UPD NONE / UPD ERR <why>."""
-        if self.busy():
-            self.esp.send("UPD ERR Сначала дождись конца печати")
-            return
         with self.lock:
-            if self.optics:
-                self.esp.send("UPD ERR Завершите проверку оптики")
+            if self._updating() or self.upd_state["state"] == "checking":
                 return
+            if self._update_blocked():
+                msg = "Сначала дождись конца печати" if self.busy() else "Принтер занят"
+                if self.upd_state["state"] == "available":
+                    return self._update_error(msg)
+                self.esp.send("UPD ERR " + msg)
+                return
+            self.update = None
+            board = self._board_identity()
             self.upd_state = {"state": "checking", "msg": ""}
         self.esp.send("UPD CHECKING")
         try:
@@ -3306,113 +3701,147 @@ class Printer:
             tag = (latest or latest_release)()
             ver = tag.lstrip("v")
             new = version_tuple(ver)
-            pi = bool(new and new > (version_tuple(VERSION) or (0,)))
+            if not new:
+                raise ValueError("Не удалось определить версию обновления")
+            pi = new > (version_tuple(VERSION) or (0,))
             fw, fw_blocked = None, False
             have = version_tuple(self.esp.version)
             if new and have and new > have:
                 os.makedirs(os.path.join(self.data, "fw"), exist_ok=True)
                 path = os.path.join(self.data, "fw", f"firmware-{tag}-merged.bin")
-                if not os.path.exists(path):
-                    self.esp.send(f"UPD STEP Скачиваю прошивку {ver}…")
-                    (fetch or download)(release_firmware_url(tag), path)
                 info = firmware_info(path, "release")
-                if not info or not info.get("app_len"):  # a broken file (cut download): fetch it again
-                    os.remove(path)
+                for _ in range(2):
+                    if info and info["version"] == ver:
+                        break
                     self.esp.send(f"UPD STEP Скачиваю прошивку {ver}…")
                     (fetch or download)(release_firmware_url(tag), path)
                     info = firmware_info(path, "release")
+                if not info or info["version"] != ver:
+                    raise ValueError("Проверь файл прошивки и версию обновления")
                 if self.esp.pins is None:  # not known yet: ask now rather than say "does not fit"
                     self.esp.send("PINS")
                     end = time.monotonic() + 3
                     while self.esp.pins is None and time.monotonic() < end:
                         time.sleep(0.1)
-                if firmware_fits(info, self.esp.pins, self.esp.nvs):
+                if firmware_fits(info, self.esp.pins, self.esp.nvs, self.esp.version):
                     fw = info
                 else:
                     fw_blocked = True
+        except ValueError as e:
+            return self._update_error(str(e))
         except Exception as e:  # noqa: BLE001 - no internet, GitHub down, a bad file
             log("update check:", e)
-            self.upd_state = {"state": "error", "msg": str(e)[:100]}
-            self.esp.send("UPD ERR Нет связи с GitHub")
-            return
-        self.update = {"tag": tag, "version": ver, "pi": pi, "fw": fw}
-        if pi or fw:
-            self.upd_state = {"state": "available", "msg": ver}
-            self.esp.send(f"UPD AVAIL {ver}")
-        elif fw_blocked:
-            self.upd_state = {"state": "error", "msg": "the release firmware does not fit the board's wiring"}
-            self.esp.send("UPD ERR Прошивку платы обнови с компьютера")
-        else:
-            self.upd_state = {"state": "none", "msg": ver}
-            self.esp.send("UPD NONE")
+            return self._update_error("Не удалось сохранить прошивку" if getattr(e, "filename", None)
+                                      else "Нет связи с GitHub", e)
+        with self.lock:
+            if not self._same_board(board):
+                return self._update_error("Связь с платой прервалась")
+            if pi or fw:
+                self.update = {"tag": tag, "version": ver, "pi": pi, "fw": fw, "board": self._board_identity()}
+                self.upd_state = {"state": "available", "msg": ver}
+                self.esp.send(f"UPD AVAIL {ver}")
+            elif fw_blocked:
+                self._update_error("Прошивку платы обнови с компьютера")
+            else:
+                self.upd_state = {"state": "none", "msg": ver}
+                self.esp.send("UPD NONE")
 
     def run_update(self, flash=None, run=None, watch=True):
         """EV UPDATE: first the board's firmware (the controller writes it), then the Raspberry Pi service (get.sh of
         the release, outside this service: its install restarts the controller)."""
-        u = self.update
         with self.lock:
-            if not u or self.busy() or self.optics or self.wifi_busy or self.upd_state["state"] == "updating":
+            if self._updating() or self.upd_state["state"] == "checking":
                 return
+            if self._update_blocked():
+                self.esp.send("MSG Принтер занят")
+                return
+            u = self.update
+            if not u or self.upd_state["state"] != "available" or not self._same_board(u.get("board")):
+                return self._update_error("Проверь обновления ещё раз")
+            if self.fw_offer:
+                self.esp.send("FW -")
+            self.update = self.fw_offer = self.fw_board = None
             self.upd_state = {"state": "updating", "msg": u["version"]}
-        if u["fw"] and not self.firmware_update(flash=flash, f=u["fw"]):
+            if u["fw"]:
+                self.fw_state = {"state": "flashing", "msg": u["fw"]["version"]}
+        if u["fw"] and not self._write_firmware(u["fw"], flash, u["board"]):
             if not u["pi"]:
-                self.upd_state = {"state": "error", "msg": self.fw_state.get("msg", "")}
-                self.esp.send("UPD ERR Прошивка платы не записана")
-                return
+                why = self.fw_state["msg"]
+                return self._update_error(why if why == self.BOARD_UNCONFIRMED else "Прошивка платы не записана", why)
             # the Raspberry still goes on: a newer controller may write the board where this one could not
             # ("Check for updates" again after it restarts)
             log("board firmware failed, updating the Raspberry anyway")
         if not u["pi"]:
-            self.update = None
-            self.upd_state = {"state": "none", "msg": u["version"]}
-            self.esp.send("UPD IDLE")
+            with self.lock:
+                self.upd_state = {"state": "none", "msg": u["version"]}
+                self.esp.send("UPD IDLE")
             return
         self.update_raspberry(u["tag"], run=run, watch=watch)
 
     def update_raspberry(self, tag, run=None, watch=True):
         root = hasattr(os, "geteuid") and os.geteuid() == 0
         if not root and not run:
-            self.upd_state = {"state": "error", "msg": "not root"}
-            self.esp.send("UPD ERR Службе нужны права root")
-            return
-        self.settings["update_pending"] = tag
-        self.save_settings()
-        self.esp.send("UPD RUN pi")
+            return self._update_error("Службе нужны права root", "not root")
         try:
+            self.save_settings({"update_pending": tag})
+            self.esp.send("UPD RUN pi")
             (run or subprocess.run)(raspberry_update_cmd(tag), check=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            # systemd may already be installing the update. Check that unit,
+            # never start a second one or let a print start in the meantime.
+            log("Raspberry update launch timed out, checking its service")
         except Exception as e:  # noqa: BLE001
-            self.settings.pop("update_pending", None)
-            self.save_settings()
-            self.upd_state = {"state": "error", "msg": str(e)[:100]}
-            self.esp.send("UPD ERR Не удалось запустить обновление")
-            return
+            self._clear_update_pending()
+            return self._update_error("Не удалось запустить обновление", e)
         if watch:
-            threading.Thread(target=self._watch_update, daemon=True).start()
+            try:
+                threading.Thread(target=self._watch_update, daemon=True).start()
+            except RuntimeError:
+                self._watch_update()  # already in a worker, keep watching the running installer
+
+    def _clear_update_pending(self):
+        with self.save_lock:
+            if self.settings.pop("update_pending", None) is not None:
+                try:
+                    self.save_settings()
+                except OSError as e:
+                    log("cannot clear update marker:", e)
 
     def _watch_update(self):
         """get.sh restarts the controller when it succeeds. Still here after it ended = it failed."""
         time.sleep(5)
+        failures = 0
         while True:
-            r = subprocess.run(["systemctl", "is-active", "spinprinter-update"], capture_output=True, text=True)
-            if r.stdout.strip() not in ("active", "activating"):
-                break
+            try:
+                r = subprocess.run(["systemctl", "is-active", "spinprinter-update"], capture_output=True,
+                                   text=True, timeout=10)
+                if r.stdout.strip() not in ("active", "activating", "deactivating", "reloading"):
+                    break
+                failures = 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                failures += 1
+                if failures >= 3:
+                    self._clear_update_pending()
+                    return self._update_error("Не удалось проверить обновление Raspberry", e)
             time.sleep(3)
         time.sleep(20)  # a successful install restarts us within these seconds
-        self.settings.pop("update_pending", None)
-        self.save_settings()
+        self._clear_update_pending()
         try:
-            tail = open("/var/log/spinprinter-update.log", encoding="utf-8", errors="replace").read().strip()
+            with open("/var/log/spinprinter-update.log", encoding="utf-8", errors="replace") as fh:
+                tail = fh.read().strip()
             tail = tail.splitlines()[-1][:80] if tail else ""
         except OSError:
             tail = ""
         log("Raspberry update failed:", tail)
-        self.upd_state = {"state": "error", "msg": tail}
-        self.esp.send("UPD ERR Raspberry не обновилась" + (f": {tail}" if tail else ""))
+        self._update_error("Raspberry не обновилась" + (f": {tail}" if tail else ""), tail)
 
     def update_view(self):
-        u = self.update
-        return dict(self.upd_state, available={"version": u["version"], "raspberry": u["pi"],
-                                               "board": bool(u["fw"])} if u else None)
+        with self.lock:
+            u = self.update if self.upd_state["state"] == "available" else None
+            if u and not self._same_board(u.get("board")):
+                return {"state": "idle", "msg": "", "available": None}
+            return dict(self.upd_state, available={"version": u["version"], "raspberry": u["pi"],
+                                                   "board": bool(u["fw"])} if u else None)
 
     # ---- the job thread
     FRAME_TIMEOUT_S = 600.0
@@ -3440,6 +3869,21 @@ class Printer:
         if j["setup"] != self.job_setup():
             raise PrintError(self.STALE_PLAN)
 
+    def _open_job_video(self, j):
+        """Hold the selected file across decoder startup. A concurrent USB scan
+        can replace the cached pathname before ffmpeg actually opens it."""
+        try:
+            video = open(j["path"], "rb")
+        except OSError:
+            raise PrintError(self.STALE_FILE) from None
+        if not self.lib.current_video(j, video):
+            video.close()
+            raise PrintError(self.STALE_FILE)
+        # The player and mpv are separate processes. On Linux they can open the
+        # controller's descriptor, even after an atomic replacement of the name.
+        fd_path = f"/proc/{os.getpid()}/fd/{video.fileno()}"
+        return video, fd_path if os.path.exists(fd_path) else j["path"]
+
     def _wait(self, seconds_fn, kind):
         """Dark waiting with a countdown on the screens. seconds_fn() -> seconds left (or 0)."""
         last = 0
@@ -3449,10 +3893,15 @@ class Printer:
             if left <= 0:
                 self.wait = None
                 return
-            self.wait = (left, kind)
+            # There is no meaningful time estimate for decoding. Preserve the
+            # two-element wait tuple and send counts separately from seconds.
+            self.wait = (0 if kind == "frames" else left, kind)
             if time.monotonic() - last > 0.5:
                 last = time.monotonic()
-                self.esp.send(f"WAIT {int(left + 0.99)} {kind}")
+                if kind == "frames":
+                    self.esp.send(f"WAIT 0 frames {self.job.get('decoded_frames', 0)}")
+                else:
+                    self.esp.send(f"WAIT {int(left + 0.99)} {kind}")
             self.stop_flag.wait(0.1)
         raise InterruptedError
 
@@ -3464,6 +3913,8 @@ class Printer:
                  f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
         for line in ("FILE " + screen_name(j["file"]), turns, f"RPM {j['rpm']:.4f}", "SPIN 1", "STATE PRINT"):
             self._check_running(j)
+            if self._stale_click(j.get("screen_click")):
+                raise InterruptedError  # the screen timed out while preparing the thumbnail or the player
             if not e.send(line):
                 raise PrintError("Не удалось передать задание на плату")
 
@@ -3486,17 +3937,20 @@ class Printer:
 
     def _abort_job(self, error=None):
         failure = self._end_projection(abort=True)
-        if failure or error:
-            msg = failure or str(error)
-            self.esp.send(f"STATE ERROR {msg[:40]}")
-            self.state, self.msg = "error", msg
-        else:
-            self.esp.send("STATE IDLE")
-            self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
+        with self.lock:
+            self.last_stop = time.monotonic()
+            self.wait = None
+            if failure or error:
+                self.state, self.msg = "error", failure or str(error)
+                self.esp.send(f"STATE ERROR {self.msg[:40]}")
+            else:
+                self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
+                self.esp.send("STATE IDLE")
 
     def _run(self):
         j = self.job
         e = self.esp
+        video = None
         entry = self.history_entry(j, "mpv")
         try:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
@@ -3523,8 +3977,9 @@ class Printer:
             t_dark = time.monotonic() + j["delay_s"]
             self._wait(lambda: t_dark - time.monotonic(), "dark")
             # 4) light: video at its own clock, the motor follows
+            video, path = self._open_job_video(j)
             self._ready_for_light(j, e.query_pos())
-            reply = self.proj.play_loop(j["path"], 1.0, j["offset_px"])
+            reply = self.proj.play_loop(path, 1.0, j["offset_px"])
             if not reply or reply.get("error") != "success":
                 raise PrintError("Не удалось запустить видео")
             for _ in range(100):
@@ -3558,6 +4013,8 @@ class Printer:
             log("print error:", ex, "| turn", j.get("turn"), "of", j.get("revs"))
             self._abort_job(ex)
         finally:
+            if video:
+                video.close()
             with self.lock:
                 if self.job is j:
                     self.wait = None
@@ -3575,6 +4032,7 @@ class Printer:
             except OSError:
                 raise PrintError("Печать завершена, но записать её в журнал не удалось") from None
             self.wait = None
+            self.last_stop = time.monotonic()  # a queued start or legacy verdict belongs to the previous job
             self.state = "done"
             self.esp.send(f"STATE DONE {entry['n']}" + self._coverage(entry))
 
@@ -3616,6 +4074,7 @@ class Printer:
     def _run_angle(self):
         j = self.job
         e, pr = self.esp, self.proj
+        video = None
         entry = self.history_entry(j, "angle")
         done = threading.Event()
         feed_lock = threading.Lock()
@@ -3635,7 +4094,8 @@ class Printer:
             if j.get("reversed"):
                 log("the video turns the other way than the motor: frames go backwards")
             # unpacks while the motor spins up
-            pr.load(j["path"], frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
+            video, path = self._open_job_video(j)
+            pr.load(path, frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
             self._announce_job(j)
             threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
             t0 = time.monotonic()
@@ -3648,7 +4108,13 @@ class Printer:
                         if "info" not in loaded and time.monotonic() - t0 > self.FRAME_TIMEOUT_S:
                             raise PrintError("кадры не готовы за 10 минут")
                         return
-                    if w == "LOADED":
+                    if w == "LOADING":
+                        fields = rest.split()
+                        if len(fields) == 2 and all(v.isdecimal() and len(v) <= 9 for v in fields):
+                            current, total = map(int, fields)
+                            if total == frames and j.get("decoded_frames", 0) <= current <= frames:
+                                j["decoded_frames"] = current
+                    elif w == "LOADED":
                         count = rest.partition(" ")[0]
                         if not count.isdecimal() or int(count) != frames:
                             raise PrintError(f"неполный оборот, кадров {count} из {frames}")
@@ -3671,12 +4137,13 @@ class Printer:
             # 2) projector warm-up, 3) the last frames, 4) dark spin for the resin
             self._wait(lambda: (events_until_loaded(), self.warm.left(self.settings["warmup_min"]) or 0)[1], "warm")
             if "info" not in loaded:
-                e.send("MSG Готовлю кадры…")
-                self._wait(lambda: (events_until_loaded(), 0 if "info" in loaded else 1)[1], "spin")
+                self._wait(lambda: (events_until_loaded(), 0 if "info" in loaded else 1)[1], "frames")
             t_dark = time.monotonic() + j["delay_s"]
             self._wait(lambda: t_dark - time.monotonic(), "dark")
             events_until_loaded()  # catch a projector failure during the dark pause
             # 5) light: the player shows frames by angle for exactly N turns, then goes black itself
+            if not self.lib.current_video(j, video):
+                raise PrintError(self.STALE_FILE)
             with self.lock:
                 self._ready_for_light(j, self.last_pos)
                 pr.arm(j["revs"])
@@ -3714,6 +4181,8 @@ class Printer:
             self._abort_job(ex)
         finally:
             done.set()
+            if video:
+                video.close()
             with self.lock:
                 if self.job is j:
                     self.wait = None
@@ -4191,26 +4660,37 @@ def firmware_info(path, source):
             data = fh.read(16 << 20)
     except OSError:
         return None
-    m = re.search(re.escape(USB_PONG.encode()) + rb"([0-9][0-9A-Za-z.+\-]*)", data)
-    if not m:
-        return None  # not printer firmware
-    pins = IMAGE_PINS_RE.search(data)
-    build = re.search(rb"SPINBUILD (\w+)\x00", data)
     merged = len(data) > APP_OFFSET + 24 and data[0x8000:0x8002] == b"\xaa\x50"  # a partition table at 0x8000
     app = data[APP_OFFSET:] if merged else data
     n = esp_image_len(app)
+    if not n:
+        return None  # a cut app can still contain its version and pin strings
+    app = app[:n]
+    if app[23] == 1 and hashlib.sha256(memoryview(app)[:-32]).digest() != app[-32:]:
+        return None  # the ESP bootloader would reject a corrupted app after the old one was erased
+    m = re.search(re.escape(USB_PONG.encode()) + rb"([0-9][0-9A-Za-z.+\-]*)\x00", app)
+    if not m or not PONG_RE.fullmatch(USB_PONG + m.group(1).decode()):
+        return None
+    pins = IMAGE_PINS_RE.search(app)
+    build = re.search(rb"SPINBUILD (\w+)\x00", app)
     return {"path": path, "source": source, "version": m.group(1).decode(), "merged": merged,
             "pins": pins.group(1).decode().strip() if pins else None,
             "build": build.group(1).decode() if build else "local",
-            "app_offset": APP_OFFSET if merged else 0, "app_len": n, "size": len(data)}
+            "app_offset": APP_OFFSET if merged else 0, "app_len": n, "size": len(data),
+            "app_sha256": hashlib.sha256(app).hexdigest()}
 
 
-def firmware_fits(f, esp_pins, esp_nvs):
+def firmware_fits(f, esp_pins, esp_nvs, esp_version=None):
     """True when f can go onto a board with this wiring (see above)."""
     if not f or not esp_pins or f.get("build") == "profile":  # explicit wiring changes are USB flasher only
         return False
-    if f.get("build") == "release" and esp_nvs:
-        return True
+    if f.get("build") == "release":
+        if esp_nvs:
+            return True
+        # A failed NVS write can leave a different, older map which the release
+        # would load even if its own compiled defaults match the current pins.
+        if (version_tuple(esp_version) or (1,)) >= (0, 8, 5):
+            return False
     return f.get("pins") == esp_pins
 
 
@@ -4232,7 +4712,7 @@ def pick_firmware(files, esp_version, esp_pins, esp_nvs=False):
     if not esp_version:
         return None
     for f in files:
-        if firmware_fits(f, esp_pins, esp_nvs) and f["version"] != esp_version:
+        if firmware_fits(f, esp_pins, esp_nvs, esp_version) and f["version"] != esp_version:
             return f
     return None
 
@@ -4262,13 +4742,16 @@ def flash_firmware(fw, port, timeout=240, run=None):
         return False, "нет esptool: sudo apt install esptool"
     if not fw.get("app_len"):
         return False, "файл не похож на прошивку ESP32"
-    with open(fw["path"], "rb") as fh:
-        fh.seek(fw["app_offset"])
-        app = fh.read(fw["app_len"])
-    tmp = os.path.join(tempfile.gettempdir(), f"firmware-app-{os.getpid()}.bin")
-    with open(tmp, "wb") as fh:
-        fh.write(app)
+    tmp = None
     try:
+        with open(fw["path"], "rb") as fh:
+            fh.seek(fw["app_offset"])
+            app = fh.read(fw["app_len"])
+        if len(app) != fw["app_len"] or hashlib.sha256(app).hexdigest() != fw.get("app_sha256"):
+            return False, "файл прошивки изменился"
+        with tempfile.NamedTemporaryFile(prefix="firmware-app-", suffix=".bin", delete=False) as fh:
+            tmp = fh.name
+            fh.write(app)
         for extra in ([], ["--no-stub"]):
             args = cmd + ["--chip", "auto", "--port", port, "--baud", "460800", "--before", "default_reset",
                           "--after", "hard_reset"] + extra + ["write_flash", hex(APP_OFFSET), tmp]
@@ -4281,14 +4764,17 @@ def flash_firmware(fw, port, timeout=240, run=None):
             log("esptool:", out[-600:])
             if r.returncode == 0:
                 return True, "ok"
-            if "stub_flasher" not in out:  # failed for another reason: --no-stub would not help
+            if "stub_flasher" not in out or not ("FileNotFoundError" in out or "No such file" in out):
                 break
         return False, (out.splitlines() or ["esptool failed"])[-1][:120]
+    except OSError as e:
+        return False, f"файл прошивки недоступен: {e}"
     finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 # ---- updates over the air: what GitHub has
@@ -4718,12 +5204,17 @@ class Handler(BaseHTTPRequestHandler):
                     prepared = a.lib._spin_details(unpacked, meta)
                 else:
                     prepared = probe(tmp) or {}
+                    if not _printable_timing(prepared.get("frames"), prepared.get("fps")):
+                        raise SpinError("Не удалось прочитать видео. Проверь файл.")
                 with a.printer.lock:
                     blocked = a.printer.file_in_use("lib/" + name)
                     if not blocked:
                         info = a.lib.accept_upload(name, tmp, prepared, unpacked)
                 if blocked:
                     return self._json({"ok": False, "error": "Файл занят печатью", "code": "busy"}, 409)
+        except SpinStorageError as e:
+            log("upload failed", name, e.__cause__)
+            return self._json({"ok": False, "error": str(e)}, 500)
         except SpinError as e:
             log("rejected", name, e)
             return self._json({"ok": False, "error": str(e)}, 400)
@@ -4745,7 +5236,7 @@ class Handler(BaseHTTPRequestHandler):
                 stale = False
                 if not blocked and revision is not None:
                     entry, _ = self.app.lib.resolve(fid)
-                    stale = not entry or entry["revision"] != revision
+                    stale = not entry or entry.get("revision") != revision
                 ok = not (blocked or stale) and self.app.lib.remove(fid)
             if blocked:
                 return self._json({"ok": False, "error": "Файл занят печатью", "code": "busy"}, 409)
@@ -4790,8 +5281,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(error)}, 400)
             return self._json(preview)
         if u.path == "/api/result":
-            pct = p.result(text(b, "result"), num(b, "n", kind=int))
-            return self._json({"ok": pct is not None, "factor_pct": pct})
+            return self._json(p.submit_result(text(b, "result"), num(b, "n", kind=int)))
         if u.path == "/api/settings":
             changes = {}
             for k in ("warmup_min", "delay_s"):
@@ -4822,7 +5312,24 @@ class Handler(BaseHTTPRequestHandler):
             err = p.motor(b["on"], num(b, "rpm") if b["on"] else None)
             return self._json({"ok": err is None, "error": err})
         if u.path == "/api/revs":
-            a.lib.set_revs(text(b, "id"), num(b, "revs", 1, lo=0.01, hi=100000))
+            fid, revision = text(b, "id"), text(b, "revision", None)
+            revs = num(b, "revs", 1, lo=0.01, hi=100000)
+            if fid.lower().endswith(SPIN_EXT):
+                return self._json({"ok": False, "error": "Для .spin число оборотов видео задаёт слайсер"}, 400)
+            if revision is None:
+                # Legacy clients may submit an ID directly after a restart.
+                a.lib.resolve(fid)
+            try:
+                with p.lock:
+                    blocked = p.file_in_use(fid)
+                    ok = not blocked and a.lib.set_revs(fid, revs, revision)
+            except OSError as e:
+                log("cannot save video turns", fid, e)
+                return self._json({"ok": False, "error": "Не удалось сохранить число оборотов"}, 500)
+            if blocked:
+                return self._json({"ok": False, "error": "Файл занят печатью", "code": "busy"}, 409)
+            if not ok:
+                return self._json({"ok": False, "error": p.STALE_FILE, "code": "stale"}, 409)
             return self._json({"ok": True})
         if u.path == "/api/projector":
             err = p.show_pattern(text(b, "pattern", "black"))
@@ -4899,8 +5406,7 @@ def main():
             host = socket.gethostname()
             url = f"http://{ip}" if args.port == 80 else f"http://{ip}:{args.port}"
             s = app.printer.settings
-            g = [f"URL {url}", f"NET {wifi_name()}", f"HOST {host}.local", f"CAL {s['offset_px']} {s['vial_px']}",
-                 "UPD IDLE"]  # a fresh controller: the screen's "Updating the Raspberry…" is over
+            g = [f"URL {url}", f"NET {wifi_name()}", f"HOST {host}.local", f"CAL {s['offset_px']} {s['vial_px']}"]
             # A slow probe started before JOIN must not overwrite the freshly announced QR address.
             with app.printer.lock:
                 changed = not app.printer.wifi_busy and app.esp.greeting is previous and g != previous
@@ -4923,8 +5429,8 @@ def main():
                 pr.tick_counters()
                 if app.esp.connected and pr.update_done:  # how the update before this start went
                     ok = version_tuple(pr.update_done) == version_tuple(VERSION)
-                    app.esp.send(f"MSG Raspberry обновлена: {VERSION}" if ok else "MSG Raspberry не обновилась")
-                    pr.update_done = None
+                    if app.esp.send(f"MSG Raspberry обновлена: {VERSION}" if ok else "MSG Raspberry не обновилась"):
+                        pr.update_done = None
                 if app.esp.connected and not pr.busy():  # nothing extra on the wire during a print
                     if app.esp.pins is None and app.esp.version:
                         app.esp.pins_asked = app.esp.version

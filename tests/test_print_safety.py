@@ -64,6 +64,56 @@ class PrintSafety(Tmp):
         self.assertIn("кадр", p.msg.lower())
         self.assertIn("SPIN 0", p.esp.sent)
 
+    def test_previous_decode_is_drained_only_after_black_acknowledged(self):
+        proj = self.pr.proj
+
+        def late_reply():
+            proj.events.put(("LOADED", "143 1280 800 1 1 1"))
+            return True
+
+        proj.image_ready = late_reply
+        proj.load("file", 180, 0)
+        self.assertEqual(proj.events.get_nowait()[1].split()[0], "180")
+        self.assertTrue(proj.events.empty())
+        proj.image_ready = lambda: False
+        with self.assertRaises(server.PrintError):
+            proj.load("next", 120, 0)
+        self.assertFalse(any("next" in line for line in proj.sent))
+
+    def test_decoded_frames_are_progress_not_permission_to_start(self):
+        p, received = self.pr, threading.Event()
+        original_send = p.esp.send
+
+        def partial_load(*args, **kwargs):
+            for value in ("240 1200", "120 1200", "invalid", "420 800", "9000 1200"):
+                p.proj.events.put(("LOADING", value))
+
+        def send(line):
+            if line == "WAIT 0 frames 240":
+                received.set()
+            return original_send(line)
+
+        p.proj.load, p.esp.send = partial_load, send
+        self.assertIsNone(p.start(self.fid))
+        try:
+            self.assertTrue(received.wait(3))
+            panel = p.panel_status()
+            self.assertEqual(panel["wait"], (0, "frames"))
+            self.assertEqual(panel["job"]["decoded_frames"], 240)
+            self.assertEqual(panel["job"]["frames_per_rev"], 1200)
+            # Even 100% progress is not a successful LOADED reply.
+            p.proj.events.put(("LOADING", "1200 1200"))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and p.job.get("decoded_frames") != 1200:
+                time.sleep(.02)
+            self.assertEqual(p.job["decoded_frames"], 1200)
+            self.assertEqual(p.state, "wait")
+        finally:
+            p.stop()
+            job_over(p)
+        self.assertFalse(any(line.startswith("ARM ") for line in p.proj.sent))
+        self.assertEqual(p.state, "idle")
+
     def test_motor_no_longer_ready_after_dark_wait(self):
         p = self.pr
 
