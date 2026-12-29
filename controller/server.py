@@ -1215,6 +1215,17 @@ class FramePreview:
                 self.cv.wait(0.1)
         return None
 
+    def scanlines(self, row, obsolete=None):
+        """One horizontal line per angle. Reuse the complete, immutable preview
+        set and send just the requested height over the ESP bridge."""
+        if type(row) is not int or not 0 <= row < self.H or not self.read("peak", obsolete):
+            return None
+        start = row * self.W
+        with self.cv:
+            if self.closed or len(self.frames) != len(self.indices):
+                return None
+            return b"".join(frame[start:start+self.W] for frame in self.frames)
+
     @classmethod
     def shifted(cls, gray, shift):
         if not shift:
@@ -2767,7 +2778,7 @@ class Printer:
         count = self.frames_per_turn(f)
         return count if 0 < count <= min(f.get("frames") or 0, 100000) else 0
 
-    def frame(self, fid, revision, sample, obsolete=None):
+    def frame(self, fid, revision, sample, obsolete=None, *, row=None):
         """Read-only display preview. The actual projector never receives a frame."""
         if self.controls_busy() or self.motor_requested:
             return None
@@ -2776,7 +2787,11 @@ class Printer:
             return None
         f, path, stamp = source
         count = self.frame_count(f)
-        if not count or (sample != "peak" and not (isinstance(sample, int) and 0 <= sample < min(count, FramePreview.LIMIT))):
+        section = sample == "section"
+        if section:
+            if count < 6 or type(row) is not int or not 0 <= row < FramePreview.H or not self.settings["calibrated"]:
+                return None
+        elif not count or (sample != "peak" and not (type(sample) is int and 0 <= sample < min(count, FramePreview.LIMIT))):
             return None
         key = (fid, revision, stamp)
         with self.lock:
@@ -2787,7 +2802,7 @@ class Printer:
                     self.preview.cancel()
                 self.preview = FramePreview(key, path, count)
             preview = self.preview
-        gray = preview.read(sample, obsolete)
+        gray = preview.scanlines(row, obsolete) if section else preview.read(sample, obsolete)
         current = self.lib.frame_source(fid, revision) if gray else None
         if not current or current[2] != stamp:
             return None
@@ -2804,7 +2819,15 @@ class Printer:
                 if self.settings["calibrated"] and 0 <= l < r <= self.pw:
                     margin = (preview.W - self.pw * scale) / 2
                     left, right = round(margin + l * scale), round(margin + r * scale)
+            # Work in the coordinate system of frame 0, in file order. Reversing
+            # playback to match a motor must not mirror the part in this view.
+            rotation = f.get("rotation") or self.motor_dir
         gray = preview.shifted(gray, shift)
+        if section:
+            if left < 0 or right - left < 8:
+                return None
+            return dict(total=count, views=len(preview.indices), left=left, right=right, row=row, gray=gray,
+                        direction=1 if rotation == "ccw_from_top" else -1)
         return dict(total=count, number=0 if sample == "peak" else preview.indices[sample] + 1,
                     views=len(preview.indices), left=left, right=right, gray=gray,
                     outside=preview.outside(gray, left, right))
@@ -4432,10 +4455,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(a.printer.panel_files() if panel else a.printer.annotate(a.lib.list()))
         if u.path == "/api/frame":
             sample = q.get("sample", [""])[0]
-            if not re.fullmatch(r"[0-9]{1,2}|peak", sample):
+            fid, rev = q.get("id", [""])[0], q.get("rev", [""])[0]
+            if sample == "section":
+                row = q.get("row", [""])[0]
+                if not re.fullmatch(r"[0-9]{1,3}", row) or int(row) >= FramePreview.H:
+                    return self._json({"error": "row"}, 400)
+                view = a.printer.frame(fid, rev, sample, row=int(row))
+            elif re.fullmatch(r"[0-9]{1,2}|peak", sample):
+                view = a.printer.frame(fid, rev, sample if sample == "peak" else int(sample))
+            else:
                 return self._json({"error": "sample"}, 400)
-            view = a.printer.frame(q.get("id", [""])[0], q.get("rev", [""])[0],
-                                   sample if sample == "peak" else int(sample))
             if not view:
                 return self._json({"error": "unavailable"}, 409)
             view["gray"] = base64.b64encode(view["gray"]).decode("ascii")

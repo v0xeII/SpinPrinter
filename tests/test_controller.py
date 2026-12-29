@@ -898,6 +898,9 @@ class Api(Tmp):
         self.assertEqual(self.req("GET", path + "-1")[0], 400)
         self.assertEqual(self.req("GET", path + "peak")[0], 409)
         self.assertEqual(self.req("GET", path + "peaks")[0], 400)
+        for bad in ("", "-1", "x", "0.", "120", "600"):
+            self.assertEqual(self.req("GET", path + "section&row=" + bad)[0], 400)
+        self.assertEqual(self.req("GET", path + "section&row=119")[0], 409)
         output = {"left": 65, "right": 120, "gray": b"\x00\x7f\xff", "number": 23, "views": 36, "total": 792}
         with mock.patch.object(self.pr, "frame", return_value=output) as get:
             status, data, kind = self.req("GET", path + "1")
@@ -1728,6 +1731,12 @@ class FrameReview(Tmp):
         self.assertEqual((peak["outside"], peak["number"]), (3, 0))
         self.assertAlmostEqual(peak["gray"][80], 160, delta=3)
         self.assertEqual(first["outside"], 0)  # quiet dark background
+        row = p.frame(f["id"], f["revision"], "section", row=68)
+        self.assertIs(p.preview, deck)
+        self.assertEqual((row["row"], row["views"], row["total"]), (68, 36, 72))
+        self.assertEqual(len(row["gray"]), 36 * 192)
+        for i in [0, 9, 26, 35]:
+            self.assertEqual(row["gray"][192*i:192*(i+1)], get(i)["gray"][192*68:192*69])
         self.assertTrue(next(server.FramePreview.lines(7, peak)).endswith("BEGIN 72 132 3"))
         p.settings["offset_px"] = -40
         self.assertEqual(get(0)["gray"][-6:], bytes(6))
@@ -1736,6 +1745,36 @@ class FrameReview(Tmp):
         with open(self.archive, "ab") as out:
             out.write(b"more")
         self.assertIsNone(get(0))
+
+    def test_sections_follow_file_angles_and_require_current_calibration(self):
+        def decode(deck):
+            with deck.cv:
+                deck.frames = [b"".join(bytes([(y*13 + i) % 256]) * 192 for y in range(120))
+                               for i in range(len(deck.indices))]
+                deck.finished = True
+                deck.cv.notify_all()
+        p = self.pr
+        f = self.clip(video_rotation="ccw_from_top", video_offset_px=0)
+        def cut(row):
+            return p.frame(f["id"], f["revision"], "section", row=row)
+        with mock.patch.object(server.FramePreview, "_decode", decode):
+            for bad in [None, False, -1, 120, 0.1, "10"]:
+                self.assertIsNone(cut(bad))
+            self.assertIsNone(p.preview)
+            for y in (119, 60, 0):
+                result = cut(y)
+                self.assertEqual((result["left"], result["right"], result["direction"]), (72, 132, 1))
+                self.assertEqual(result["gray"][:6], bytes(6))
+                self.assertEqual(result["gray"][80::192], bytes((13*y+i) % 256 for i in range(36)))
+            p.settings["calibrated"] = False
+            self.assertIsNone(cut(0))
+            p.settings["calibrated"] = True
+            p.settings["vial_px"] = 20  # not enough samples across this vial
+            self.assertIsNone(cut(0))
+            p.settings["vial_px"] = 400
+            p.state = "wait"
+            self.assertIsNone(cut(0))
+            self.assertFalse(p.proj.sent or p.esp.sent)
 
     def test_sweep_requires_a_complete_set_and_suppresses_edge_noise(self):
         film = server.FramePreview
