@@ -687,6 +687,7 @@ class Canvas {
     int w = 0;
     while (*s) {
       const Glyph* g = find(f, nextCp(s));
+      if (!g) g = find(f, '?');
       if (g) w += g->adv;
     }
     return w;

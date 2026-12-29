@@ -186,6 +186,22 @@ def verify_web(page, url, pr):
     expect(loc("#fitEditor")).to_be_hidden()
     assert pr.settings["vial_px"] == saved and not pr.fit_owner
     loc('[data-tab="settings"]').click()
+    loc("#wiring summary").click()
+    expect(loc("#wireRetry")).to_be_visible()
+    pr.esp.pins = "9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21"
+    pr.esp.buzzer = 20
+    loc("#wireRetry").click()
+    expect(loc("#pinout li")).to_have_count(16)
+    expect(loc("#pinout li").first).to_have_text("CS5")
+    expect(loc("#pinout li").last).to_have_text("STEP0")
+    expect(loc("#pinout .dial")).to_have_count(3)
+    original_size = page.viewport_size
+    for width in (320, 375, 416, 768, 1366):
+        page.set_viewport_size({"width": width, "height": 740})
+        left, right = (row.bounding_box() for row in loc("#pinout ol").all())
+        assert right["x"] - (left["x"] + left["width"]) >= 50, (width, left, right)
+        assert right["x"] + right["width"] <= width and left["y"] == right["y"]
+    page.set_viewport_size(original_size)
     loc("#pName").fill("Мастерская")
     loc("#pSave").click()
     expect(loc("#context")).to_have_text("Мастерская")
@@ -280,6 +296,9 @@ def verify_comparison(page, path):
                 frame.locator("#frameBack").click()
                 frame.locator("#shBack").click()
             if state == "offline":
+                if version == "next":
+                    frame.locator("#offlineBoard summary").click()
+                    expect(frame.locator("#pinout li").last).to_have_text("STEP0")
                 frame.locator("#wifiToggle").click()
                 expect(frame.locator("#wifiForm")).to_be_visible()
                 frame.locator("#ssid").fill("Workshop")

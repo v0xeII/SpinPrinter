@@ -36,7 +36,7 @@ def build(zig, src, dest):
                ZIG_LOCAL_CACHE_DIR=str(ROOT / "build" / "zig-local"))
     args = [zig, "cc", "-target", "wasm32-wasi", "-O2"]
     subprocess.run([*args, "-c", board / "qrcodegen.c", "-o", obj], check=True, env=env)
-    subprocess.run([*args, "-mexec-model=reactor", "-fno-exceptions", "-fno-rtti", "-I", board,
+    subprocess.run([*args, "-mexec-model=reactor", "-DSPIN_RIBBON=1", "-fno-exceptions", "-fno-rtti", "-I", board,
                     board / "ui.cpp", ROOT / "firmware" / "sim" / "browser.cpp", obj, "-o", dest,
                     "-Wl,--strip-all"], check=True, env=env)
     print(f"{dest.name}: {dest.stat().st_size:,} bytes")

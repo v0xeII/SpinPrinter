@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
   UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, nullptr, hBeep, hBuzzer, FREE};
   Settings s{4.0f, en ? 1 : 0, 80, 16, 200, 6.f, 0, 1.0f, HOME_CARD, 0};
   s.theme = light ? 1 : 0;
+  s.buzzPin = 20;
   hal.scanWifi = [] {
     ui_radio_reply("BEGIN");
     ui_radio_reply("AP 0 95 1 1 Workshop");
@@ -324,13 +325,13 @@ int main(int argc, char** argv) {
   key(K_OK, 1200);  // Система: the printer's facts + the buttons (the pill starts on "Проверить обновления")
   shot("system");
   key(K_OK, 300);  // -> EV UPDCHECK; the Raspberry answers from GitHub
-  line("UPD STEP Скачиваю прошивку 0.8.5…");
+  line("UPD STEP Скачиваю прошивку 0.8.15…");
   frames(600);
   shot("update_checking");
-  line("UPD AVAIL 0.8.5");
+  line("UPD AVAIL 0.8.15");
   frames(900);
   shot("update_avail");
-  key(K_OK, 700);  // Обновить до 0.8.5 -> Точно?
+  key(K_OK, 700);  // Обновить до 0.8.15 -> Точно?
   shot("confirm");
   key(K_OK, 300);  // -> EV UPDATE: first the board's firmware, then the Raspberry itself
   line("FWUP");
@@ -399,5 +400,25 @@ int main(int argc, char** argv) {
   shot("frames");
   key(K_DOWN, 600);
   shot("frames_2");
+  key(K_BACK);
+  key(K_BACK);
+  key(K_BACK);
+  key(K_BACK);
+  key(K_UP);
+  key(K_OK);
+  for (int i = 0; i < 4; i++) key(K_DOWN);
+  key(K_OK);
+  key(K_DOWN);
+  key(K_DOWN);
+  key(K_OK, 700);
+  shot("pins");
+  key(K_BACK);
+  key(K_DOWN);
+  key(K_OK, 700);
+  shot("reboot");
+  key(K_OK);
+  key(K_DOWN);
+  key(K_OK, 700);
+  shot("off");
   return 0;
 }

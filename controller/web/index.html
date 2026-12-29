@@ -176,6 +176,34 @@ button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
 .prof input[type=number]{width:32%;min-width:104px}
 .prof .field{font-size:14px}
 .prof button{min-width:140px}
+#offlineBoard:not(:empty),#onlineBoard{margin-top:20px}
+#wiring{--drive:#a1c2ff;max-width:480px}
+[data-theme=light] #wiring{--drive:#365cb6}
+#wiring summary{cursor:pointer;font-size:17px;font-weight:600;line-height:1.3}
+#wiring summary span+span{display:block;color:var(--dim);margin-top:5px;font-weight:400;font-size:14px}
+#wireError:not(:empty){margin:12px 0;color:var(--dim)}
+#pinout:not(:empty){position:relative;display:grid;grid-template-columns:1fr 54px 1fr;width:min(350px,100%);margin:26px auto 10px}
+#pinout ol{z-index:1;list-style:none;padding:0;margin:0}
+#pinout li{display:flex;align-items:center;gap:6px;min-height:31px}
+#pinout b{font-size:14px;font-weight:600;min-width:50px;text-align:right}
+#pinout small{width:24px;color:var(--text);text-align:center;font-size:13px;font-variant-numeric:tabular-nums}
+#pinout ol i{flex:1;background:currentColor;height:1px;position:relative}
+#pinout ol i:after{content:"";position:absolute;right:0;top:-3px;border:2px solid currentColor;border-radius:50%;width:4px;height:4px;background:var(--field)}
+#pinout ol:last-child{grid-column:3}
+#pinout ol+div+ol li{flex-direction:row-reverse}
+#pinout ol+div+ol b{text-align:left}
+#pinout ol+div+ol i:after{right:auto;left:0}
+.pboard{position:absolute;width:146px;inset:0 auto 0 50%;transform:translateX(-50%);background:var(--bg);border:1px solid var(--line);border-radius:11px;text-align:center}
+.pboard span{display:inline-block;background:var(--soft);color:var(--bg);width:50px;border-radius:4px;font-size:13px;padding:5px 0;font-weight:600;transform:translateY(-8px)}
+.pboard i{display:block;width:40px;height:10px;margin:12px auto 55px;border-inline:10px solid var(--dim)}
+#pinout .pboard b{display:inline-block;min-width:42px;padding:10px 0;text-align:center;border-radius:4px;background:var(--field);color:var(--soft);font-size:16px}
+.pboard:after{content:"";display:block;width:38px;height:18px;border-radius:4px;margin:63px auto 0;background:var(--line)}
+#pinLegend{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 16px;font-size:14px}
+#wiring .lcd{color:var(--pink)}
+#wiring .drive{color:var(--drive)}
+#wiring .dial{color:var(--ok)}
+#wiring .aux{color:var(--dim)}
+@media(max-width:415px){#pinout b{min-width:43px;font-size:12px}#pinout li{gap:3px}#pinout small{width:20px}.pboard{width:129px}}
 #profId{overflow-wrap:anywhere}
 #profile{max-width:100%}
 #fitStart{width:100%;justify-content:space-between;padding:0 14px;min-height:48px}
@@ -424,6 +452,7 @@ body:has(.sheet.open){overflow:hidden}
     <p id="wifiError" role="alert"></p>
   </section>
 
+  <div id="offlineBoard"></div>
   <main id="printer" hidden>
     <section class="hero" aria-labelledby="state">
       <div class="info">
@@ -555,12 +584,23 @@ body:has(.sheet.open){overflow:hidden}
     <div class="row"><button id="pSave" data-i="save">Сохранить</button></div>
     <p class="note" data-i="profNote"></p>
       </section>
+      <div>
       <section class="card">
         <h2 data-i="motor">Мотор</h2>
         <div><span id="rpmNow">0.00</span> <span class="meta" data-i="rpm"></span></div>
         <div class="field"><label for="rpmSet" data-i="speed"></label><input type="number" id="rpmSet" min="1" max="30" step="0.01" value="4.00" required></div>
         <div class="row"><button id="mOn" data-i="spin"></button><button class="ghost" id="mOff" data-i="stop"></button></div>
       </section>
+      <div id="onlineBoard">
+        <details id="wiring" class="card">
+          <summary><span data-i="pins"></span><span>ESP32-C3 SuperMini</span></summary>
+          <div id="pinout"></div>
+          <div id="pinLegend" hidden><span class="lcd" data-i="display"></span><span class="dial" data-i="encoder"></span><span class="drive" data-i="driver"></span></div>
+          <div id="wireError" role="status"></div>
+          <button id="wireRetry" class="ghost" data-i="retry" hidden></button>
+        </details>
+      </div>
+      </div>
     </section>
     <footer id="foot"></footer>
   </main>
@@ -695,6 +735,11 @@ const I18N = {
     "rightBack": "Сдвинуть правую границу влево",
     "rightForward": "Сдвинуть правую границу вправо",
     "disconnected": "Нет связи с принтером",
+    "pins": "Пины платы",
+    "display": "Экран",
+    "encoder": "Энкодер",
+    "driver": "Драйвер",
+    "pinError": "Не удалось получить распиновку ESP32-C3",
     "showFrames": "Посмотреть проекции",
     "edges": "Края колбы",
     "frame": "Кадр",
@@ -906,6 +951,11 @@ const I18N = {
     "rightBack": "Move right edge left",
     "rightForward": "Move right edge right",
     "disconnected": "Printer disconnected",
+    "pins": "Board pins",
+    "display": "Display",
+    "encoder": "Encoder",
+    "driver": "Driver",
+    "pinError": "Board wiring unavailable",
     "showFrames": "View projections",
     "edges": "Vial edges",
     "frame": "Frame",
@@ -1951,10 +2001,72 @@ $("lang").onclick=()=>{ lang=lang==="ru"?"en":"ru"; try{localStorage.setItem("sp
 // The ESP32 owns Wi-Fi setup even when the Pi is off. Only a live state
 // event makes the controls and hardware indicators visible.
 let serviceOn=false, live=null, reconnect;
+// Read the board in use, including a custom pin assignment. A missing reply
+// must never produce a default layout that could be mistaken for this device.
+let pinRequest;
+function clearPins(){
+  pinRequest?.abort();
+  pinRequest=null;
+  $("pinout").replaceChildren();
+  $("wireError").textContent="";
+  $("pinLegend").hidden=$("wireRetry").hidden=true;
+}
+function placeWiring(){
+  const target=wifi?.ap&&!S?$("offlineBoard"):$("onlineBoard");
+  if(target!==$("wiring").parentElement){
+    $("wiring").open=false;
+    clearPins();
+    target.append($("wiring"));
+  }
+}
+async function loadPins(){
+  clearPins();
+  if(!$("wiring").open) return;
+  const request=pinRequest=new AbortController();
+  const timeout=setTimeout(()=>request.abort(),6000);
+  $("wireError").textContent=t("loading");
+  try{
+    const reply=await fetch("/api/pins",{cache:"no-store",signal:request.signal});
+    const {pins:p,buzzer}=await reply.json();
+    if(request!==pinRequest) return;
+    if(!Array.isArray(p)||p.length!==20||!p.every(Number.isInteger)) throw new Error();
+    const groups=[
+      ["lcd",[[p[0],"SCK"],[p[1],"MOSI"],[p[2],"RESET"],[p[3],"DC"],[p[4],"CS"],[p[5],"BL"]]],
+      ["dial",[[p[11],"CLK"],[p[12],"DT"],[p[13],"SW"]]],
+      ["drive",[[p[17],"STEP"],[p[18],"DIR"],[p[19],"EN"]]],
+      ["aux",[[buzzer,"BUZZ"]]]
+    ];
+    const sides=[[5,6,7,8,9,10,20,21],["5V","GND","3V3",4,3,2,1,0]];
+    const map=new Map();
+    for(const [color,pairs] of groups) for(const [pin,label] of pairs){
+      if(pin==null || pin===-1) continue;
+      if(map.has(pin)||!sides.some(row=>row.includes(pin))) throw new Error();
+      map.set(pin,[color,label]);
+    }
+    const header=side=>side.map(pin=>{
+      const supply=typeof pin==="string";
+      const [color,label]=map.get(pin)||["aux",supply?pin:""];
+      return `<li class="${color}"><b>${label}</b><i></i><small>${supply?"":pin}</small></li>`;
+    }).join("");
+    $("pinout").innerHTML=`<ol>${header(sides[0])}</ol><div class="pboard"><span>USB-C</span>
+      <i></i><b>C3</b></div><ol>${header(sides[1])}</ol>`;
+    $("wireError").textContent="";
+    $("pinLegend").hidden=false;
+  }catch{
+    if(request===pinRequest){
+      $("wireError").textContent=t("pinError");
+      $("wireRetry").hidden=false;
+    }
+  }finally{clearTimeout(timeout);}
+}
+$("wiring").ontoggle=loadPins;
+$("wireRetry").onclick=loadPins;
 function showPrinter(visible){
   for(const id of ["printer","cEsp","cProj","cMotor"]) $(id).hidden=!visible;
   if(visible) return;
   S=PROF=sel=null;
+  $("wiring").open=false;
+  clearPins();
   FILES=[];filesReady=false;
   logEntries=null;logVersion++;filesRequest++;loadingLog=false;
   $("hist")._render=null;
@@ -1971,8 +2083,9 @@ function connect(){
   const es=live=new EventSource("/api/events?view=panel");
   es.onmessage=e=>{
     if(es!==live) return;
-    const prev=S?.state;
+    const prev=S?.state, esp=S?.esp;
     S=JSON.parse(e.data);
+    if(esp!==S.esp && $("wiring").open) loadPins();
     syncFitStatus();
     render();
     showPrinter(true);
@@ -2011,6 +2124,7 @@ function wifiText(id,key){
   if(el.textContent!==text) el.textContent=text;
 }
 function drawWifi(){
+  placeWiring();
   const ap=wifi?.ap, state=wifi?.state;
   const connected=state==="connected", joining=posting || state==="joining";
   $("wifi").hidden=!ap && !interrupted;

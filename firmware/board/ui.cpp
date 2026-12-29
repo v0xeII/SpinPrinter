@@ -81,7 +81,7 @@ enum ItemId {
   I_P_CALIBRATION, I_P_EXPOSURE,
   I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT,
   // System: facts, not buttons (keep them together: infoRow() is a range)
-  I_INF_VER, I_INF_RASP, I_INF_NET, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ, I_INF_BOARD,
+  I_INF_VER, I_INF_RASP, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ, I_PINS,
   I_FWUP, I_SLEEP, I_UPD, I_SHARE,
   I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
@@ -97,7 +97,7 @@ static const Str ITEM_NAME[] = {
     S_G_MOTOR, S_G_DISPLAY, S_PROJECTOR, S_G_SYSTEM,
     S_P_CALIBRATION, S_SU_FACTOR,
     S_P_FOCUS, S_P_FIT, S_P_CENTER, S_P_COLLIMATION, S_P_RUNOUT,
-    S_VERSION, S_PI, S_NET, S_SPACE, S_PRINTS, S_PROJECTOR, S_BOARD,
+    S_VERSION, S_PI, S_SPACE, S_PRINTS, S_PROJECTOR, S_PINS,
     S_FWUP, S_SLEEP, S_UPD_CHECK, S_SHARE,
     S_THEME, S_SOUND, S_CLICKS, S_G_SOUND,
     S_FILES,
@@ -115,8 +115,8 @@ static const ItemId PROJECTOR_ITEMS[] = {I_P_CALIBRATION, I_P_EXPOSURE};
 static const ItemId CALIBRATION_ITEMS[] = {I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT};
 // System shows what the printer is at once (short rows, skipped by the pill), then the buttons.
 // "Update firmware" is there only while the Raspberry offers one (FW line).
-static const ItemId SYSTEM_ITEMS[] = {I_INF_VER,   I_INF_RASP, I_INF_NET, I_INF_SPACE, I_INF_PRINTS,
-                                      I_INF_PROJ,  I_INF_BOARD, I_UPD,    I_SHARE, I_FWUP,      I_REBOOT,    I_POWEROFF};
+static const ItemId SYSTEM_ITEMS[] = {I_INF_VER, I_INF_RASP, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ,
+                                      I_UPD, I_SHARE, I_PINS, I_FWUP, I_REBOOT, I_POWEROFF};
 struct PageDef { const ItemId* items; int n; };
 #define PG_N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static const PageDef PAGES[] = {{MAIN_ITEMS, PG_N(MAIN_ITEMS)},     {SETTINGS_ITEMS, PG_N(SETTINGS_ITEMS)},
@@ -137,7 +137,7 @@ struct PageView {
 };
 
 // ================================================================ state
-enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS, SC_RECORD, SC_FRAMES };
+enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS, SC_RECORD, SC_FRAMES, SC_PINS };
 
 static UiHal H;
 static Settings S, draft;
@@ -569,43 +569,39 @@ static void fitName(const Font& font, const char* name, char* dst, size_t n, int
   copyArg(dst + used, n - used, name + tail);
 }
 
-// a paragraph in lines of at most w pixels (broken at spaces); returns the y below it
+// Word wrap by glyphs. An unbroken filename is split only at a UTF-8
+// boundary, and even the last line must fit inside the message area.
 static int wrapText(Canvas& c, const Font& f, int x, int y, int w, int lh, const char* src, uint16_t col, float a,
                     int maxLines = 3) {
-  char line[232], word[64];
-  line[0] = 0;
-  int lines = 0;
-  const char* p = src;
-  while (*p && lines < maxLines) {
-    while (*p == ' ') p++;
-    size_t k = 0;
-    while (p[k] && p[k] != ' ' && k < sizeof word - 1) k++;
-    memcpy(word, p, k);
-    word[k] = 0;
-    p += k;
-    char next[300];
-    snprintf(next, sizeof next, "%s%s%s", line, line[0] ? " " : "", word);
-    if (line[0] && Canvas::textWidth(f, next) > w) {  // the word goes to the next line
-      if (lines == maxLines - 1) {  // the last line: put what is left on it, cut
-        char rest[400], fit[96];
-        snprintf(rest, sizeof rest, "%s %s%s", line, word, p);
-        fitText(f, rest, fit, sizeof fit, w);
-        c.text(f, x, y, fit, col, a);
-        return y + lh;
-      }
+  char line[160];
+  while (*src && maxLines-- > 0) {
+    while (*src == ' ') ++src;
+    if (!*src) break;
+    if (!maxLines) {
+      fitText(f, src, line, sizeof line, w);
       c.text(f, x, y, line, col, a);
-      y += lh;
-      lines++;
-      snprintf(line, sizeof line, "%s", word);
-    } else {
-      strncpy(line, next, sizeof line - 1);
-      line[sizeof line - 1] = 0;
+      return y + lh;
     }
-  }
-  if (line[0] && lines < maxLines) {
-    char fit[96];
-    fitText(f, line, fit, sizeof fit, w);
-    c.text(f, x, y, fit, col, a);
+    const char* end = src;
+    const char* space = nullptr;
+    int width = 0;
+    while (*end) {
+      const char* next = end;
+      const Glyph* g = Canvas::find(f, Canvas::nextCp(next));
+      if (!g) g = Canvas::find(f, '?');
+      if (*end == ' ') space = end;
+      if (g) width += g->adv;
+      if (next - src >= (int)sizeof line || width > w) {
+        if (space && space > src) end = space;
+        else if (end == src) end = next;
+        break;
+      }
+      end = next;
+    }
+    memcpy(line, src, end - src);
+    line[end - src] = 0;
+    c.text(f, x, y, line, col, a);
+    src = end;
     y += lh;
   }
   return y;
@@ -630,9 +626,9 @@ static void itemValue(ItemId it, char* b, size_t n) {
       else { fmtExposure(r, sizeof r, exposurePct); snprintf(b, n, "%s%%", r); }
       break;
     case I_ROT: snprintf(b, n, "%s", motorOn ? T(S_ON) : T(S_OFF)); break;
-    case I_SPEED: fmt2(r, sizeof r, S.rpm); snprintf(b, n, "%s", r); break;
+    case I_SPEED: fmt2(r, sizeof r, S.rpm); snprintf(b, n, "%s %s", r, T(S_RPM)); break;
     case I_DIR: snprintf(b, n, "%s", (mdir >= 0 ? mdir : S.dirInv) ? T(S_CCW) : T(S_CW)); break;
-    case I_ACCEL: snprintf(b, n, "%.0f", (double)S.accel); break;
+    case I_ACCEL: snprintf(b, n, "%.0f %s", (double)S.accel, T(S_RPM_S)); break;
     case I_MICRO: snprintf(b, n, "1/%d", S.micro); break;
     case I_STEPS: snprintf(b, n, "%d", S.stepsRev); break;
     case I_GEAR: snprintf(b, n, "%.2f", (double)S.gear); break;
@@ -657,14 +653,9 @@ static void itemValue(ItemId it, char* b, size_t n) {
       else if (piVersion[0]) snprintf(b, n, "%s", piVersion);
       else snprintf(b, n, "%s", T(S_CONNECTED));
       break;
-    case I_INF_NET:
-      if (!piOk() || !sysIp[0] || !strncmp(sysIp, "127.", 4) || !strcmp(sysIp, "0.0.0.0")) snprintf(b, n, "—");
-      else if (sysWifi >= 0) snprintf(b, n, "%s · Wi-Fi %d%%", sysIp, sysWifi);
-      else snprintf(b, n, "%s", sysIp);
-      break;
     case I_INF_SPACE: {
       char a[16], u[16];
-      if (sysSd < 0) { snprintf(b, n, "—"); break; }
+      if (!piOk() || sysSd < 0) { snprintf(b, n, "—"); break; }
       fmtNum(a, sizeof a, sysSd);
       if (sysUsb < 0) { snprintf(b, n, "SD %s %s", a, T(S_GB)); break; }
       fmtNum(u, sizeof u, sysUsb);
@@ -672,18 +663,14 @@ static void itemValue(ItemId it, char* b, size_t n) {
       break;
     }
     case I_INF_PRINTS:
-      if (sysPrints >= 0) snprintf(b, n, "%d", sysPrints);
+      if (piOk() && sysPrints >= 0) snprintf(b, n, "%d", sysPrints);
       else snprintf(b, n, "—");
       break;
     case I_INF_PROJ:
-      if (sysHdmi == 0) snprintf(b, n, "%s", T(S_NOT_CONNECTED_M));
+      if (!piOk()) snprintf(b, n, "—");
+      else if (sysHdmi == 0) snprintf(b, n, "%s", T(S_NOT_CONNECTED_M));
       else if (sysProjH >= 0) { fmtNum(r, sizeof r, sysProjH); snprintf(b, n, "%s %s", r, T(S_HOURS)); }
       else snprintf(b, n, "—");
-      break;
-    // how long the board has been on, and its frame rate (people porting to other boards look here)
-    case I_INF_BOARD:  // what the board can draw (a still screen runs at a calm 30 on purpose)
-      fmtTime(r, sizeof r, (int)now);
-      snprintf(b, n, "%s · %d fps · %.0f ms", r, capFps, (double)renderMs);
       break;
     case I_SHARE: b[0] = 0; break;
     case I_FWUP: snprintf(b, n, "%s", fwVer); break;
@@ -710,9 +697,9 @@ static bool editable(ItemId it) {
   }
 }
 // info rows (System) are shown, not chosen: the pill steps over them
-static bool infoRow(ItemId it) { return it >= I_INF_VER && it <= I_INF_BOARD; }
+static bool infoRow(ItemId it) { return it >= I_INF_VER && it <= I_INF_PROJ; }
 // System uses compact rows for read-only information.
-static int infoH() { return 17; }
+static int infoH() { return 23; }
 // rows that are on a page only some of the time
 static bool hiddenRow(ItemId it) {
   return (it == I_FWUP && !fwVer[0]) || (it == I_RECENT && !catalog);
@@ -1063,6 +1050,7 @@ static void activate() {
       say(T(S_SAVED), 1.2f);
       break;
     }
+    case I_PINS: go(SC_PINS); break;
     case I_SHARE:
       if (!piOk()) say(T(S_NEED_PI));
       else if (!ui_radio_idle()) say(T(S_WF_BUSY));
@@ -1090,7 +1078,13 @@ static void activate() {
     case I_ONEREV: if (motorOn) setMotor(false); oneTurn(); break;
     case I_ZERO: H.motorZero(); say(T(S_ZEROED)); break;
     case I_LANG: S.lang = 1 - S.lang; H.save(S); say(T(S_SAVED), 1.2f); break;
-    case I_REBOOT: case I_POWEROFF: confirmItem = it; confirm.target = 1; break;
+    case I_REBOOT: case I_POWEROFF:
+      if (!piOk()) { say(T(S_NEED_PI)); break; }
+      if (!ui_radio_idle()) { say(T(S_WF_BUSY)); break; }
+      confirmItem = it;
+      backFocused = true;
+      confirm.target = 1;
+      break;
     default:
       if (editable(it)) startEdit(it);
       break;
@@ -1223,7 +1217,7 @@ static bool hasBackButton() {
     case SC_FIT: return !fit.saving;
     case SC_WIFI: return networks.stage != WifiMenu::JOINING;
     case SC_ASK: return !askSent;
-    case SC_RECORD: case SC_FRAMES: return true;
+    case SC_RECORD: case SC_FRAMES: case SC_PINS: return true;
     case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
     default: return false;  // In particular, BACK during printing is a stop request.
   }
@@ -1284,7 +1278,8 @@ void ui_key(Key k, uint32_t nowMs) {
   if (screen == SC_BOOT) { afterBoot(); return; }
   if (SHOW_MASCOT && wasSleepy && screen == SC_MENU) { mood(MOOD_HAPPY, 0.8f); hop(); return; }
 
-  if (confirm.target > 0) {  // "Точно?" dialog
+  if (confirm.target > 0) {
+    if (k == K_OK && confirm.v < .85f) return;
     if (k == K_UP || k == K_DOWN) { backFocused = !backFocused; return; }
     if (backFocused) k = K_BACK;
     backFocused = false;
@@ -1298,6 +1293,8 @@ void ui_key(Key k, uint32_t nowMs) {
         scanWifi();
         return;
       }
+      if (!piOk()) { say(T(S_NEED_PI)); return; }
+      if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
       if (confirmItem == I_UPD) H.send("EV UPDATE");
       else H.send(confirmItem == I_FWUP ? "EV FWUPDATE" : (confirmItem == I_REBOOT ? "EV REBOOT" : "EV POWEROFF"));
       say(T(S_SENT));
@@ -1393,6 +1390,9 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     }
+    case SC_PINS:
+      if (k == K_OK || k == K_BACK) go(SC_MENU);
+      break;
     case SC_FRAMES:
       if (k == K_UP || k == K_DOWN)
         film.select(film.sample + (k == K_UP ? -1 : 1), now + 0.095f);
@@ -1843,8 +1843,8 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strcmp(line, "GET")) {
     char r[16];
     fmt2(r, sizeof r, S.rpm);
-    snprintf(b, sizeof b, "CFG RPM %s SPIN %d DIR %d MICRO %d STEPS %d GEAR %.2f ACCEL %.0f LANG %s", r,
-             motorOn ? 1 : 0, S.dirInv, S.micro, S.stepsRev, (double)S.gear, (double)S.accel, S.lang ? "en" : "ru");
+    snprintf(b, sizeof b, "CFG RPM %s SPIN %d DIR %d MICRO %d STEPS %d GEAR %.2f ACCEL %.0f LANG %s BUZZ %d", r,
+             motorOn ? 1 : 0, S.dirInv, S.micro, S.stepsRev, (double)S.gear, (double)S.accel, S.lang ? "en" : "ru", S.buzzPin);
     H.send(b);
     return;
   } else {
@@ -2047,7 +2047,9 @@ static const char* topTitle() {
   } else if (screen == SC_PRINT) {
     snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
   } else if (screen == SC_FRAMES) {
-    snprintf(t, sizeof t, "%s", S.lang ? "Projections" : "Проекции");
+    snprintf(t, sizeof t, "%s", T(S_PROJECTIONS));
+  } else if (screen == SC_PINS) {
+    snprintf(t, sizeof t, "ESP32-C3   ·   GPIO");
   } else if (screen == SC_RECORD) {
     snprintf(t, sizeof t, "%s  #%d", T(S_RECENT), records[suFile].number);
   } else if (screen == SC_SETUP) {
@@ -2365,13 +2367,14 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         if (ry - infoH() * 0.5f < LIST_CLIP) continue;
         char v[48], fv[48];
         itemValue(it, v, sizeof v);
-        const char* nm = T(ITEM_NAME[it]);
+        const char* nm = it == I_INF_VER ? "ESP32-C3" : T(ITEM_NAME[it]);
         int lx = (int)(LIST_X + ROW_PAD + dx);
         int rx = (int)(LIST_X + LIST_W - ROW_PAD + dx);
         int iy = (int)(ry + 4);  // a short row (infoH): text a little higher, the rule at its bottom
         c.text(F_SM, lx, iy, nm, DIM, listA);
         fitText(F_SM, v, fv, sizeof fv, rx - lx - Canvas::textWidth(F_SM, nm) - 10);
-        uint16_t col = (it == I_INF_RASP && piOk()) || (it == I_INF_VER && fwVer[0]) ? PINK : LIGHT;
+        bool offline = (it == I_INF_RASP && !piOk()) || (it == I_INF_PROJ && piOk() && sysHdmi == 0);
+        uint16_t col = offline ? WARN : it == I_INF_VER && fwVer[0] ? PINK : LIGHT;
         c.textRight(F_SM, rx, iy, fv, col, listA);
         c.fillRect(lx, (int)(ry + infoH() / 2.f - 1), rx - lx, 1, LINE, listA);
         continue;
@@ -2393,7 +2396,6 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       arrow = arrow && !strcmp(v, "→");
       const char* nm = T(ITEM_NAME[it]);
       // beside Spinny "Перезагрузить Raspberry" is too long: the row says just the verb
-      // (the "Точно?" card still names the Raspberry)
       int room = (int)LIST_W - 2 * ROW_PAD - Canvas::textWidth(F_SM, v) - 6;
       if (it == I_UPD) {  // "Check for updates" → "Update to 0.8.5"; beside Spinny just "Updates"
         if (updState == UPD_AVAIL) nm = T(S_UPD_DO);
@@ -2506,8 +2508,7 @@ static void drawFrames(Canvas& c, float dx, float a) {
       }
     }
   } else {
-    const char* message = S.lang ? "Frame unavailable" : "Нет кадра";
-    c.textCentered(F_MD, x + w / 2, oy + 81, film.state == ProjectionView::FAILED ? message : T(S_LOADING),
+    c.textCentered(F_MD, x + w / 2, oy + 81, T(film.state == ProjectionView::FAILED ? S_NO_FRAME : S_FRAME_WAIT),
                    hex(0xE2DFE6), a);
   }
   int span = w - 98;
@@ -2518,7 +2519,7 @@ static void drawFrames(Canvas& c, float dx, float a) {
   }
   char b[64];
   if (film.state == ProjectionView::READY)
-    snprintf(b, sizeof b, "%s  %d / %d", S.lang ? "Frame" : "Кадр",
+    snprintf(b, sizeof b, "%s  %d / %d", T(S_FRAME),
              film.sample * film.total / film.count + 1, film.total);
   else snprintf(b, sizeof b, "%d / %d   %s", film.sample + 1, film.count, film.state == ProjectionView::FAILED ? "" : "…");
   c.text(F_MD, x + 4, 225, b, LIGHT, a);
@@ -2562,7 +2563,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
   const int buttons = printWidth + 6 + backWidth, room = views ? w / 2 - 7 : w - buttons - 12;
   c.fillRect(x + 4, by - (views ? 31 : 6), w - 8, 1, LINE, a);
   if (views)
-    drawChoice(c, x, by, w - buttons - 6, 43, S.lang ? "Frames" : "Кадры", suSel == suCount, suSel == suCount, a);
+    drawChoice(c, x, by, w - buttons - 6, 43, T(S_VIEWS), suSel == suCount, suSel == suCount, a);
   drawChoice(c, x + w - buttons, by, printWidth, 43, startingAt < 0 ? T(S_ASK_BTN) : "…",
              suSel == printButton(), suSel == printButton() && !over, a);
   drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
@@ -3076,27 +3077,92 @@ static void drawConnect(Canvas& c, float dx, float ca) {
   }
 }
 
+// SuperMini seen from the component side, USB above the two eight-pin
+// headers. Signal names come from the Board selected at boot (including NVS).
+static void drawPins(Canvas& c, int shift, float a) {
+  const Board b = H.board ? *H.board : board_compiled();
+  const int cx = L.W / 2 + shift, y0 = 34, pitch = 19, w = 132;
+  const uint16_t screenColor = lightTheme ? hex(0xB43065) : PINK;
+  const uint16_t knobColor = lightTheme ? hex(0x086B58) : hex(0x68D8C0);
+  const uint16_t driverColor = lightTheme ? hex(0x375BB4) : hex(0x9EBEFF);
+  struct Signal { int pin; const char* name; uint16_t color; };
+  const Signal signals[] = {
+    {b.tftCs, "CS", screenColor}, {b.tftRes, "RESET", screenColor}, {b.tftDc, "DC", screenColor},
+    {b.tftSda, "MOSI", screenColor}, {b.tftScl, "SCK", screenColor}, {b.tftBlk, "BL", screenColor},
+    {b.joyX, "CLK", knobColor}, {b.joyY, "DT", knobColor}, {b.joySw, "SW", knobColor},
+    {b.step, "STEP", driverColor}, {b.dir, "DIR", driverColor}, {b.en, "EN", driverColor},
+    {S.buzzPin, "BUZZ", DIM}
+  };
+  c.fillRoundRect(cx - w / 2, y0, w, 8 * pitch, 10, PANEL, a);
+  c.strokeRoundRect(cx - w / 2, y0, w, 8 * pitch, 10, 1, LINE, a);
+  c.fillRoundRect(cx - 25, y0 - 4, 50, 23, 4, DIM, a);
+  c.textCentered(F_SM, cx, y0 + 12, "USB-C", BG, a);
+  for (int d = -1; d <= 1; d += 2) {
+    c.fillCircle(cx + d * 13, y0 + 33, 5, FAINT, a);
+    c.fillCircle(cx + d * 13, y0 + 33, 2, PANEL, a);
+  }
+  c.fillRoundRect(cx - 21, y0 + 56, 42, 42, 4, BG, a);
+  c.textCentered(F_MD, cx, y0 + 83, "C3", DIM, a);
+  c.fillRoundRect(cx - 17, y0 + 132, 34, 12, 3, LINE, a);
+  const int gpio[] = {5, 6, 7, 8, 9, 10, 20, 21, -1, -2, -3, 4, 3, 2, 1, 0};
+  const char* const supply[] = {"5V", "GND", "3V3"};
+  for (int i = 0; i < 16; ++i) {
+    int pin = gpio[i], d = i < 8 ? -1 : 1, y = y0 + (i % 8) * pitch + 10;
+    const char* name = pin < 0 ? supply[-pin - 1] : "";
+    uint16_t ink = DIM;
+    if (pin >= 0) {
+      for (auto& sig : signals) {
+        if (sig.pin == pin) { name = sig.name; ink = sig.color; break; }
+      }
+      char text[12];
+      snprintf(text, sizeof text, "%d", pin);
+      c.textCentered(F_SM, cx + d * 39, y + 4, text, LIGHT, a);
+    }
+    int dot = cx + d * 56;
+    c.fillCircle(dot, y, 4, ink, a);
+    c.fillCircle(dot, y, 2, PANEL, a);
+    if (!name[0]) continue;
+    c.fillRect(d > 0 ? dot + 5 : dot - 31, y, 26, 1, ink, a * .7f);
+    if (d < 0) c.textRight(F_MD, cx - 93, y + 6, name, ink, a);
+    else c.text(F_MD, cx + 93, y + 6, name, ink, a);
+  }
+  drawBackAction(c, cx - 150, 195, 300, 36, a, true);
+}
+
 static void drawConfirm(Canvas& c) {
   float a = clampf(confirm.v, 0, 1);
   if (a < 0.01f) return;
-  c.fillRect(0, 0, L.W, L.H, BG, 0.75f * a);
-  float w = fminf(230.f, L.W - 16.f), h = 116, x = L.W / 2.f - w / 2, y = L.H / 2.f - h / 2 + (1 - a) * 14;
-  c.fillRoundRect(x, y, w, h, 16, PANEL, a);
-  c.strokeRoundRect(x, y, w, h, 16, 1.2f, HOT, a);
-  char ct[48];
-  if (confirmItem == I_SHARE) fitText(F_SM, shareName, ct, sizeof ct, (int)w - 16);
-  else if (confirmItem == I_UPD) snprintf(ct, sizeof ct, "%s %s", T(S_UPD_DO), updVer);
-  else snprintf(ct, sizeof ct, "%s", T(ITEM_NAME[confirmItem]));
-  c.textCentered(F_SM, L.W / 2, (int)y + 26, ct, DIM, a);
-  if (confirmItem == I_SHARE) c.textCentered(F_MD, L.W / 2, (int)y + 56, T(S_SHARE_ASK), PINK, a);
-  else c.textCentered(F_LG, L.W / 2, (int)y + 56, T(S_SURE), PINK, a);
-  int bw = (int)w / 2 - 16;
+  c.fillRect(0, 0, L.W, L.H, BG, 0.78f * a);
+  int x = 14, y = 55 + (int)((1 - a) * 10), w = L.W - 2 * x;
+  c.fillRoundRect(x, y, w, 130, 14, PANEL, a);
+  c.strokeRoundRect(x, y, w, 130, 14, 1, LINE, a);
+  char title[80], detail[80];
+  const char* action;
+  if (confirmItem == I_SHARE) {
+    snprintf(title, sizeof title, "%s", T(S_SHARE_ASK));
+    fitText(F_SM, shareName, detail, sizeof detail, w - 24);
+    action = T(S_SEND);
+  } else if (confirmItem == I_UPD || confirmItem == I_FWUP) {
+    bool boardOnly = confirmItem == I_FWUP;
+    snprintf(title, sizeof title, "%s", boardOnly ? "ESP32-C3" : "SpinPrinter");
+    snprintf(detail, sizeof detail, "%s  →  %s", boardOnly || !piVersion[0] ? FW_VERSION : piVersion,
+             boardOnly ? fwVer : updVer);
+    action = T(S_INSTALL);
+  } else {
+    bool reboot = confirmItem == I_REBOOT;
+    snprintf(title, sizeof title, "%s?", T(ITEM_NAME[confirmItem]));
+    snprintf(detail, sizeof detail, "%s", T(reboot ? S_REBOOT_NOTE : S_SHUT_NOTE));
+    action = T(reboot ? S_REBOOT_SHORT : S_POWEROFF_SHORT);
+  }
+  c.textCentered(F_MD, L.W / 2, y + 31, title, LIGHT, a);
+  c.textCentered(F_SM, L.W / 2, y + 56, detail, DIM, a);
+  int bw = 94;
   for (int i = 0; i < 2; ++i) {
-    int bx = (int)x + 12 + i * (bw + 8);
-    bool focused = (i == 0) == backFocused;
-    c.fillRoundRect(bx, y + 71, bw, 33, 8, focused ? ACT : LINE, a);
-    if (i == 0 && confirm.target > 0) backTarget(bx, (int)y + 71, bw, 33, true);
-    c.textCentered(F_MD, bx + bw / 2, (int)y + 93, i == 0 ? T(S_BACK) : "OK", focused ? DARK : LIGHT, a);
+    int bx = i ? x + w - bw - 12 : x + 12, width = i ? bw : w - bw - 32;
+    bool focused = (i != 0) == backFocused;
+    c.fillRoundRect(bx, y + 76, width, 41, 9, focused ? ACT : LINE, a);
+    if (i && confirm.target > 0) backTarget(bx, y + 76, width, 41, true);
+    c.textCentered(F_MD, bx + width / 2, y + 102, i ? T(S_BACK) : action, focused ? DARK : LIGHT, a);
   }
 }
 
@@ -3443,6 +3509,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
       case SC_RECORD: drawRecord(c, 14 + (int)dx, ca); break;
       case SC_SETUP: drawSetup(c, dx, ca); break;
       case SC_FRAMES: drawFrames(c, dx, ca); break;
+      case SC_PINS: drawPins(c, (int)dx, ca); break;
       case SC_FIT: drawFit(c, dx, ca); break;
       case SC_OPTICS: drawOptics(c, dx, ca); break;
       case SC_PRINT: drawPrint(c, dx, ca); break;

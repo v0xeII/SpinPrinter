@@ -274,6 +274,7 @@ class Esp:
         self.port = ""
         self._next = 0  # which candidate to try next
         self.last_pong = 0.0
+        self.buzzer = None
         self.pins = None  # the board's wiring (PINS -> SPINPINS <pins> [nvs])
         self.nvs = False  # the board keeps its wiring in its flash: a release build fits it
         self.pins_asked = None  # for which firmware version PINS was asked
@@ -312,6 +313,11 @@ class Esp:
         self._next += 1
         return port
 
+    def _forget_wiring(self):
+        # A board can be changed without changing the version string.
+        self.pins = self.pins_asked = self.buzzer = None
+        self.nvs = False
+
     def _drop(self, why):
         log("ESP:", why)
         if self.web:
@@ -322,6 +328,7 @@ class Esp:
             pass
         self.ser = None
         self.connected = False
+        self._forget_wiring()
 
     def _run(self):
         last_ping = 0
@@ -416,7 +423,7 @@ class Esp:
             if m:
                 v = m.group(1)
                 if v != getattr(self, "version", ""):  # another firmware: its wiring has to be asked again
-                    self.pins = self.pins_asked = None
+                    self._forget_wiring()
                 self.version = v
         elif line.startswith("SPINPINS "):
             m = PINS_RE.match(line)  # a cut line must not become the board's wiring
@@ -424,10 +431,14 @@ class Esp:
                 self.pins = m.group(1)
                 self.nvs = bool(m.group(2))
         elif line.startswith("READY"):  # ESP rebooted
+            self._forget_wiring()
             if self.web:
                 self.web.reset()
             self.hello()
         elif line.startswith("CFG "):  # the answer to GET: handled with the events, in order
+            match = re.search(r" BUZZ (-1|[0-9]{1,2})$", line)
+            if match:
+                self.buzzer = int(match.group(1))
             self.events.put(line)
         elif line.startswith("EV "):
             if line == "EV STOP":  # never waits behind a slow event (a list of a big USB stick)
@@ -4187,6 +4198,12 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/wifi":
             # Credentials are accepted only by the board on its own access point.
             return self._json({"ap": False})
+        if u.path == "/api/pins":
+            board = a.printer.esp
+            pins = getattr(board, "pins", None)
+            if not board.connected or not pins or not PINS_RE.fullmatch("SPINPINS " + pins):
+                return self._json({"pins": []})
+            return self._json({"pins": [int(v) for v in pins.split(",")], "buzzer": getattr(board, "buzzer", None)})
         if u.path == "/api/state":
             return self._json(a.printer.status())
         if u.path == "/api/files":
