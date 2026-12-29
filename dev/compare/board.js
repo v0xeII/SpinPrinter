@@ -77,6 +77,7 @@ function sampleProjection(model, sample, left, right) {
 class VirtualBoard {
   constructor(module, canvas, proposed, theme, english) {
     this.canvas = canvas;
+    this.projector = new VirtualProjector(canvas.closest("section"),proposed);
     this.ctx = canvas.getContext("2d", {alpha: false});
     this.image = this.ctx.createImageData(320, 240);
     const imports = {wasi_snapshot_preview1: {random_get: (p, len) => {
@@ -274,20 +275,27 @@ class VirtualBoard {
         break;
       case "FIT":
         if (verb === "START") {
+          this.projector.show("fit", this.left, this.right);
           this.send("FIT 1280 " + this.left + " " + this.right);
           if (this.proposed) for (const row of this.fits) this.send("VIAL 1280 " + row.join(" "));
         }
-        if (verb === "CANCEL") this.send("FIT END");
+        if (verb === "PREVIEW") this.projector.show("fit", +p, +args[2]);
+        if (verb === "CANCEL") {this.projector.off(); this.send("FIT END");}
         if (verb === "SAVE") {
           if (+args[2] - +p < 128) this.send("FIT RANGE");
           else {
             this.fits=[[this.left,this.right,"29.12 17:20"],...this.fits]
               .filter(([l,r])=>l!==+p||r!==+args[2]).slice(0,3);
+            this.projector.off();
             this.left = +p; this.right = +args[2]; this.send("FIT SAVED");
           }
         }
         break;
-      case "OPTICS": this.send(verb === "START" ? "OPTICS START " + p : "OPTICS END"); break;
+      case "OPTICS":
+        if(verb==="START") this.projector.show(p,this.left,this.right);
+        else this.projector.off();
+        this.send(verb === "START" ? "OPTICS START " + p : "OPTICS END");
+        break;
       case "WIFI":
         if (verb === "SCAN") {
           ["BEGIN", "AP 0 95 1 1 Workshop", "AP 1 75 1 0 Studio", "AP 2 58 0 0 Guest", "END"]
@@ -333,7 +341,7 @@ class VirtualBoard {
   scene(name) {
     const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", sweep:this.proposed?"oouou":"oo",
       speed:"ooddo", settings:"ddo", projector:"ddodo",
-      calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
+      calibration:"ddodoo", focus:"ddodooo", center:"ddodooddo", collimation:"ddodoodddo", runout:"ddodooddddo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
       connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", pins:this.proposed?"ddoddddoddo":"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",
       width:this.proposed?"ddodoododdoddd":"ddodoodo", memory:this.proposed?"ddodoododdddod":"ddodoodo"};
