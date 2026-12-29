@@ -82,7 +82,7 @@
     const file=files.find(f=>f.id===b.id);
     switch(pathname) {
       case "/api/files":
-        if(options.method!=="DELETE") return json(files);
+        if(options.method!=="DELETE") return json(files.map(f=>({...f,suggested:plan(f,{factor:status.settings.factor})})));
         { const i=files.findIndex(f=>f.id===searchParams.get("id")); if(i>=0) files.splice(i,1); }
         break;
       case "/api/history": return json({prints:history});

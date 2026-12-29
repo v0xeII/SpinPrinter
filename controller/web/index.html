@@ -11,201 +11,342 @@
   document.documentElement.dataset.theme=th; })();
 </script>
 <style>
+/* The page ships inside the board firmware too. All fonts, icons and drawings are local. */
 :root{
-  --bg:#0a080b; --panel:#151016; --panel2:#1c151e; --line:#2a2029; --text:#f7e3ec; --dim:#a88f9b; --faint:#5c4a55;
-  --pink:#ff8db5; --hot:#ff4f9a; --dark:#170910; --ok:#ff8db5; --warn:#ffb86b;
-  --err:#ff9db8; --danger-bg:#2a1119; --danger-line:#4a1f2d; --tint:rgba(255,141,181,.05); --tick:#4a3b44;
-  --glow1:rgba(255,79,154,.16); --glow2:rgba(255,141,181,.07); --dial:#100b11;
-  --r:20px; --font:"Onest",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  color-scheme:dark;
+  --bg:#0e1115;--surface:#161a20;--field:#1c2129;--line:#2c333d;--rule:#252c35;
+  --text:#f4f4f6;--dim:#a4aebb;--soft:#c9cfd9;--ink:#240c17;--pink:#ff8bb2;
+  --strong:#ffabc6;--tint:#33222c;--ok:#70d9bf;--warn:#ffbe73;--err:#ff9698;--danger:#45252b;
+  --font:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;
 }
-/* light: the colours of SpinSlicer's light theme */
-:root[data-theme="light"]{
-  --bg:#f6f4f0; --panel:#ffffff; --panel2:#ffffff; --line:#ddd8d1; --text:#19171a; --dim:#6c686b; --faint:#a39e98;
-  --pink:#d63a75; --hot:#e0558a; --dark:#ffffff; --ok:#1e8a4c; --warn:#b86a00;
-  --err:#c62828; --danger-bg:#fbe9e7; --danger-line:#f3c2b9; --tint:rgba(214,58,117,.05); --tick:#ddd8d1;
-  --glow1:rgba(214,58,117,.07); --glow2:rgba(214,58,117,.03); --dial:#f6f4f0;
+:root[data-theme=light]{
+  color-scheme:light;
+  --bg:#f7f8fa;--surface:#fff;--field:#eef1f5;--line:#ced4dd;--rule:#dfe3e9;
+  --text:#14171c;--dim:#566272;--soft:#36404c;--ink:#fff;--pink:#9f2451;--strong:#7f163d;
+  --tint:#fbe8ef;--ok:#086a5a;--warn:#8b4e00;--err:#ae2534;--danger:#ffe4e5;
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);-webkit-font-smoothing:antialiased}
-body{min-height:100vh;background:
-  radial-gradient(900px 500px at 85% -10%,var(--glow1),transparent 60%),
-  radial-gradient(700px 400px at -10% 30%,var(--glow2),transparent 60%),var(--bg)}
-.wrap{max-width:980px;margin:0 auto;padding:20px 16px 60px}
-header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:22px}
-.brand{display:flex;align-items:center;gap:12px;flex:1;min-width:220px}
-.brand svg{width:86px;height:46px;flex:none}
-.brand h1{font-size:24px;font-weight:800;letter-spacing:-.5px;margin:0;color:var(--pink)}
-.brand small{display:block;color:var(--dim);font-size:13px;font-weight:500;margin-top:2px}
-.chips{display:flex;gap:8px;flex-wrap:wrap}
-.chip{display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--line);border-radius:99px;
-  padding:6px 12px;font-size:13px;color:var(--dim);white-space:nowrap}
-.chip i{width:8px;height:8px;border-radius:50%;background:var(--faint)}
-.chip.on{color:var(--text)} .chip.on i{background:var(--pink);box-shadow:0 0 10px var(--hot)}
-:root[data-theme="light"] .chip.on i{background:var(--ok);box-shadow:none}
-.lang{cursor:pointer;user-select:none}
-.chip[hidden]{display:none}
-/* The ESP32 serves the same page while the Pi is offline. */
-.wifi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin-bottom:16px}
-.wifi-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.wifi-top.expanded{flex-wrap:nowrap;align-items:flex-start}
-.wifi-top.expanded button{width:auto;flex:none}
-.wifi h2{font-size:20px;letter-spacing:-.02em;margin:0}
-.wifi p{font-size:15px;line-height:1.45;color:var(--dim);margin:6px 0 0;max-width:60ch}
-.wifi p:empty{display:none}
-.wifi button{min-height:44px}
-.wifi button:not(.ghost):not(:disabled):hover{filter:brightness(1.08)}
-.wifi :focus-visible{outline:2px solid var(--text);outline-offset:3px}
-.wifi form:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end;
-  margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
-.wifi label{display:grid;gap:6px;font-size:14px;min-width:0}
-.wifi input,.wifi select{width:100%;min-width:0;height:46px;border:1px solid var(--dim);border-radius:12px;
-  background:var(--bg);color:var(--text);padding:8px 12px;font:16px var(--font)}
-.wifi [aria-invalid=true]{border-color:var(--err)}
-.wifi input:disabled{opacity:.55}
-.wifi #wifiError{color:var(--err);margin-top:12px}
-:root[data-theme=light] .wifi button:not(.ghost){background:#b82960}
-@media(max-width:820px){.wifi form:not([hidden]){grid-template-columns:1fr 1fr}}
-@media(max-width:560px){
-  .wifi{padding:16px}
-  .wifi form:not([hidden]){grid-template-columns:minmax(0,1fr)}
-  .wifi-top button{width:100%}
+[hidden],.empty-on-load:empty,.wifi p:empty,.fit-msg:empty,#heroBtns:empty,#meta:empty,#notice:empty{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+h1,h2,h3,p,dl,dd{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(28px,3vw,38px);font-weight:650;line-height:1.13;letter-spacing:-.036em}
+h2,h3{font-weight:630;line-height:1.25;letter-spacing:-.02em}
+h2{font-size:21px}h3{font-size:18px}
+button,input,select{font:inherit;color:inherit;min-width:0;border:1px solid transparent;border-radius:9px}
+button,.drop{cursor:pointer;line-height:1.25;min-height:42px;padding:0 16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  background:var(--pink);color:var(--ink);font-weight:600;touch-action:manipulation}
+button:hover:not(:disabled),.drop:hover,.drop.over{background:var(--strong)}
+button:disabled,.disabled{cursor:default;opacity:.5}
+button:active:not(:disabled){transform:translateY(1px)}
+button:focus-visible,input:focus-visible,select:focus-visible,.fit-handle:focus-visible,.drop:focus-within,a:focus-visible,summary:focus-visible{
+  outline:2px solid var(--pink);outline-offset:3px}
+svg{display:block;flex:none}
+.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button.ghost,.ghost{background:transparent;color:var(--text);border-color:var(--line)}
+button.subtle{background:transparent;color:var(--dim);font-size:14px;padding:0 10px}
+button.subtle:hover:not(:disabled),button.ghost:hover:not(:disabled){color:var(--text);background:var(--field)}
+button.rose{color:var(--pink);background:transparent}
+button.rose:hover:not(:disabled){background:var(--tint)}
+button.danger{color:var(--err);background:var(--danger);min-height:44px}
+button.danger:hover:not(:disabled){background:var(--err);color:var(--bg)}
+input,select{min-height:42px;background:var(--bg);border-color:var(--line);padding:8px 11px;font-size:16px;accent-color:var(--pink)}
+input[aria-invalid=true]{border-color:var(--err)}
+input[type=number]{text-align:right;width:115px;font-variant-numeric:tabular-nums}
+input[type=number]:user-invalid{color:var(--err);border-color:var(--err)}
+input::placeholder{font-size:14px;color:var(--dim);opacity:1}
+input[type=range]{width:100%;margin:1px 0 6px;min-height:30px;padding:0;cursor:pointer;display:block}
+input[type=range]:disabled{cursor:default}
+a{color:var(--pink);text-underline-offset:3px}
+.wrap{max-width:1076px;padding:0 26px;margin:auto}
+header,.brand,.chips,.chip,.row,.section-head,.toolbar,.hero,#heroBtns,.field,.file,.pic,.metric-row,.nav,.wifi-top,.seg,.result-set{display:flex;align-items:center}
+header,.field,.section-head,.toolbar,.wifi-top,.hero{justify-content:space-between}
+header{height:76px;border-bottom:1px solid var(--line);gap:14px}
+.brand{font-size:20px;font-weight:700;letter-spacing:-.7px;gap:10px;min-width:0}
+.brand svg{height:32px;width:32px}
+.chips{gap:16px}
+.chip{gap:7px;color:var(--soft);font-size:14px;white-space:nowrap}
+.chip i,.eyebrow i{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+.chip.on i,.eyebrow i{background:var(--ok)}
+.chip:not(.on) i,.hero.attention .eyebrow i{background:var(--warn)}
+.chip:not(.on){color:var(--warn)}
+#cMotor:not(.on),#cMotor.quiet{display:none}
+#theme,#lang{padding:0;min-width:40px;height:40px;min-height:40px;font-size:14px;font-weight:560}
+#lang{margin-left:-9px}
+#theme{margin-left:4px}
+#theme svg{height:19px;width:19px}
+#theme .day,:root[data-theme=light] #theme .night{display:none}
+:root[data-theme=light] #theme .day{display:block}
+.row,.section-head,#heroBtns,.toolbar,.wifi-top,.metric-row,.result-set{gap:12px;flex-wrap:wrap}
+.meta,.note,.plan,footer,.small,.empty,.loading{color:var(--dim);font-size:14px}
+#notice{color:var(--warn);padding:10px 0 0}
+.hero{min-height:188px;padding:23px 4px;gap:18px}
+.info{flex:1;min-width:0}
+.eyebrow{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dim);font-weight:500;line-height:1.2;margin-bottom:9px}
+#meta{margin-top:11px;overflow-wrap:anywhere;font-size:15px}
+#meta b{color:var(--soft);font-weight:550}
+#heroBtns{margin-top:12px}
+#heroBtns .row{gap:6px}
+#heroBtns button{font-size:14px}
+#heroBtns .rose{min-height:36px;margin:-5px 0 0 -8px;max-width:100%;padding:0 8px;justify-content:flex-start}
+#heroBtns .rose span{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#vial{width:250px;max-width:37%;color:var(--pink);margin-right:12px}
+.hero.active{gap:23px}
+.active h1{font-size:clamp(20px,3vw,30px)}
+#progress{margin-top:14px;max-width:730px}
+.metric-row{gap:30px}
+.metric-row dt{font-size:13px;color:var(--dim)}
+.metric-row dd{font-size:21px;font-weight:600;letter-spacing:-.02em}
+#leftTime{color:var(--pink)}
+#track{height:8px;margin-top:12px;position:relative;background:var(--line);border-radius:8px;overflow:hidden}
+#track i{display:block;height:100%;background:var(--pink)}
+#track:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(to right,transparent 0 calc(var(--period,101%) - 2px),var(--bg) 0 var(--period,101%))}
+.nav{gap:28px;border-bottom:1px solid var(--line);margin:0 0 24px}
+.nav button{gap:9px;background:transparent;min-height:50px;border:0;border-bottom:3px solid transparent;color:var(--dim);border-radius:0;padding:3px 1px 0;font-weight:550;font-size:16px}
+.nav button:hover:not(:disabled){background:transparent;color:var(--text)}
+.nav button[aria-pressed=true]{color:var(--text);border-color:var(--pink)}
+.nav button[aria-pressed=true] .icon{color:var(--pink)}
+.nav button:active:not(:disabled){transform:none}
+.seg{padding:3px;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.seg button{background:transparent;font-size:14px;color:var(--dim);min-height:34px;padding:0 13px;border-radius:6px}
+.seg button[aria-pressed=true],.seg button:hover:not(:disabled){background:var(--field);color:var(--text)}
+/* File browser and print log */
+.toolbar{margin:0 0 18px;gap:12px}
+.search{display:flex;align-items:center;gap:9px;color:var(--dim);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:0 11px;flex:0 1 314px}
+.search:focus-within{border-color:var(--pink)}
+.search input{background:none;border:0;padding:0;outline:none;flex:1;min-height:40px;color:var(--text);width:100%}
+.search input::placeholder{font-size:15px}
+#source{font-size:14px;background-color:var(--surface)}
+.source-label .icon{display:none}
+.drop{position:relative;border-radius:9px;margin-left:auto;max-width:100%}
+.drop.over{outline:2px solid var(--pink);outline-offset:3px}
+#library.over{outline:2px dashed var(--pink);outline-offset:10px;border-radius:9px}
+.sr{position:absolute;height:1px;width:1px;margin:-1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.upload{padding:10px 0 12px;color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.bar{margin-top:7px;height:4px;background:var(--line);border-radius:4px;overflow:hidden}
+.bar i{display:block;width:0;height:100%;background:var(--pink)}
+.file-head,.file-main{display:grid;grid-template-columns: minmax(0,1fr) 12% 14% 12% 32px;align-items:center;column-gap:12px}
+.file-head{color:var(--dim);font-size:13px;border-bottom:1px solid var(--line);padding:4px 52px 10px 6px}
+.file-head span:last-child{grid-column:4/6}
+.file{border-bottom:1px solid var(--rule);position:relative;padding-right:3px;gap:6px}
+.file-main{width:100%;min-width:0;background:transparent;color:var(--soft);font-weight:450;text-align:left;padding:15px 6px;border-radius:8px;line-height:1.35;font-size:15px;flex:1}
+.file-main:disabled{opacity:1}
+.file-main .next{color:var(--dim);justify-self:center}
+.file-main:hover:not(:disabled),.logrow:hover{background:var(--surface)}
+.file-main:hover:not(:disabled) .next{color:var(--pink)}
+.file-main:disabled .next{visibility:hidden}
+button.remove{padding:0;width:40px;height:42px}
+button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
+.remove .icon{width:18px;height:18px}
+.item{display:flex;gap:15px;align-items:center;min-width:0}
+.pic{height:60px;width:60px;justify-content:center;flex:none;background:var(--field);border-radius:8px;overflow:hidden;position:relative;color:var(--dim)}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--field)}
+.pic img:not(.pv){object-fit:cover}
+.pic .icon{height:27px;width:27px}
+.t{min-width:0;display:block}
+.n{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px;letter-spacing:-.01em;color:var(--text);font-weight:590}
+.d,.e,.w{display:block;font-size:14px;font-weight:400;color:var(--dim);margin-top:4px;overflow-wrap:anywhere}
+.e,#wifiError{color:var(--err)}
+.w,.fit-msg{color:var(--warn)}
+.badge{color:var(--pink);font-weight:600;margin-right:8px;font-size:13px}
+.mobile-data{display:none}
+.empty{padding:55px 20px;text-align:center;border:1px dashed var(--line);border-radius:10px}
+.empty b{display:block;color:var(--text);font-size:18px;margin-bottom:6px}
+#moreFiles,#moreLog{display:flex;margin:14px auto}
+#log .section-head{padding-bottom:18px}
+#log a{font-size:14px}
+.logrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) 108px 158px;gap:10px;padding:18px 8px;align-items:center;border-top:1px solid var(--rule)}
+.logrow .settings{font-size:14px;color:var(--soft)}
+.logrow .when{font-size:13px;color:var(--dim);margin-bottom:4px}
+.logrow button{font-size:14px}
+.result{font-size:14px;font-weight:550;color:var(--dim)}
+.result.ok{color:var(--ok)}
+.result.under,.result.over{color:var(--warn)}
+.unavailable{font-size:13px;color:var(--dim);text-align:center}
+/* Projector and controls */
+.cards{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:start;gap:20px}
+.card,.wifi{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px;min-width:0}
+.card h2{margin-bottom:14px}
+.card h3,.card h4{margin:18px 0 5px}
+.card .row{margin-top:15px}
+.field{gap:15px;padding:10px 0;min-height:62px;border-bottom:1px solid var(--rule)}
+.field:last-of-type{border-bottom:0}
+.field label{color:var(--soft);min-width:0;overflow-wrap:anywhere}
+.field select,.txt{width:46%;font-size:15px}
+.field input{flex-shrink:0}
+.prof input[type=number]{width:32%;min-width:104px}
+.prof .field{font-size:14px}
+.prof button{min-width:140px}
+#profId{overflow-wrap:anywhere}
+#profile{max-width:100%}
+#fitStart{width:100%;justify-content:space-between;padding:0 14px;min-height:48px}
+#fitStart:after,.fit-jog button:before,.back:before{content:"";width:8px;height:8px;display:inline-block;transform:rotate(45deg);border-right:2px solid;border-top:2px solid;flex:none}
+#fitStart:after{margin-right:4px;transform:rotate(135deg)}
+#fitStart[aria-expanded=true]:after{transform:rotate(-45deg)}
+.fit-stage{background:var(--bg);border:1px solid var(--line);margin:14px 0;padding:12px 21px;border-radius:10px;user-select:none;touch-action:none;cursor:crosshair}
+.fit-track{height:116px;position:relative;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),var(--rule) 0 10%)}
+.fit-track:before{content:"";inset:0 50% 0 auto;z-index:1;position:absolute;border-left:1px dashed var(--soft);pointer-events:none}
+.fit-band{position:absolute;inset:3px calc(100% - var(--right)) 3px var(--left);background:var(--tint);cursor:grab}
+.fit-handle{position:absolute;left:var(--left);width:40px;top:0;bottom:0;transform:translateX(-50%);cursor:ew-resize;touch-action:none}
+.fit-handle[data-edge=right]{left:var(--right)}
+.fit-handle:before,.fit-handle:after{content:"";position:absolute;background:var(--pink);left:50%;top:0;bottom:0;transform:translateX(-50%);width:3px;border-radius:2px}
+.fit-handle:after{width:14px;height:34px;border-radius:5px;top:calc(50% - 17px);box-shadow:0 0 0 2px var(--bg)}
+.fit-handle[aria-disabled=true]{opacity:.5}
+.fit-jog{display:flex;align-items:center;margin-top:8px;gap:9px}
+.fit-jog span{flex:1}
+.fit-jog button{width:50px}
+.fit-jog button[data-step="-1"]:before,.back:before{transform:rotate(-135deg)}
+#fitSave{width:100%;margin-top:16px}
+.fit-msg,.note{margin-top:10px;font-size:14px}
+#rpmNow{font-size:32px;font-weight:620;letter-spacing:-.03em}
+.wifi{margin-top:22px}
+.wifi p{color:var(--dim);font-size:14px;margin-top:5px}
+.wifi form{display:grid;grid-template-columns:1fr 1fr 180px auto;align-items:end;gap:16px;padding-top:20px}
+.wifi label{display:grid;gap:6px;min-width:0;color:var(--soft);font-size:14px}
+.wifi label input,.wifi label select{width:100%;color:var(--text)}
+.loading{text-align:center;margin:10vh auto}
+footer{padding:22px 0 26px;line-height:1.6;font-size:13px;text-align:center}
+/* Preparation, always opened explicitly */
+body:has(.sheet.open){overflow:hidden}
+.sheet{display:none;position:fixed;inset:0;padding:14px;place-items:center;z-index:5;background:rgba(5,7,10,.70)}
+.sheet.open{display:grid}
+.box{width:min(500px,100%);background:var(--surface);padding:24px 24px 0;border-radius:17px;border:1px solid var(--line);max-height:calc(100dvh - 28px);overflow-y:auto;overscroll-behavior:contain}
+.box .item{margin-bottom:14px}
+.box .meta,.box .plan{font-size:14px;margin-top:3px;overflow-wrap:anywhere}
+#shPv{width:82px;height:82px;object-fit:contain;flex:none;border-radius:9px}
+.box h2{line-height:1.22}
+.box .field{min-height:58px;padding:8px 0;gap:8px}
+.box .meta.warn{color:var(--warn)}
+.editable{display:flex;align-items:center;gap:8px}
+.auto{font-size:13px;font-weight:550;padding:0 10px;min-height:36px;border-radius:8px}
+.auto[aria-pressed=true]{color:var(--pink);border-color:transparent;background:var(--tint)}
+.auto[aria-pressed=false]{color:var(--dim);border-color:var(--line);background:transparent}
+.auto:hover:not(:disabled){color:var(--text);background:var(--field)}
+.box input[type=number]{width:108px;max-width:40vw}
+.summary{background:var(--bg);border-radius:11px;padding:14px 16px;margin-top:15px;overflow-wrap:anywhere;color:var(--soft);font-size:14px}
+.summary b{color:var(--text);font-size:18px;font-weight:600;letter-spacing:-.02em}
+.summary .w{line-height:1.34}
+.summary .section-head{gap:4px;margin-bottom:4px}
+.actions{background:var(--surface);padding:16px 0 20px;justify-content:space-between}
+.actions button{min-height:48px}
+.actions .big{flex:1}
+.toast{position:fixed;z-index:10;bottom:max(28px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);font-size:15px;font-weight:550;
+  padding:13px 19px;border-radius:11px;width:max-content;max-width:min(480px,95vw);pointer-events:none;opacity:0;overflow-wrap:anywhere;box-shadow:0 8px 28px #0003}
+.toast.show{opacity:1}
+@media(min-width:701px){
+  .active .info{display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 40px}
+  .active #heroBtns{margin:0;grid-column:2;grid-row:1/4}
+  .active #progress{grid-column:1;max-width:none}
+  .active #notice{grid-column:1/-1}
 }
-.grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px}
-@media (max-width:820px){.grid{grid-template-columns:1fr}}
-.grid>*{min-width:0}
-html,body{overflow-x:hidden}
-.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--r);padding:18px}
-.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);font-weight:600;margin:0 0 14px}
-.span2{grid-column:1/-1}
-/* hero */
-.hero{display:flex;gap:22px;align-items:center;min-height:210px}
-@media (max-width:520px){.hero{flex-direction:column;text-align:center}}
-.ring{position:relative;width:180px;height:180px;flex:none}
-.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
-.ring .mid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.ring .big{font-size:38px;font-weight:800;letter-spacing:-1px}
-.ring .sub{font-size:12px;color:var(--dim)}
-.hero .info{flex:1;min-width:0}
-.state{font-size:28px;font-weight:800;letter-spacing:-.5px;margin:0 0 6px}
-.meta{color:var(--dim);font-size:14px;line-height:1.6;word-break:break-word}
-.meta b{color:var(--text);font-weight:600}
-.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center}
-@media (max-width:520px){.row{justify-content:center}}
-button,.btn{font-family:var(--font);font-size:15px;font-weight:700;border:0;border-radius:14px;padding:12px 18px;cursor:pointer;
-  transition:transform .12s ease,background .2s,opacity .2s;color:var(--dark);background:var(--pink)}
-button:active{transform:scale(.97)}
-button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
-button.ghost:hover{border-color:var(--faint)}
-button.back{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 14px}
-button.back::before{content:"";width:8px;height:8px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
-button.back:focus-visible{outline:2px solid var(--text);outline-offset:3px}
-button.danger{background:var(--danger-bg);color:var(--err);border:1px solid var(--danger-line)}
-button.big{font-size:17px;padding:15px 26px;border-radius:16px}
-button:disabled{opacity:.35;cursor:not-allowed}
-/* drop */
-.drop{display:block;border:1.5px dashed var(--faint);border-radius:18px;padding:26px 16px;text-align:center;cursor:pointer;transition:.2s;position:relative;overflow:hidden}
-.drop:hover,.drop.over{border-color:var(--pink);background:var(--tint)}
-.drop b{display:block;font-size:17px;margin-bottom:4px}
-.drop span{color:var(--dim);font-size:13px}
-.bar{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin-top:14px;display:none}
-.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--hot),var(--pink));transition:width .2s}
-/* files */
-.files{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-.file{display:flex;gap:12px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:10px}
-.file.sel{border-color:var(--pink);box-shadow:0 0 0 1px var(--pink) inset}
-.file img{width:72px;height:45px;object-fit:cover;border-radius:10px;background:#000;flex:none}
-.file .t{flex:1;min-width:0}
-.file .n{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.file .d{color:var(--dim);font-size:12px;margin-top:2px}
-.file button{padding:9px 13px;font-size:13px;border-radius:12px}
-.badge{font-size:11px;font-weight:700;color:var(--dark);background:var(--pink);border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
-.badge.alt{background:transparent;color:var(--pink);border:1px solid var(--pink)}
-.badge.warn{background:var(--warn)}
-.file img.pv{object-fit:contain;width:45px;margin:0 13px}
-.file .e{color:var(--err);font-size:12px;margin-top:2px}
-.file .w{color:var(--warn);font-size:12px;margin-top:2px}
-.prof select{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:10px 12px;font:600 15px var(--font)}
-.prof input.txt{flex:1}
-.sheet .pvbig{float:right;width:96px;height:96px;object-fit:contain;border-radius:14px;background:#000;margin:0 0 8px 12px}
-.check{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px;margin:6px 0}
-.check input{accent-color:var(--pink);width:18px;height:18px}
-.fit{margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
-.fit button{min-height:44px;touch-action:manipulation}
-.fit button:focus-visible,.fit-handle:focus-visible,#expRange:focus-visible{outline:3px solid var(--text);outline-offset:3px}
-#fitStart{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:10px 14px}
-#fitStart::after{content:"";flex:none;width:9px;height:9px;border-right:2px solid;border-bottom:2px solid;
-  transform:translateY(-2px) rotate(45deg)}
-#fitStart[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
-#fitEditor{margin-top:12px}
-.fit-stage{position:relative;margin:0 4px 12px;padding:0 22px;background:#0a080b;border-radius:12px;
-  cursor:ew-resize;touch-action:none;user-select:none;box-shadow:inset 0 0 0 1px var(--line)}
-.fit-track{position:relative;height:112px}
-.fit-band{position:absolute;inset:10px calc(100% - var(--right)) 10px var(--left);background:#ff8db520;
-  border-inline:2px solid #ff8db5}
-.fit-band::after{content:"";position:absolute;inset:0 auto 0 50%;border-left:1px dashed #ff8db58c}
-.fit-band::before{content:"";position:absolute;inset:50% auto auto 50%;width:14px;max-width:90%;transform:translateX(-50%);border-top:1px solid #ff8db58c}
-.fit-handle{position:absolute;transform:translate(-50%,-50%);width:44px;height:44px;display:grid;place-items:center;
-  border-radius:10px;cursor:ew-resize}
-.fit-handle:focus-visible{outline-color:#fff;outline-offset:-2px}
-.fit-handle::before{content:"";width:20px;height:32px;border-radius:6px;background:#ff8db5}
-.fit-handle::after{content:"";position:absolute;width:3px;height:14px;border-inline:2px solid #170910}
-.fit-handle:hover::before,.fit-handle:focus-visible::before,.fit-handle:active::before{background:#fff}
-#fitLeft{left:var(--left);top:28%}
-#fitRight{left:var(--right);top:72%}
-.fit-jog{display:grid;grid-template-columns:1fr 52px 52px;align-items:center;gap:8px;margin-top:8px;
-  font-size:14px;font-weight:600}
-.fit-jog button{display:grid;place-items:center;padding:0;border-radius:10px}
-.fit-jog button::before{content:"";width:9px;height:9px;border-top:2px solid;border-right:2px solid;transform:rotate(45deg)}
-.fit-jog button:first-of-type::before{transform:rotate(-135deg)}
-#fitSave{width:100%;margin-top:12px}
-.fit-msg{color:var(--warn);font-size:14px;line-height:1.45;overflow-wrap:anywhere}
-.fit-msg:not(:empty){margin-top:10px}
-.fit[aria-busy=true] .fit-stage{pointer-events:none;opacity:.65}
-.summary,.plan{font-variant-numeric:tabular-nums}
-.plan{margin-top:10px;font-size:13px;color:var(--dim);line-height:1.5}
-.plan b{color:var(--text)}
-.summary{margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--bg);border:1px solid var(--line);font-size:14px;line-height:1.6}
-.summary .w{color:var(--err)}
-.hist{display:flex;flex-direction:column;gap:6px;margin-top:4px}
-.hist div{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);padding:6px 0}
-.hist b{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.res{display:flex;gap:8px;flex-wrap:wrap}
-.empty{color:var(--faint);font-size:14px;text-align:center;padding:16px}
-/* controls */
-.field{display:flex;align-items:center;gap:10px;margin:8px 0}
-.field[hidden]{display:none}
-.field label{flex:1;color:var(--dim);font-size:14px}
-input[type=number]{width:110px;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:12px;
-  padding:10px 12px;font:600 16px var(--font);text-align:right}
-input[type=range]{width:100%;accent-color:var(--pink)}
-#expN,#warmN{min-height:44px}
-#expN:disabled{opacity:.55}
-#expRange{display:block;height:44px;margin:0;cursor:pointer}
-#expRange:disabled{cursor:not-allowed}
-input.txt{flex:1.4;min-width:0;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:12px;
-  padding:10px 12px;font:600 16px var(--font)}
-.nets{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-.nets button{font-size:14px;padding:8px 12px}
-.nets small{color:var(--dim);font-weight:500;margin-left:4px}
-.presets{display:flex;gap:6px;flex-wrap:wrap}
-.presets button{padding:7px 11px;font-size:13px;border-radius:10px}
-.tacho{display:flex;align-items:center;gap:16px}
-.tacho svg{width:84px;height:84px;flex:none}
-.tacho .v{font-size:30px;font-weight:800}
-.tacho .u{color:var(--dim);font-size:13px}
-.note{color:var(--faint);font-size:12px;margin-top:12px;line-height:1.5}
-/* sheet */
-.sheet{position:fixed;inset:0;background:rgba(5,3,6,.7);backdrop-filter:blur(6px);display:none;align-items:flex-end;justify-content:center;z-index:9}
-.sheet.open{display:flex}
-.sheet .box{width:100%;max-width:520px;max-height:100%;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:24px 24px 0 0;padding:22px 18px calc(22px + env(safe-area-inset-bottom));
-  animation:up .28s cubic-bezier(.2,.9,.3,1)}
-@media (min-width:600px){.sheet{align-items:center}.sheet .box{border-radius:24px}}
-@keyframes up{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
-.sheet h3{margin:0 0 4px;font-size:20px}
-.toast{position:fixed;left:50%;bottom:22px;pointer-events:none;transform:translateX(-50%) translateY(30px);background:var(--panel2);border:1px solid var(--hot);
-  padding:10px 16px;border-radius:14px;font-size:14px;opacity:0;transition:.3s;z-index:10;max-width:90vw}
-.toast.show{opacity:1;transform:translateX(-50%)}
-footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
+@media(min-width:861px){
+  .prof .field input.txt,.prof .field select{min-width:170px}
+}
+@media(max-width:860px){
+  .wrap{padding:0 18px}.chips{gap:12px}
+  .cards{grid-template-columns:1fr 1fr;gap:14px}
+  .card{padding:17px}
+  .file-head,.file-main{grid-template-columns:minmax(0,1fr) 90px 106px 26px;gap:8px}
+  .file-head span:nth-child(4),.file-main .size{display:none}
+  .logrow{grid-template-columns:1fr 1fr 95px 130px}
+  .wifi form{grid-template-columns:1fr 1fr}
+  .hero{min-height:164px}.metric-row{gap:16px}
+  #vial{width:210px;margin-right:0}
+}
+@media(max-width:700px){
+  .cards{grid-template-columns:1fr}
+  header{height:63px}.brand{font-size:18px;gap:8px}.brand svg{height:29px;width:29px}
+  .chips{gap:10px}.chip{font-size:13px;gap:5px}
+  #theme{margin-left:0}#lang{margin-left:-5px}
+  .nav{gap:0;justify-content:space-between;margin-bottom:18px}
+  .nav button{font-size:15px;gap:6px;min-height:46px}
+  .toolbar{gap:9px;margin-bottom:10px}
+  .search{flex:1;min-width:100px}
+  #source{width:42px;font-size:14px;padding-inline:0;color:transparent;overflow:hidden;background:var(--surface)}
+  #source option{color:var(--text);background:var(--surface)}
+  .source-label{position:relative}
+  .source-label .icon{display:block;color:var(--dim);position:absolute;pointer-events:none;left:11px;top:11px}
+  .source-label.filtered .icon{color:var(--pink)}
+  .hero{gap:10px;min-height:145px;padding:21px 0}
+  .hero.active{align-items:flex-start;display:grid;grid-template-columns:1fr auto;gap:8px}
+  .hero.active .info{display:contents}
+  .active h1,.active .eyebrow{grid-column:1}
+  .active .eyebrow{margin-bottom:0}
+  .active #progress,.active #meta,.active #notice{grid-column:1/-1}
+  .active #progress{margin-top:5px}
+  .active #heroBtns{margin-top:0;grid-column:2;grid-row:1/3;align-self:center}
+  .active #heroBtns button{padding:0 12px}
+  .active #meta{font-size:14px;margin-top:3px}
+  .metric-row{gap:10px;justify-content:space-between;flex-wrap:nowrap}
+  .metric-row dd{font-size:19px}
+  .file-head,.file-main .metric,.file-main .size{display:none}
+  .file-main{display:flex;gap:5px;flex:1;padding:13px 0;align-items:center}
+  .file-main .item{flex:1;gap:12px}
+  .file{padding-right:0;gap:0}
+  .file-main .next{width:18px}
+  button.remove{width:36px}
+  .n{font-size:15px}.pic{height:54px;width:54px}
+  .d,.e,.w{font-size:13px;line-height:1.32}
+  .mobile-data{display:block;color:var(--dim);margin-top:3px;font-size:13px}
+  .logrow{grid-template-columns:minmax(0,1fr) 131px;gap:6px;padding:15px 0}
+  .logrow .settings{grid-column:1/-1;grid-row:2;font-size:13px}
+  .logrow .result{grid-column:2;grid-row:1;text-align:right}
+  .logrow button,.logrow .unavailable{grid-column:1/-1;margin-top:5px}
+  .logrow .settings .d{display:inline}
+  .logrow .settings .d:before{content:" · "}
+}
+@media(max-width:545px){
+  .wrap{padding:0 15px}
+  header{height:auto;flex-wrap:wrap;gap:6px 0;padding:12px 0 10px;align-items:flex-start;position:relative}
+  .chips{display:contents}
+  .brand{height:40px}
+  #theme{margin-left:auto}#lang{margin-left:5px}
+  #cEsp,#cProj,#cMotor{order:3}
+  #cEsp{margin-right:15px}
+  #cMotor{margin-left:auto}
+  header:has(#cEsp:not([hidden])) .chips:before{content:"";order:2;flex-basis:100%}
+  #cProj{margin-right:auto}
+  h1{font-size:26px}.eyebrow,#heroBtns button{font-size:13px}
+  .nav button{font-size:14px}.nav button svg{display:none}
+  #vial{max-width:32%;min-width:0}
+  .hero:has(.row) #vial{display:none}
+  .eyebrow{overflow-wrap:anywhere}
+  .mobile-data{font-size:12px}.resolution{display:none}
+  .n{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .hero:not(.active) .info{min-width:0}
+  #heroBtns{gap:8px}
+  #heroBtns .row{gap:4px}
+  #meta{font-size:14px}
+  .metric-row dt{font-size:12px}
+  .metric-row dd{font-size:17px}
+  .wifi{padding:16px;margin-top:16px}
+  .wifi h2{font-size:19px}
+  .wifi form{grid-template-columns:1fr;gap:12px;padding-top:14px}
+  .wifi-top button{width:100%}
+  .drop{padding:0 12px;min-height:44px;font-size:14px;gap:6px}
+  .sheet{align-items:end;padding:0}
+  .box{width:100%;border-radius:18px 18px 0 0;padding:18px 16px 0;max-height:96vh;max-height:96dvh}
+  .box .field{font-size:14px}
+  .box .item{gap:11px}
+  .box .meta,.box .plan{font-size:13px}
+  #shPv{width:64px;height:64px}
+  .box h2{font-size:18px}
+  .actions{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+  .box label{line-height:1.2}
+  .box input[type=number]{width:95px}
+}
+@media(max-height:650px){
+  .box{padding-top:12px}
+  .box .item{margin-bottom:6px}
+  .box .field{min-height:50px;padding:4px 0}
+  .box .row{padding-block:11px}
+  .summary{padding:10px 12px;margin-top:8px}
+}
+@media(max-width:365px){
+  .wrap{padding:0 11px}.brand{font-size:17px}.nav button{font-size:13px}
+  .drop{padding:0 11px}.drop .icon{display:none}
+  .card{padding:13px}.metric-row{gap:7px}.metric-row dd{font-size:16px}
+  .box .field,.editable{gap:5px}.box{padding-inline:13px}.auto{padding:0 7px}
+}
 </style>
 </head>
 <body>
@@ -230,17 +371,18 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
         </g>
       </svg>
       </template>
-      <div><h1>SpinPrinter</h1><small data-i="tag">принтер объёмной печати</small></div>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ff91b5"/><circle cx="16" cy="16.5" r="11" fill="#19171a"/><path d="M22 13c-1-3.2-12.4-3.2-12.4.6 0 4 12.6.7 12.6 5.2 0 4-11 4.1-12.7.7" fill="none" stroke="#ff91b5" stroke-width="2.3"/><path d="M11 3.8A14 14 0 0 1 29 13l-2-1.6m2 1.6.7-2.6" fill="none" stroke="#19171a" stroke-width="1.2"/></svg>SpinPrinter
     </div>
     <div class="chips">
       <div class="chip" id="cEsp" hidden><i></i><span>ESP32</span></div>
       <div class="chip" id="cProj" hidden><i></i><span data-i="projector">Проектор</span></div>
       <div class="chip" id="cMotor" hidden><i></i><span id="cMotorT">0.00</span></div>
-      <div class="chip lang" id="theme" title="light / dark"></div>
-      <div class="chip lang" id="lang">EN</div>
+      <button class="ghost" id="theme"><i data-icon="sun" class="night"></i><i data-icon="moon" class="day"></i></button>
+      <button class="ghost" id="lang">EN</button>
     </div>
   </header>
 
+  <p id="reconnect" role="status" class="loading" data-i="connecting"></p>
   <section class="wifi" id="wifi" aria-labelledby="wifiTitle" hidden>
     <div class="wifi-top">
       <div role="status">
@@ -264,56 +406,77 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
   </section>
 
   <main id="printer" hidden>
-  <div class="grid">
-    <section class="card span2">
-      <div class="hero">
-        <div class="ring">
-          <svg viewBox="0 0 120 120">
-            <circle cx="60" cy="60" r="52" style="stroke:var(--line)" stroke-width="7" fill="none"/>
-            <circle id="arc" cx="60" cy="60" r="52" stroke="url(#g)" stroke-width="7" fill="none" stroke-linecap="round"
-                    stroke-dasharray="326.7" stroke-dashoffset="326.7" style="transition:stroke-dashoffset .5s linear"/>
-            <defs><linearGradient id="g"><stop offset="0" style="stop-color:var(--hot)"/><stop offset="1" style="stop-color:var(--pink)"/></linearGradient></defs>
-          </svg>
-          <div class="mid"><div class="big" id="ringBig">—</div><div class="sub" id="ringSub"></div></div>
+    <section class="hero" aria-labelledby="state">
+      <div class="info">
+        <p class="eyebrow"><i></i><span id="context"></span></p>
+        <h1 id="state" role="status"></h1>
+        <div id="progress" hidden>
+          <div class="metric-row">
+            <dl><dt data-i="left"></dt><dd id="leftTime"></dd></dl>
+            <dl><dt data-i="complete"></dt><dd id="fraction"></dd></dl>
+            <dl><dt data-i="turns"></dt><dd id="turn"></dd></dl>
+            <dl><dt data-i="speedOnly"></dt><dd id="speedNow"></dd></dl>
+          </div>
+          <div id="track" role="progressbar" data-label="complete" aria-valuemin="0" aria-valuemax="100"><i></i></div>
         </div>
-        <div class="info">
-          <p class="state" id="state">…</p>
-          <div class="meta" id="meta"></div>
-          <div class="row" id="heroBtns"></div>
-        </div>
+        <div id="meta" class="meta"></div>
+        <p id="notice"></p>
+        <div id="heroBtns"></div>
       </div>
+      <svg id="vial" viewBox="0 0 240 136" fill="none" aria-hidden="true">
+        <defs>
+          <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r=".7" fill="var(--dim)" opacity=".34"/></pattern>
+          <linearGradient id="glass"><stop stop-color="currentColor" stop-opacity=".38"/><stop offset=".08" stop-color="currentColor" stop-opacity=".06"/><stop offset=".16" stop-color="currentColor" stop-opacity=".22"/><stop offset=".28" stop-color="currentColor" stop-opacity=".04"/><stop offset=".78" stop-color="currentColor" stop-opacity=".07"/><stop offset=".92" stop-color="currentColor" stop-opacity=".2"/><stop offset=".98" stop-color="currentColor" stop-opacity=".06"/></linearGradient>
+          <linearGradient id="beam"><stop stop-color="currentColor" stop-opacity="0"/><stop offset="1" stop-color="currentColor" stop-opacity=".26"/></linearGradient>
+        </defs>
+        <rect x="28" width="198" height="130" fill="url(#grid)"/>
+        <path d="M5 61 153 28V102L5 74z" fill="url(#beam)"/>
+        <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 61 128 34M8 74 128 96M5 68H116M29 65 116 49M29 70 116 84" opacity=".55" stroke-width=".8"/>
+          <path opacity=".5" d="M96 35V20h15m78 0h15v15m0 52v13h-15m-78 0H96V87"/>
+          <path d="M150 3v125M67 68h152" opacity=".4" stroke-dasharray="3 5"/>
+          <ellipse cx="150" cy="108" rx="57" ry="17" fill="var(--bg)"/>
+          <path d="M93 108v5a57 17 0 0 0 114 0v-5m-114 3a57 17 0 0 0 114 0" opacity=".65"/>
+          <ellipse cx="150" cy="108" rx="51" ry="14" opacity=".65" stroke-dasharray="2 3"/>
+          <path d="M112 21V104a38 12 0 0 0 76 0V21" fill="url(#glass)" stroke-width="1.5"/>
+          <ellipse cx="150" cy="21" rx="38" ry="11" stroke-width="2"/>
+          <ellipse cx="150" cy="21" rx="35" ry="9" opacity=".52"/>
+          <path d="M112 101a38 11 0 0 0 76 0M115 26v77M186 29v74" opacity=".65"/>
+          <path d="M187 40h-7m7 7h-5m5 7h-7m7 7h-5m5 7h-7m7 7h-5m5 7h-7m7 7h-5"/>
+          <g id="knot"></g>
+        </g>
+      </svg>
     </section>
-
-    <section class="card">
-      <h2 data-i="videos">Видео для печати</h2>
-      <label class="drop" id="drop">
-        <input type="file" id="pick" accept=".spin,video/*,.mp4,.mkv,.mov" hidden>
-        <b data-i="drop">Перетащи сюда файл из SpinSlicer</b>
-        <span data-i="drop2">.spin или MP4</span>
-        <div class="bar" id="bar"><i id="barI"></i></div>
-      </label>
-      <div class="files" id="files"></div>
+    <nav class="nav" data-label="controls">
+      <button data-tab="library" aria-controls="library" aria-pressed="true"><i data-icon="folder"></i><span data-i="videos"></span></button>
+      <button data-tab="log" aria-controls="log" aria-pressed="false"><i data-icon="history"></i><span data-i="history"></span></button>
+      <button data-tab="projector" aria-controls="projector" aria-pressed="false"><i data-icon="projector"></i><span data-i="projector"></span></button>
+      <button data-tab="settings" aria-controls="settings" aria-pressed="false"><i data-icon="settings"></i><span data-i="settings"></span></button>
+    </nav>
+    <section id="library">
+      <div class="toolbar">
+        <label class="search"><i data-icon="search"></i><input id="query" type="search" data-ph="find" data-label="find" autocomplete="off"></label>
+        <label class="source-label"><i data-icon="filter"></i><select id="source" data-label="source">
+          <option value="" data-i="all"></option><option value="lib" data-i="internal"></option><option value="usb">USB</option>
+        </select></label>
+        <label class="drop" id="drop">
+          <input type="file" id="pick" accept=".spin,video/*,.mp4,.mkv,.mov" class="sr" multiple>
+          <i data-icon="upload"></i><span data-i="drop"></span>
+        </label>
+      </div>
+      <div id="bar" class="upload" role="status" hidden><span id="uploadName"></span><div class="bar"><i id="barI"></i></div></div>
+      <div class="file-head" id="headings" hidden><span data-i="filename"></span><span data-i="exposure"></span><span data-i="speedOnly"></span><span data-i="size"></span></div>
+      <div id="files"><div class="loading" data-i="loading"></div></div>
+      <button class="ghost" id="moreFiles" data-i="more" hidden></button>
     </section>
-
-    <div style="display:flex;flex-direction:column;gap:16px">
+    <section id="log" hidden>
+      <div class="section-head"><h2 data-i="printLog"></h2><a href="/api/history" target="_blank" rel="noopener" data-i="histAll" download="history.json"></a></div>
+      <div id="hist"></div>
+      <button class="ghost" id="moreLog" data-i="more" hidden></button>
+    </section>
+    <section class="cards" id="projector" hidden>
       <section class="card">
-        <h2 data-i="motor">Мотор</h2>
-        <div class="tacho">
-          <svg viewBox="0 0 84 84">
-            <circle cx="42" cy="42" r="36" style="fill:var(--dial);stroke:var(--line)" stroke-width="2"/>
-            <g id="ticks"></g>
-            <circle id="dot" cx="42" cy="6" r="4.2" style="fill:var(--pink);filter:drop-shadow(0 0 4px var(--hot))"/>
-          </svg>
-          <div><div class="v" id="rpmNow">0.00</div><div class="u" data-i="rpm">об/мин</div></div>
-        </div>
-        <div class="field"><label data-i="speed">Скорость, об/мин</label><input type="number" id="rpmSet" min="1" max="30" step="0.01" value="4.00"></div>
-        <div class="row" style="margin-top:6px">
-          <button class="ghost" id="mOn" data-i="spin">Крутить</button>
-          <button class="ghost" id="mOff" data-i="stop">Стоп</button>
-        </div>
-      </section>
-      <section class="card">
-        <h2 data-i="projector">Проектор</h2>
+        <h2 data-i="calibration"></h2>
         <div id="fit" class="fit">
           <button class="ghost" id="fitStart" aria-controls="fitEditor" aria-expanded="false" disabled data-i="fitStart">Подогнать под колбу</button>
           <div id="fitEditor" hidden>
@@ -338,51 +501,66 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
           </div>
           <div id="fitMessage" class="fit-msg" role="status"></div>
         </div>
+      </section>
+      <section class="card">
+        <h2 data-i="projection"></h2>
         <div class="field"><label id="expLabel" for="expN" data-i="factor">Экспозиция от расчёта, %</label><input type="number" id="expN" min="30" max="300" step="0.01" value="100" required disabled></div>
         <input type="range" id="expRange" aria-labelledby="expLabel" min="30" max="300" step="1" value="100" disabled>
         <div class="field"><label for="warmN" data-i="warmup">Прогрев проектора, мин</label><input type="number" id="warmN" min="0" max="60" step="1" value="5"></div>
       </section>
-    </div>
-  </div>
-  <section class="card prof" style="margin-top:16px">
+    </section>
+    <section class="cards" id="settings" hidden>
+      <section class="card prof" id="profile">
     <h2 data-i="profile">Профиль принтера (для SpinSlicer)</h2>
     <div class="meta" id="profId"></div>
-    <div class="field"><label data-i="pName">Имя в сети</label><input class="txt" id="pName" maxlength="40" autocomplete="off"></div>
-    <div class="field"><label data-i="pIrr">Облучённость на оси, мВт/см²</label><input type="number" id="pIrr" min="0" max="1000" step="0.01" data-ph="dontKnow"></div>
-    <div class="field"><label data-i="pContrast">Контраст проектора</label><input type="number" id="pContrast" min="1" step="1" data-ph="dontKnow"></div>
-    <div class="field"><label data-i="pDiam">Диаметр колбы, мм</label><input type="number" id="pDiam" min="1" max="500" step="0.1"></div>
-    <div class="field"><label data-i="pWall">Стенка колбы, мм</label><input type="number" id="pWall" min="0" max="50" step="0.01"></div>
-    <div class="field"><label data-i="pN">Показатель преломления стекла</label><input type="number" id="pN" min="1" max="3" step="0.001"></div>
-    <div class="field"><label data-i="pGear">Передача мотора</label><input type="number" id="pGear" min="0.01" max="1000" step="0.01"></div>
-    <div class="field"><label data-i="pDir">Колба крутится (вид сверху)</label>
+    <div class="field"><label for="pName" data-i="pName">Имя в сети</label><input class="txt" id="pName" maxlength="40" autocomplete="off"></div>
+    <div class="field"><label for="pIrr" data-i="pIrr">Облучённость на оси, мВт/см²</label><input type="number" id="pIrr" min="0" max="1000" step="any" data-ph="dontKnow"></div>
+    <div class="field"><label for="pContrast" data-i="pContrast">Контраст проектора</label><input type="number" id="pContrast" min="1" step="1" data-ph="dontKnow"></div>
+    <div class="field"><label for="pDiam" data-i="pDiam">Диаметр колбы, мм</label><input type="number" id="pDiam" min="1" max="500" step="0.1"></div>
+    <div class="field"><label for="pWall" data-i="pWall">Стенка колбы, мм</label><input type="number" id="pWall" min="0" max="50" step="0.01"></div>
+    <div class="field"><label for="pN" data-i="pN">Показатель преломления стекла</label><input type="number" id="pN" min="1" max="3" step="0.001"></div>
+    <div class="field"><label for="pGear" data-i="pGear">Передача мотора</label><input type="number" id="pGear" min="0.01" max="1000" step="0.01"></div>
+    <div class="field"><label for="pDir" data-i="pDir">Колба крутится (вид сверху)</label>
       <select id="pDir"><option value="ccw_from_top" data-i="ccw">против часовой</option><option value="cw_from_top" data-i="cw">по часовой</option></select></div>
     <div class="row"><button id="pSave" data-i="save">Сохранить</button></div>
-    <p class="note" data-i="profNote">SpinSlicer сам находит принтер в сети и берёт отсюда проектор, колбу и калибровку. Пустое поле: неизвестно, слайсер оставит своё. Направление вращения: если видео нарезано для другого, кадры пойдут в обратном порядке.</p>
-  </section>
-  <section class="card" style="margin-top:16px">
-    <h2 data-i="history">Журнал печатей</h2>
-    <div class="hist" id="hist"></div>
-    <p class="note"><a href="/api/history" style="color:var(--dim)" data-i="histAll">весь журнал (JSON, его читает SpinSlicer)</a></p>
-  </section>
-  <footer id="foot">SpinPrinter</footer>
+    <p class="note" data-i="profNote"></p>
+      </section>
+      <section class="card">
+        <h2 data-i="motor">Мотор</h2>
+        <div><span id="rpmNow">0.00</span> <span class="meta" data-i="rpm"></span></div>
+        <div class="field"><label for="rpmSet" data-i="speed"></label><input type="number" id="rpmSet" min="1" max="30" step="0.01" value="4.00" required></div>
+        <div class="row"><button id="mOn" data-i="spin"></button><button class="ghost" id="mOff" data-i="stop"></button></div>
+      </section>
+    </section>
+    <footer id="foot"></footer>
   </main>
 </div>
 
-<div class="sheet" id="sheet">
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="shName" hidden>
   <div class="box">
-    <img class="pvbig" id="shPv" alt="" style="display:none">
-    <h3 id="shName"></h3>
-    <div class="meta" id="shMeta"></div>
-    <div class="plan" id="shPlan"></div>
-    <div style="clear:both"></div>
-    <div class="field" style="margin-top:14px"><label for="shTurns" data-i="turns">Обороты</label><input type="number" id="shTurns" min="1" max="100000" step="1" value="5" required></div>
-    <div class="field"><label for="shFactor" data-i="factor">Экспозиция от расчёта, %</label><input type="number" id="shFactor" min="30" max="300" step="0.01" value="100" required></div>
-    <div class="field"><label for="delay" data-i="delay">Пауза до света, с</label><input type="number" id="delay" min="0" max="60" step="1" value="3" required></div>
-    <div class="field"><label for="revs" data-i="revs">Оборотов в видео</label><input type="number" id="revs" min="0.01" max="100000" step="0.01" value="1" required></div>
+    <div class="item">
+      <img id="shPv" alt="" hidden>
+      <div><h2 id="shName"></h2><div class="meta" id="shMeta"></div><div class="plan" id="shPlan"></div></div>
+    </div>
+    <p class="note empty-on-load" id="fromLog"></p>
+    <div class="field">
+      <label for="shTurns" data-i="turns"></label>
+      <div class="editable"><button class="auto" id="autoTurns" data-i="auto" data-label="autoTurns" aria-pressed="true"></button>
+        <input type="number" id="shTurns" min="1" max="100000" step="1" required></div>
+    </div>
+    <div class="field" id="speedField" hidden>
+      <label for="shRpm" data-i="speed"></label>
+      <div class="editable"><button class="auto" id="autoRpm" data-i="auto" data-label="autoSpeed" aria-pressed="true"></button>
+        <input type="number" id="shRpm" min="1" max="30" step="any" required></div>
+    </div>
+    <div class="field"><label for="shFactor" data-i="factor"></label><input type="number" id="shFactor" min="30" max="300" step="any" value="100" required></div>
+    <div class="field"><label for="delay" data-i="delay"></label><input type="number" id="delay" min="0" max="600" step="any" value="3" required></div>
+    <div class="field"><label for="revs" data-i="revs"></label><input type="number" id="revs" min="0.01" max="100000" step="any" value="1" required></div>
     <div class="summary" id="shSum" role="status"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:16px">
-      <button type="button" class="ghost back" id="shBack" data-i="back">Назад</button>
-      <button class="big" id="shGo" data-i="print">Печать</button>
+    <p class="e empty-on-load" id="blockReason"></p>
+    <div class="row actions">
+      <button type="button" class="ghost back" id="shBack" data-i="back"></button>
+      <button class="big" id="shGo" data-i="start" disabled></button>
     </div>
   </div>
 </div>
@@ -390,345 +568,964 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
 
 <script>
 const I18N = {
-  ru:{tag:"принтер объёмной печати",projector:"Проектор",videos:"Печати",drop:"Перетащи сюда файл из SpinSlicer",
-      wifiTitle:"Принтер не подключён к Wi-Fi",wifiToggle:"Подключить Wi-Fi",back:"Назад",
-      wifiName:"Имя сети 2,4 ГГц",wifiKey:"Пароль",wifiMode:"Защита",wifiWpa3:"Только WPA3",wifiOpen:"Открытая сеть",wifiJoin:"Подключить",
-      wifiSending:"Отправляю настройки…",wifiJoining:"Принтер подключается к Wi-Fi…",wifiConnected:"Принтер подключён к Wi-Fi",
-      wifiAddress:"Новый адрес и QR-код появятся на экране принтера.",wifiLost:"Связь прервалась",
-      wifiCheck:"Проверь статус на экране принтера. При подключении там появится новый адрес.",
-      wifiOffline:"Нет связи с Raspberry Pi.",
-      wifiNameError:"Имя сети должно занимать от 1 до 32 байт.",wifiKeyError:"Для WPA2 нужен пароль от 8 до 63 байт или ключ из 64 шестнадцатеричных цифр.",
-      wifiWpa3Error:"Для WPA3 нужен пароль от 1 до 63 байт.",wifiInvalid:"Проверь имя сети, пароль и тип защиты.",
-      wifiExpired:"Обнови страницу и попробуй снова.",wifiAuth:"Проверь пароль и тип защиты сети.",
-      wifiMissing:"Сеть не найдена. Проверь имя и частоту 2,4 ГГц.",wifiFailed:"Не удалось подключиться к сети. Попробуй ещё раз.",
-      drop2:".spin или MP4",motor:"Мотор",
-      profile:"Профиль принтера (для SpinSlicer)",pName:"Имя в сети",pIrr:"Облучённость на оси, мВт/см²",pContrast:"Контраст проектора",pDiam:"Диаметр колбы, мм",pWall:"Стенка колбы, мм",pN:"Показатель преломления стекла",pGear:"Передача мотора",pDir:"Колба крутится (вид сверху)",ccw:"против часовой",cw:"по часовой",save:"Сохранить",saved:"Сохранено",
-      profNote:"SpinSlicer сам находит принтер в сети и берёт отсюда проектор, колбу и калибровку. Пустое поле: неизвестно, слайсер оставит своё. Направление вращения: если видео нарезано для другого, кадры пойдут в обратном порядке.",
-      histAll:"весь журнал (JSON, его читает SpinSlicer)",reversed:"обратный ход",reversedLong:"Видео нарезано для вращения в другую сторону: кадры пойдут в обратном порядке, деталь выйдет правильной.",otherPrinter:"Нарезано для другого принтера: проверь проектор и колбу.",resin:"смола",planShort:"расчёт",bad:"не печатается",rpm:"об/мин",speed:"Скорость, об/мин",spin:"Крутить",stop:"Стоп",
-      fitStart:"Подогнать под колбу",fitActive:"Подгонка под колбу",fitScreen:"Подгонка на экране принтера",fitResume:"Продолжить подгонку",
-      calibration:"Калибровка",focus:"Фокус",center:"Центровка",collimation:"Коллимация",runout:"Биение колбы",
-      fitClose:"Свернуть без сохранения",fitEnded:"Подгонка завершена на принтере",leftEdge:"Левая граница",rightEdge:"Правая граница",
-      fitNarrow:"Для SpinSlicer границы слишком близко",fitWide:"Для SpinSlicer границы слишком далеко друг от друга",
-      fitOff:"Для SpinSlicer колба слишком далеко от центра проекции",fitUnavailable:"Нет связи с проектором",
-      leftBack:"Сдвинуть левую границу влево",leftForward:"Сдвинуть левую границу вправо",
-      rightBack:"Сдвинуть правую границу влево",rightForward:"Сдвинуть правую границу вправо",
-      disconnected:"Нет связи с принтером",planFailed:"Не удалось рассчитать экспозицию",invalid:"Проверь значения",
-      calculating:"Рассчитываем экспозицию…",seconds:"с",resinFactor:"Экспозиция для смолы",exposure:"Время засветки",exposureFeedback:"Экспозиция",
-      rpmLimit:"Предел для этого файла",reslice:"Ширина проекции изменилась. Обновите профиль в SpinSlicer и нарежьте модель заново.",
-      revs:"Оборотов в видео",print:"Печать",
-      sIdle:"Готов к печати",sSpin:"Разгоняю колбу…",sPrint:"Печать",sDone:"Готово!",sErr:"Ошибка",
-      dontKnow:"не знаешь — оставь пустым",
-      reqWait:"Ждёт подтверждения на экране принтера",reqCancel:"Отменить",
-      left:"осталось",noEsp:"ESP32 не подключена — подключи её к Raspberry по USB",
-      empty:"Пока пусто. В SpinSlicer: «Отправить на принтер», или сохрани .spin и перетащи файл сюда.",
-      del:"Удалить?",uploaded:"Загружено",busy:"Принтер занят",printLast:"Печать: ",stopPrint:"Остановить",again:"Ещё раз",
-      frames:"кадров",rev:"оборот",uploading:"Загрузка",turns:"Обороты",tshort:"об.",factor:"Экспозиция от расчёта, %",warmup:"Прогрев проектора, мин",history:"Журнал печатей",how:"Как получилось?",under:"Недосвет",ok:"Норма",over:"Пересвет",sWait:"Подготовка",wspin:"разгон мотора",wwarm:"прогрев проектора",wdark:"пауза до света",planOf:"Расчёт SpinSlicer",noPlan:"В файле нет расчёта экспозиции",turnsOf:"оборот",of:"из",dose:"отклонение",tol:"допуск",cadence:"При этой скорости проектор показывает кадры разное время.",doseWarn:"Отклонение экспозиции превышает половину допуска.",drops:"пропущено кадров",hdmi:"Проектор не подключён по HDMI",warmLeft:"Проектор прогревается",noHist:"Пока пусто",light:"свет",total:"всего",untilStop:"До стопа (остановлю сам)",delay:"Пауза до света, с",usb:"USB",elapsed:"прошло"},
-  en:{tag:"volumetric printer",projector:"Projector",videos:"Prints",drop:"Drop a SpinSlicer file here",
-      wifiTitle:"Printer is not connected to Wi-Fi",wifiToggle:"Connect to Wi-Fi",back:"Back",
-      wifiName:"2.4 GHz network name",wifiKey:"Password",wifiMode:"Security",wifiWpa3:"WPA3 only",wifiOpen:"Open network",wifiJoin:"Connect",
-      wifiSending:"Sending settings…",wifiJoining:"Connecting to Wi-Fi…",wifiConnected:"Printer connected to Wi-Fi",
-      wifiAddress:"The new address and QR code will appear on the printer screen.",wifiLost:"Connection interrupted",
-      wifiCheck:"Check the printer screen for the connection status and new address.",
-      wifiOffline:"Raspberry Pi is unavailable.",
-      wifiNameError:"The network name must be 1 to 32 bytes.",wifiKeyError:"WPA2 requires 8 to 63 bytes or a 64-digit hexadecimal key.",
-      wifiWpa3Error:"WPA3 requires 1 to 63 bytes.",wifiInvalid:"Check the network name, password and security type.",
-      wifiExpired:"Reload the page and try again.",wifiAuth:"Check the password and security type.",
-      wifiMissing:"Network not found. Check the name and make sure it uses 2.4 GHz.",wifiFailed:"Could not connect to the network. Try again.",
-      drop2:".spin or MP4",motor:"Motor",
-      profile:"Printer profile (for SpinSlicer)",pName:"Network name",pIrr:"Irradiance on the axis, mW/cm²",pContrast:"Projector contrast",pDiam:"Vial diameter, mm",pWall:"Vial wall, mm",pN:"Glass refractive index",pGear:"Motor gear ratio",pDir:"The vial turns (seen from the top)",ccw:"counter-clockwise",cw:"clockwise",save:"Save",saved:"Saved",
-      profNote:"SpinSlicer finds the printer on the network and takes the projector, vial and calibration from here. An empty field means unknown: the slicer keeps its own. Turning direction: a video sliced for the other way plays its frames backwards.",
-      histAll:"the whole log (JSON, SpinSlicer reads it)",reversed:"reversed",reversedLong:"The video was sliced for the other turning direction: frames play backwards, the part comes out right.",otherPrinter:"Sliced for another printer: check the projector and the vial.",resin:"resin",planShort:"plan",bad:"cannot print",rpm:"rpm",speed:"Speed, rpm",spin:"Spin",stop:"Stop",
-      fitStart:"Fit to vial",fitActive:"Fitting to vial",fitScreen:"Adjusting on the printer",fitResume:"Resume alignment",
-      calibration:"Calibration",focus:"Focus",center:"Centering",collimation:"Collimation",runout:"Vial runout",
-      fitClose:"Close without saving",fitEnded:"Alignment ended on the printer",leftEdge:"Left edge",rightEdge:"Right edge",
-      fitNarrow:"The edges are too close together for SpinSlicer",fitWide:"The edges are too far apart for SpinSlicer",
-      fitOff:"The vial is too far from the projection center for SpinSlicer",fitUnavailable:"Projector unavailable",
-      leftBack:"Move left edge left",leftForward:"Move left edge right",
-      rightBack:"Move right edge left",rightForward:"Move right edge right",
-      disconnected:"Printer disconnected",planFailed:"Could not calculate exposure",invalid:"Check the values",
-      calculating:"Calculating exposure…",seconds:"s",resinFactor:"Resin exposure",exposure:"Light on",exposureFeedback:"Exposure",
-      rpmLimit:"Speed limit for this file",reslice:"Projection width changed. Refresh the SpinSlicer profile and slice the model again.",
-      revs:"Revolutions in the video",print:"Print",
-      sIdle:"Ready to print",sSpin:"Spinning up the vial…",sPrint:"Printing",sDone:"Done!",sErr:"Error",
-      dontKnow:"not sure — leave it empty",
-      reqWait:"Waits for a yes on the printer's screen",reqCancel:"Cancel",
-      left:"left",noEsp:"ESP32 not connected — plug it into the Raspberry via USB",
-      empty:"Nothing here yet. In SpinSlicer: “Send to printer”, or save a .spin and drop it here.",
-      del:"Delete?",uploaded:"Uploaded",busy:"Printer is busy",printLast:"Print: ",stopPrint:"Stop",again:"Print again",
-      frames:"frames",rev:"rev",uploading:"Uploading",turns:"Turns",tshort:"turns",factor:"Exposure as % of plan",warmup:"Projector warm-up, min",history:"Print log",how:"How did it come out?",under:"Under",ok:"Good",over:"Over",sWait:"Getting ready",wspin:"motor spin-up",wwarm:"projector warm-up",wdark:"dark spin-up",planOf:"SpinSlicer plan",noPlan:"No exposure plan in this file",turnsOf:"turn",of:"of",dose:"deviation",tol:"tolerance",cadence:"At this speed the projector displays frames for unequal lengths of time.",doseWarn:"The exposure differs from the target by more than half the tolerance.",drops:"dropped frames",hdmi:"Projector not connected over HDMI",warmLeft:"Projector warming up",noHist:"Nothing yet",light:"light",total:"total",untilStop:"Until stop (I will stop it)",delay:"Dark spin-up, s",usb:"USB",elapsed:"elapsed"}
+  "ru": {
+    "tag": "принтер объёмной печати",
+    "projector": "Проектор",
+    "videos": "Файлы",
+    "drop": "Загрузить",
+    "wifiTitle": "Нет подключения к Wi-Fi",
+    "wifiToggle": "Подключить Wi-Fi",
+    "back": "Назад",
+    "wifiName": "Имя сети 2,4 ГГц",
+    "wifiKey": "Пароль",
+    "wifiMode": "Защита",
+    "wifiWpa3": "Только WPA3",
+    "wifiOpen": "Открытая сеть",
+    "wifiJoin": "Подключить",
+    "wifiSending": "Отправляю настройки…",
+    "wifiJoining": "Принтер подключается к Wi-Fi…",
+    "wifiConnected": "Принтер подключён к Wi-Fi",
+    "wifiAddress": "Адрес и QR-код появятся в разделе «Подключение» на принтере.",
+    "wifiLost": "Связь прервалась",
+    "wifiCheck": "Проверь статус на экране принтера. При подключении там появится новый адрес.",
+    "wifiOffline": "Нет связи с Raspberry Pi.",
+    "wifiNameError": "Имя сети должно занимать от 1 до 32 байт.",
+    "wifiKeyError": "Для WPA2 нужен пароль от 8 до 63 байт или ключ из 64 шестнадцатеричных цифр.",
+    "wifiWpa3Error": "Для WPA3 нужен пароль от 1 до 63 байт.",
+    "wifiInvalid": "Проверь имя сети, пароль и тип защиты.",
+    "wifiExpired": "Обнови страницу и попробуй снова.",
+    "wifiAuth": "Проверь пароль и тип защиты сети.",
+    "wifiMissing": "Сеть не найдена. Проверь имя и частоту 2,4 ГГц.",
+    "wifiFailed": "Не удалось подключиться к сети. Попробуй ещё раз.",
+    "drop2": ".spin или MP4",
+    "motor": "Мотор",
+    "profile": "Профиль для SpinSlicer",
+    "pName": "Имя в сети",
+    "pIrr": "Облучённость, мВт\u2060/\u2060см²",
+    "pContrast": "Контраст проектора",
+    "pDiam": "Диаметр колбы, мм",
+    "pWall": "Стенка колбы, мм",
+    "pN": "Показатель преломления стекла",
+    "pGear": "Передача мотора",
+    "pDir": "Колба крутится (вид сверху)",
+    "ccw": "против часовой",
+    "cw": "по часовой",
+    "save": "Сохранить",
+    "saved": "Сохранено",
+    "profNote": "Пустые поля сохраняют значения слайсера.",
+    "histAll": "Скачать JSON",
+    "reversed": "обратный ход",
+    "reversedLong": "Видео нарезано для противоположного направления. Кадры пойдут в обратном порядке.",
+    "otherPrinter": "Файл для другого принтера. Проверь проектор и колбу.",
+    "resin": "смола",
+    "planShort": "расчёт",
+    "bad": "не печатается",
+    "rpm": "об/мин",
+    "speed": "Скорость, об/мин",
+    "spin": "Крутить",
+    "stop": "Стоп",
+    "fitStart": "Подогнать под колбу",
+    "fitActive": "Подгонка под колбу",
+    "fitScreen": "Подгонка на экране принтера",
+    "fitResume": "Продолжить подгонку",
+    "calibration": "Калибровка",
+    "focus": "Фокус",
+    "center": "Центровка",
+    "collimation": "Коллимация",
+    "runout": "Биение колбы",
+    "fitClose": "Выйти без сохранения",
+    "fitEnded": "Подгонка завершена на принтере",
+    "leftEdge": "Левая граница",
+    "rightEdge": "Правая граница",
+    "fitNarrow": "Для SpinSlicer границы слишком близко",
+    "fitWide": "Для SpinSlicer границы слишком далеко друг от друга",
+    "fitOff": "Смести колбу ближе к центру проекции",
+    "fitUnavailable": "Нет связи с проектором",
+    "leftBack": "Сдвинуть левую границу влево",
+    "leftForward": "Сдвинуть левую границу вправо",
+    "rightBack": "Сдвинуть правую границу влево",
+    "rightForward": "Сдвинуть правую границу вправо",
+    "disconnected": "Нет связи с принтером",
+    "planFailed": "Не удалось рассчитать засветку",
+    "invalid": "Проверь значения",
+    "calculating": "Рассчитываю засветку…",
+    "seconds": "с",
+    "resinFactor": "Множитель смолы",
+    "exposure": "Засветка",
+    "exposureFeedback": "Экспозиция",
+    "rpmLimit": "Предел для этого файла",
+    "reslice": "Ширина проекции изменилась. Обнови профиль в SpinSlicer и нарежь модель заново.",
+    "revs": "Оборотов в видео",
+    "print": "Печать",
+    "sIdle": "Готов к печати",
+    "sSpin": "Разгоняю колбу…",
+    "sPrint": "Печать",
+    "sDone": "Печать завершена",
+    "sErr": "Печать прервана",
+    "dontKnow": "Не задано",
+    "reqWait": "Подтверди запуск на экране принтера",
+    "reqCancel": "Отклонить",
+    "left": "Осталось",
+    "noEsp": "Нет связи с ESP32. Проверь USB-кабель.",
+    "empty": "Файлов пока нет",
+    "del": "Удалить?",
+    "uploaded": "Загружено",
+    "busy": "Принтер занят",
+    "printLast": "Недавний",
+    "stopPrint": "Остановить",
+    "again": "Ещё раз",
+    "frames": "кадров",
+    "rev": "оборот",
+    "uploading": "Загрузка",
+    "turns": "Обороты",
+    "tshort": "об.",
+    "factor": "Экспозиция, % от расчёта",
+    "warmup": "Прогрев, мин",
+    "history": "Журнал",
+    "how": "Как получилась деталь?",
+    "under": "Недосвет",
+    "ok": "Норма",
+    "over": "Пересвет",
+    "sWait": "Подготовка",
+    "wspin": "Разгон мотора",
+    "wwarm": "Прогрев проектора",
+    "wdark": "Пауза до засветки",
+    "planOf": "По расчёту",
+    "noPlan": "В файле нет расчёта экспозиции",
+    "turnsOf": "оборот",
+    "of": "из",
+    "dose": "отклонение",
+    "tol": "допуск",
+    "cadence": "При этой скорости проектор показывает кадры разное время.",
+    "doseWarn": "Отклонение экспозиции превышает половину допуска.",
+    "drops": "пропущено кадров",
+    "hdmi": "Нет сигнала HDMI. Проверь проектор.",
+    "warmLeft": "До конца прогрева",
+    "noHist": "Пока пусто",
+    "light": "свет",
+    "total": "всего",
+    "untilStop": "До стопа (остановлю сам)",
+    "delay": "Пауза до света, с",
+    "usb": "USB",
+    "elapsed": "прошло",
+    "printLog": "Журнал печати",
+    "settings": "Настройки",
+    "controls": "Управление принтером",
+    "speedOnly": "Скорость",
+    "complete": "Готово",
+    "size": "Размер",
+    "find": "Имя или смола",
+    "internal": "На принтере",
+    "source": "Хранилище",
+    "all": "Все файлы",
+    "filename": "Файл",
+    "more": "Показать ещё",
+    "loading": "Загрузка…",
+    "connecting": "Подключение к принтеру…",
+    "remove": "Удалить файл",
+    "emptyHint": "Можно загрузить .spin или видео из SpinSlicer.",
+    "noMatches": "Совпадений нет",
+    "clear": "Сбросить фильтры",
+    "failed": "Не удалось выполнить запрос",
+    "retry": "Повторить",
+    "projection": "Экспозиция",
+    "start": "Начать печать",
+    "last": "Подготовить снова",
+    "notReady": "Нет связи с устройством",
+    "connected": "На связи",
+    "waiting": "Ожидает подтверждения",
+    "lightMode": "Светлая тема",
+    "darkMode": "Тёмная тема",
+    "idle": "В ожидании",
+    "motorRunning": "Мотор включён",
+    "speedStop": "Остановить мотор",
+    "readOnly": "Без оценки",
+    "auto": "Авто",
+    "autoSpeed": "Автоматическая скорость",
+    "autoTurns": "Автоматическое число оборотов",
+    "manualDose": "При ручной скорости время задают скорость и обороты.",
+    "stale": "Файл или настройки изменились. Открой файл ещё раз.",
+    "fromLog": "Параметры печати",
+    "missingJob": "Нет файла",
+    "changedJob": "Файл изменился",
+    "oldJob": "Нет параметров",
+    "changedSetup": "Настройки принтера или смолы изменились. Открой файл из списка.",
+    "restore": "Взять за основу",
+    "reselect": "Выбери файл заново",
+    "failedUpload": "Загрузка не удалась",
+    "failedDelete": "Не удалось удалить файл",
+    "failedProfile": "Профиль недоступен",
+    "autoLimit": "Скорость вне диапазона мотора",
+    "loadingFiles": "Не удалось получить файлы",
+    "offline": "Нет связи",
+    "lightDone": "Засветка завершена",
+    "warmupTime": "Прогрев",
+    "validPlan": "По расчёту",
+    "preparing": "Подготовка",
+    "above": "Дольше цели на",
+    "below": "Короче цели на",
+    "planLimit": "Экспозиция за пределами допуска.",
+    "feedbackAlready": "Оценка уже получена или печать сменилась",
+    "fitRestore": "Вернуть границы",
+    "newProfile": "Обновить профиль"
+  },
+  "en": {
+    "tag": "volumetric printer",
+    "projector": "Projector",
+    "videos": "Files",
+    "drop": "Upload",
+    "wifiTitle": "No Wi-Fi connection",
+    "wifiToggle": "Connect to Wi-Fi",
+    "back": "Back",
+    "wifiName": "2.4 GHz network name",
+    "wifiKey": "Password",
+    "wifiMode": "Security",
+    "wifiWpa3": "WPA3 only",
+    "wifiOpen": "Open network",
+    "wifiJoin": "Connect",
+    "wifiSending": "Sending settings…",
+    "wifiJoining": "Connecting to Wi-Fi…",
+    "wifiConnected": "Printer connected to Wi-Fi",
+    "wifiAddress": "Check Connection on the printer for its address and QR code.",
+    "wifiLost": "Connection interrupted",
+    "wifiCheck": "Check the printer screen for the connection status and new address.",
+    "wifiOffline": "Raspberry Pi is unavailable.",
+    "wifiNameError": "The network name must be 1 to 32 bytes.",
+    "wifiKeyError": "WPA2 requires 8 to 63 bytes or a 64-digit hexadecimal key.",
+    "wifiWpa3Error": "WPA3 requires 1 to 63 bytes.",
+    "wifiInvalid": "Check the network name, password and security type.",
+    "wifiExpired": "Reload the page and try again.",
+    "wifiAuth": "Check the password and security type.",
+    "wifiMissing": "Network not found. Check the name and make sure it uses 2.4 GHz.",
+    "wifiFailed": "Could not connect to the network. Try again.",
+    "drop2": ".spin or MP4",
+    "motor": "Motor",
+    "profile": "SpinSlicer profile",
+    "pName": "Network name",
+    "pIrr": "Irradiance on the axis, mW/cm²",
+    "pContrast": "Projector contrast",
+    "pDiam": "Vial diameter, mm",
+    "pWall": "Vial wall, mm",
+    "pN": "Glass refractive index",
+    "pGear": "Motor gear ratio",
+    "pDir": "The vial turns (seen from the top)",
+    "ccw": "counter-clockwise",
+    "cw": "clockwise",
+    "save": "Save",
+    "saved": "Saved",
+    "profNote": "Blank fields use the slicer’s values.",
+    "histAll": "Download JSON",
+    "reversed": "reversed",
+    "reversedLong": "The video was sliced for the other direction. Frames will play in reverse.",
+    "otherPrinter": "Sliced for another printer. Check the projector and vial.",
+    "resin": "resin",
+    "planShort": "plan",
+    "bad": "cannot print",
+    "rpm": "rpm",
+    "speed": "Speed, rpm",
+    "spin": "Spin",
+    "stop": "Stop",
+    "fitStart": "Fit to vial",
+    "fitActive": "Fitting to vial",
+    "fitScreen": "Adjusting on the printer",
+    "fitResume": "Resume alignment",
+    "calibration": "Calibration",
+    "focus": "Focus",
+    "center": "Centering",
+    "collimation": "Collimation",
+    "runout": "Vial runout",
+    "fitClose": "Exit without saving",
+    "fitEnded": "Alignment ended on the printer",
+    "leftEdge": "Left edge",
+    "rightEdge": "Right edge",
+    "fitNarrow": "The edges are too close together for SpinSlicer",
+    "fitWide": "The edges are too far apart for SpinSlicer",
+    "fitOff": "Move the vial closer to the center of the projection",
+    "fitUnavailable": "Projector unavailable",
+    "leftBack": "Move left edge left",
+    "leftForward": "Move left edge right",
+    "rightBack": "Move right edge left",
+    "rightForward": "Move right edge right",
+    "disconnected": "Printer disconnected",
+    "planFailed": "Could not calculate exposure",
+    "invalid": "Check the values",
+    "calculating": "Calculating exposure…",
+    "seconds": "s",
+    "resinFactor": "Resin multiplier",
+    "exposure": "Exposure",
+    "exposureFeedback": "Exposure",
+    "rpmLimit": "Speed limit for this file",
+    "reslice": "Projection width changed. Refresh the SpinSlicer profile and slice the model again.",
+    "revs": "Revolutions in the video",
+    "print": "Print",
+    "sIdle": "Ready to print",
+    "sSpin": "Spinning up the vial…",
+    "sPrint": "Printing",
+    "sDone": "Print complete",
+    "sErr": "Print interrupted",
+    "dontKnow": "Unset",
+    "reqWait": "Confirm the job on the printer",
+    "reqCancel": "Decline",
+    "left": "Remaining",
+    "noEsp": "No connection to the ESP32. Check the USB cable.",
+    "empty": "No files yet",
+    "del": "Delete?",
+    "uploaded": "Uploaded",
+    "busy": "Printer is busy",
+    "printLast": "Reopen",
+    "stopPrint": "Stop",
+    "again": "Print again",
+    "frames": "frames",
+    "rev": "rev",
+    "uploading": "Uploading",
+    "turns": "Turns",
+    "tshort": "turns",
+    "factor": "Exposure, % of plan",
+    "warmup": "Warm-up, min",
+    "history": "History",
+    "how": "How did the print turn out?",
+    "under": "Under",
+    "ok": "Good",
+    "over": "Over",
+    "sWait": "Getting ready",
+    "wspin": "Spinning up",
+    "wwarm": "Projector warm-up",
+    "wdark": "Before exposure",
+    "planOf": "Planned exposure",
+    "noPlan": "No exposure plan in this file",
+    "turnsOf": "turn",
+    "of": "of",
+    "dose": "deviation",
+    "tol": "tolerance",
+    "cadence": "At this speed the projector displays frames for unequal lengths of time.",
+    "doseWarn": "The exposure differs from the target by more than half the tolerance.",
+    "drops": "dropped frames",
+    "hdmi": "No HDMI signal. Check the projector.",
+    "warmLeft": "Warm-up remaining",
+    "noHist": "Nothing yet",
+    "light": "light",
+    "total": "total",
+    "untilStop": "Until stop (I will stop it)",
+    "delay": "Delay before exposure, s",
+    "usb": "USB",
+    "elapsed": "elapsed",
+    "printLog": "Print history",
+    "settings": "Settings",
+    "controls": "Printer controls",
+    "speedOnly": "Speed",
+    "complete": "Complete",
+    "size": "Size",
+    "find": "Name or resin",
+    "internal": "Printer storage",
+    "source": "Source",
+    "all": "All files",
+    "filename": "File",
+    "more": "Show more",
+    "loading": "Loading…",
+    "connecting": "Connecting to printer…",
+    "remove": "Delete file",
+    "emptyHint": "Upload a .spin file or a video from SpinSlicer.",
+    "noMatches": "No matching files",
+    "clear": "Clear filters",
+    "failed": "Request failed",
+    "retry": "Try again",
+    "projection": "Exposure",
+    "start": "Start print",
+    "last": "Prepare again",
+    "notReady": "Device offline",
+    "connected": "Connected",
+    "waiting": "Awaiting confirmation",
+    "lightMode": "Light theme",
+    "darkMode": "Dark theme",
+    "idle": "Idle",
+    "motorRunning": "Motor running",
+    "speedStop": "Stop motor",
+    "readOnly": "No rating",
+    "auto": "Auto",
+    "autoSpeed": "Automatic speed",
+    "autoTurns": "Automatic turns",
+    "manualDose": "Manual speed and turns determine exposure time.",
+    "stale": "File or settings changed. Open the file again.",
+    "fromLog": "Settings from print",
+    "missingJob": "Missing file",
+    "changedJob": "File changed",
+    "oldJob": "No settings",
+    "changedSetup": "Printer or resin settings changed. Open the file from Files.",
+    "restore": "Use settings",
+    "reselect": "Reopen the file",
+    "failedUpload": "Upload failed",
+    "failedDelete": "Could not delete the file",
+    "failedProfile": "Profile unavailable",
+    "autoLimit": "Speed is outside the motor range",
+    "loadingFiles": "Could not load files",
+    "offline": "Offline",
+    "lightDone": "Exposure complete",
+    "warmupTime": "Warming up",
+    "validPlan": "On target",
+    "preparing": "Preparing",
+    "above": "Longer than target by",
+    "below": "Shorter than target by",
+    "planLimit": "Outside the exposure tolerance.",
+    "feedbackAlready": "Already rated or a different job finished",
+    "fitRestore": "Restore edges",
+    "newProfile": "Reload profile"
+  }
 };
 let lang = (navigator.language||"ru").slice(0,2);
-try{ lang=localStorage.getItem("spinprinter-lang")||localStorage.getItem("spinpi-lang")||lang; }catch{}
+try{ lang=localStorage.getItem("spinprinter-lang")||lang; }catch{}
 if(!I18N[lang]) lang="en";
-const t = k => I18N[lang][k] || k;
+const $=id=>document.getElementById(id);
+const t=k=>I18N[lang][k] || k;
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fixed=(n,k=2)=>Number(n).toLocaleString(lang,{maximumFractionDigits:k});
+const percent=n=>Math.round(10000*n)/100;
+const sec=n=>fixed(n)+" "+t("seconds");
+const fmtMB=b=>fixed((b||0)/1048576,b>1e8?0:1)+(lang==="ru"?" МБ":" MB");
+const fmtT=s=>{
+  const n=Math.max(0,Math.round(s||0));
+  const pad=x=>String(x).padStart(2,"0");
+  return (n>=3600?Math.floor(n/3600)+":"+pad(Math.floor(n/60)%60):Math.floor(n/60))+":"+pad(n%60);
+};
+const icons={
+  sun:"M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4",
+  moon:"M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
+  filter:"M3 5h18l-7 8v5l-4 2v-7z",
+  folder:"M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18",
+  history:"M3 5v5h5m-5 0a9 9 0 1 1 2 8M12 7v5l3 2",
+  projector:"M4 6h16a2 2 0 0 1 2 2v8H2V8a2 2 0 0 1 2-2ZM5 11h2m11 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM6 16v3m12-3v3",
+  settings:"M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3M16 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM10 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM18 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+  upload:"M12 16V3M7 8l5-5 5 5M4 15v5h16v-5",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6",
+  next:"m9 6 6 6-6 6",arrow:"M4 12h16m-6-6 6 6-6 6",
+  trash:"M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7",
+  cube:"m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10M7.5 4.5l9 5",
+  video:"M3 5h18v14H3Zm7 4 5 3-5 3Z"
+};
+const icon=(name,cls="")=>`<svg class="icon ${cls}" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`;
+document.querySelectorAll("[data-icon]").forEach(el=>el.outerHTML=icon(el.dataset.icon,el.className));
+// Small isometric drawing in the idle state. Sort tube segments once by depth.
+(()=>{
+  const point=a=>[150+10*(Math.sin(a)+2*Math.sin(2*a)),66-10*(Math.cos(a)-2*Math.cos(2*a)),-Math.sin(3*a)];
+  const line=(d,w,c)=>`<path d="${d}" stroke-width="${w}" stroke="${c}"/>`;
+  const segments=Array.from({length:96},(_,i)=>{
+    const [x,y,z]=point(i*Math.PI/48), [u,v]=point((i+1)*Math.PI/48);
+    const d=`M${x.toFixed(1)} ${y.toFixed(1)}L${u.toFixed(1)} ${v.toFixed(1)}`;
+    return [z,line(d,7,"currentColor")+line(d,3,"var(--ink)")];
+  });
+  $("knot").innerHTML=segments.sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join("");
+})();
+let S=null, FILES=[], filesReady=false, sel=null, tab="library";
+function setText(el,txt){if(el.textContent!==txt) el.textContent=txt;}
+function setHTML(el,txt){if(el._markup!==txt) {el.innerHTML=txt;el._markup=txt;}}
 function applyLang(){
-  document.documentElement.lang = lang;
-  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
+  document.documentElement.lang=lang;
+  document.querySelectorAll("[data-i]").forEach(e=>setText(e,t(e.dataset.i)));
   document.querySelectorAll("[data-ph]").forEach(e=>e.placeholder=t(e.dataset.ph));
-  document.querySelectorAll("[data-label]").forEach(b=>b.setAttribute("aria-label",t(b.dataset.label)));
-  $("lang").textContent = lang==="ru" ? "EN" : "RU";
-  if(typeof applyTheme==="function") applyTheme();
-  renderFiles(); render(); renderProfile(); drawWifi();
+  document.querySelectorAll("[data-label]").forEach(e=>e.setAttribute("aria-label",t(e.dataset.label)));
+  $("lang").textContent=lang==="ru"?"EN":"RU";
+  $("lang").setAttribute("aria-label",lang==="ru"?"English":"Русский");
+  applyTheme();
+  if(filesReady) renderFiles();
+  render(); drawWifi();
 }
-const $ = id => document.getElementById(id);
-let S = null, FILES = [], sel = null;
-
-function toast(msg){ const e=$("toast"); e.textContent=msg; e.classList.add("show"); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove("show"),2200); }
-async function api(path, body, method, signal){
+function toast(msg){
+  const el=$("toast");
+  el.textContent=msg || t("failed"); el.classList.add("show");
+  clearTimeout(el._timer);
+  el._timer=setTimeout(()=>el.classList.remove("show"),3100);
+}
+async function api(path,body,method,signal){
   if(!serviceOn || (!S && (body || method))) return {ok:false,error:t("disconnected")};
-  const r = await fetch(path,{signal,method:method||(body?"POST":"GET"),headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+  const r=await fetch(path,{signal,method:method||(body?"POST":"GET"),headers:{"Content-Type":"application/json"},
+    cache:"no-store",body:body?JSON.stringify(body):undefined});
   return r.json();
 }
-const fmtT = s => { s=Math.max(0,Math.round(s)); return Math.floor(s/60)+":"+String(s%60).padStart(2,"0"); };
-const fmtMB = b => (b/1048576).toFixed(b>1e8?0:1)+" MB";
-
-// tachometer ticks
-(()=>{ let h=""; for(let i=0;i<12;i++){ const a=i*Math.PI/6-Math.PI/2, r0=i%3?30:27, r1=34;
-  h+=`<line x1="${42+Math.cos(a)*r0}" y1="${42+Math.sin(a)*r0}" x2="${42+Math.cos(a)*r1}" y2="${42+Math.sin(a)*r1}" style="stroke:${i?'var(--tick)':'var(--pink)'}" stroke-width="${i?1.5:2.2}" stroke-linecap="round"/>`;}
-  $("ticks").innerHTML=h; })();
-let shownAngle=0, lastFrame=performance.now();
-function animate(now){
-  const dt=(now-lastFrame)/1000; lastFrame=now;
-  if(S){ // extrapolate between updates so the dot turns smoothly
-    shownAngle += S.motor_rpm*6*dt;
-    const target=S.motor_angle||0, d=((target-shownAngle)%360+540)%360-180;
-    shownAngle += d*Math.min(1,dt*3);
-  }
-  const a=shownAngle*Math.PI/180-Math.PI/2;
-  $("dot").setAttribute("cx",42+Math.cos(a)*36); $("dot").setAttribute("cy",42+Math.sin(a)*36);
-  requestAnimationFrame(animate);
+function message(r){
+  return r?.code==="stale"?t("stale"):r?.error==="busy"?t("busy"):r?.error || t("failed");
 }
-requestAnimationFrame(animate);
+async function send(path,body={}){
+  try{
+    const r=await api(path,body);
+    if(!r.ok) toast(message(r));
+    return r;
+  }catch{toast(t("disconnected"));return {ok:false};}
+}
+const tabs=Array.from(document.querySelectorAll("[data-tab]"));
+function showTab(next){
+  for(const b of tabs){
+    const active=b.dataset.tab===next;
+    b.setAttribute("aria-pressed",active);
+    $(b.dataset.tab).hidden=!active;
+  }
+  tab=next;
+  if(tab==="log"){loadLog();if(!filesReady) loadFiles();}
+  if(tab==="library" && !projectorBusy()) loadFiles();
+  if(tab==="settings" && !PROF) loadProfile();
+  render();
+}
+for(const btn of tabs) btn.onclick=()=>showTab(btn.dataset.tab);
 
 function render(){
   if(!S) return;
-  $("cEsp").classList.toggle("on",S.esp);
-  $("cProj").classList.toggle("on",S.projector);
-  $("cMotor").classList.toggle("on",S.motor_rpm>0.01);
-  $("cMotorT").textContent = S.motor_rpm.toFixed(2)+" "+t("rpm");
-  $("rpmNow").textContent = S.motor_rpm.toFixed(2);
-  const st=S.state, j=S.job;
-  const names={idle:"sIdle",wait:"sWait",print:"sPrint",done:"sDone",error:"sErr"};
-  $("state").textContent = t(names[st]||"sIdle");
-  let meta="", big="—", sub="", p=0, btns="";
-  const busy = st==="print"||st==="wait";
-  const stopButton=`<button class="danger big" onclick="stopPrint()">${t("stopPrint")}</button>`;
-  if(busy && j){
-    if(st==="wait" && S.wait){ big=fmtT(S.wait[0]); sub=t("w"+S.wait[1]); p=0; }
-    else { p=j.progress; big=fmtT(j.left_s); sub=t("left"); }
-    meta=`<b>${esc(j.file)}</b><br>${t("turnsOf")} ${Math.max(1,j.turn)} ${t("of")} ${j.revs} · ${fmtT(j.time_s)} ${t("light")} · ${j.rpm.toFixed(2)} ${t("rpm")}`+
-         (S.drops?`<br><span style="color:var(--err)">${t("drops")}: ${S.drops}</span>`:"");
-    btns=stopButton;
+  for(const [id,ok] of [["cEsp",S.esp],["cProj",S.projector && S.hdmi!==false],["cMotor",S.motor_rpm>.01]]){
+    const el=$(id);
+    el.classList.toggle("on",!!ok);
+    el.title=t(ok?"connected":"offline");
+    el.setAttribute("aria-label",el.textContent.trim()+", "+el.title);
+  }
+  setText($("cMotorT"),fixed(S.motor_rpm)+" "+t("rpm"));
+  setText($("rpmNow"),fixed(S.motor_rpm));
+  const {state:st,job:j,settings,request}=S;
+  const hero=document.querySelector(".hero"), running=st==="wait"||st==="print";
+  const active=!!(running && j);
+  const waiting=request?.state==="waiting_confirm";
+  const issue=!S.esp?t("noEsp"):S.hdmi===false?t("hdmi"):!S.projector?t("fitUnavailable"):"";
+  let context=PROF?.name||"SpinPrinter", title=issue?t("notReady"):t("sIdle"), meta="", btns="",notice="";
+  const stop=`<button class="danger" data-act="stop">${t("stopPrint")}</button>`;
+  hero.classList.toggle("active",active);
+  $("cMotor").classList.toggle("quiet",active);
+  hero.classList.toggle("attention",st==="error" || !!issue);
+  $("progress").hidden=!active;
+  $("vial").toggleAttribute("hidden",active);
+  if(running && !j){
+    title=t("sWait");
+    btns=stop;
+  } else if(active){
+    const wait=st==="wait", progress=wait?0:Math.min(1,Math.max(0,j.progress||0));
+    const pct=Math.min(progress===1?100:99,Math.floor(progress*100));
+    context=wait?(S.wait?t("w"+S.wait[1]):t("sWait")):t("sPrint");
+    title=j.file;
+    setText($("leftTime"),fmtT(wait && S.wait?S.wait[0]:j.left_s));
+    setText($("fraction"),pct+"%");
+    setText($("turn"),(wait?0:Math.max(1,j.turn||0))+" / "+j.revs);
+    setText($("speedNow"),fixed(j.rpm)+" "+t("rpm"));
+    $("track").setAttribute("aria-valuenow",pct);
+    $("track").style.setProperty("--period",j.revs>1 && j.revs<=30?100/j.revs+"%":"102%");
+    $("track").firstElementChild.style.width=(100*progress)+"%";
+    if(S.drops) notice=t("drops")+" "+S.drops;
+    btns=stop;
+  } else if(S.optics || S.fit || fit || fitAction){
+    context=t("calibration");
+    title=S.optics?t(S.optics):t(S.fit==="screen"?"fitScreen":"fitActive");
+    if(S.optics) btns=stop;
+    else if(tab!=="projector") btns=`<button class="rose" data-act="fit">${t("projector")} ${icon("arrow")}</button>`;
+  } else if(waiting){
+    context=t("waiting");
+    title=request.name;
+    meta=t("reqWait");
+    btns=`<button class="ghost" data-act="decline">${t("reqCancel")}</button>`;
   } else {
-    if(st==="done"){ p=1; big="✓"; }
-    const lastH=S.history&&S.history[S.history.length-1];
-    if(st==="done" && lastH && !lastH.result){
-      meta+=`${t("how")}<div class="res" style="margin-top:8px">`+["under","ok","over"].map(r=>`<button class="ghost" onclick="sendResult('${r}')">${t(r)}</button>`).join("")+`</div>`;
+    const h=S.history?.at(-1);
+    const last=filesReady && settings.last_id && FILES.find(f=>f.id===settings.last_id && f.rpm && !f.error);
+    if(st==="error"){
+      title=t("sErr");notice=S.msg||issue;
+    } else if(st==="done"){
+      title=t("sDone");
+      if(h && !h.result){
+        context=h.file;meta=t("how");
+        btns='<div class="row">'+["under","ok","over"].map(r=>`<button class="ghost" data-act="result" data-n="${Number(h.n)}" data-result="${r}">${t(r)}</button>`).join("")+'</div>';
+      }
+    } else if(S.motor_rpm>.01 && !issue){
+      title=t("motorRunning");
+      btns=`<button class="ghost" data-act="motorOff">${t("speedStop")}</button>`;
     }
-    if(S.hdmi===false) meta+=`<span style="color:var(--warn)">${t("hdmi")}</span><br>`;
-    else if(S.warmup_left_s>0) meta+=`<span style="color:var(--warn)">${t("warmLeft")}: ${fmtT(S.warmup_left_s)}</span><br>`;
-    if(st==="error") meta=`<span style="color:var(--err)">${esc(S.msg)}</span><br>`;
-    const rq=S.request;
-    if(rq && rq.state==="waiting_confirm"){
-      meta=`<b>${esc(rq.name)}</b><br><span style="color:var(--warn)">${t("reqWait")}</span><br>`;
-      btns=`<button class="ghost" onclick="cancelRequest()">${t("reqCancel")}</button>`;
+    if(!notice) notice=issue || (S.warmup_left_s>0?t("warmLeft")+" "+fmtT(S.warmup_left_s):"");
+    if(last && !btns && !issue && !projectorBusy()){
+      const label=st==="done"?t("last"):t("printLast");
+      btns=`<button class="rose" data-act="prepare" data-id="${esc(encodeURIComponent(last.id))}"><span>${label} · ${esc(last.name)}</span>${icon("arrow")}</button>`;
     }
-    if(!S.esp) meta+=t("noEsp")+"<br>";
-    if(!S.projector && S.projector_err) meta+=`<span style="color:var(--warn)">mpv: ${esc(S.projector_err)}</span><br>`;
-    const last=S.settings.last_id && FILES.find(f=>f.id===S.settings.last_id);
-    if(last && !(rq && rq.state==="waiting_confirm")){ meta+=`${t("printLast")}<b>${esc(last.name)}</b>`; btns=`<button class="big" onclick="openSheet('${encodeURIComponent(last.id)}')">${st==="done"?t("again"):t("print")}</button>`; }
   }
-  if(!busy && calibrating()){
-    $("state").textContent=S.optics ? t("calibration")+" · "+t(S.optics) : t(S.fit==="screen"?"fitScreen":"fitActive");
-    btns=S.optics ? stopButton : ""; meta=""; big="—"; p=0;
+  setText($("context"),context);setText($("state"),title);
+  setText($("meta"),meta);setText($("notice"),notice);
+  setHTML($("heroBtns"),btns);
+  const locked=projectorBusy() || calibrating();
+  if($("files")._locked!==locked){
+    $("files")._locked=locked;
+    document.querySelectorAll("#files button").forEach(b=>b.disabled=locked||!!b.dataset.bad);
   }
-  $("arc").style.strokeDashoffset = 326.7*(1-p);
-  $("ringBig").textContent=big; $("ringSub").textContent=sub;
-  $("meta").innerHTML=meta;
-  if($("heroBtns").innerHTML!==btns) $("heroBtns").innerHTML=btns;
-  document.querySelectorAll("#files button.go").forEach(b=>b.disabled=busy||calibrating()||!!b.dataset.bad);
-  $("mOn").disabled=busy||calibrating();
-  document.querySelectorAll("#rpmSet,#mOff,#warmN,.prof input,.prof select,#pSave").forEach(c=>c.disabled=!!S.optics);
+  $("mOn").disabled=locked||!S.esp||!$("rpmSet").validity.valid;
+  $("mOff").disabled=locked||!S.esp;
+  for(const c of document.querySelectorAll("#rpmSet,#warmN,.prof input,.prof select,#pSave")){
+    c.disabled=locked || (c.closest(".prof") && !PROF);
+  }
   if($("sheet").classList.contains("open")) updatePrintButton();
   drawFit();
-  renderHist();
-  if(document.activeElement!==$("warmN")) $("warmN").value=S.settings.warmup_min;
+  if(tab==="log") renderHist();
+  if(document.activeElement!==$("warmN") && !savingWarm) $("warmN").value=settings.warmup_min;
   drawExposure();
-  $("foot").textContent=`Raspberry Pi ${S.version}`+(S.esp_version?` · ESP32 ${S.esp_version}`:"");
+  setText($("foot"),"Raspberry Pi "+(S.version||"")+(S.esp_version?" · ESP32 "+S.esp_version:""));
 }
-const esc = s => String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-
+$("heroBtns").onclick=async e=>{
+  const b=e.target.closest("[data-act]");
+  if(!b||!S||b.disabled) return;
+  switch(b.dataset.act){
+    case "stop": await send("/api/stop");break;
+    case "decline": await send("/api/request/cancel");break;
+    case "prepare": openSheet(b.dataset.id);break;
+    case "fit": showTab("projector");break;
+    case "motorOff": await send("/api/motor",{on:false});break;
+    case "result":
+      b.disabled=true;
+      try{
+        const r=await api("/api/result",{result:b.dataset.result,n:+b.dataset.n});
+        toast(r.ok?t("exposureFeedback")+" "+fixed(100+r.factor_pct)+"%":t("feedbackAlready"));
+      }catch{toast(t("disconnected"));}
+      b.disabled=false;
+      break;
+  }
+};
+let fileCount=30, filesRequest=0, logEntries=null, logCount=20, logVersion=0, loadingLog=false;
 function renderFiles(){
-  const box=$("files");
-  if(!FILES.length){ box.innerHTML=`<div class="empty">${t("empty")}</div>`; return; }
-  box.innerHTML=FILES.map(f=>{
-    const n=encodeURIComponent(f.id);
-    const d=[f.width&&`${f.width}×${f.height}`, f.frames&&`${f.frames} ${t("frames")}`, f.fps&&`${+f.fps.toFixed(2)} fps`].filter(Boolean).join(" · ");
-    const r=f.rpm?`${f.rpm.toFixed(2)} ${t("rpm")} · ${t("rev")} ${f.rev_s.toFixed(1)} s · ${fmtMB(f.size)}`:fmtMB(f.size);
-    const usb=f.source==="usb", spin=f.format==="spin";
-    const plan=f.plan_revs?`${t("planShort")} ${f.plan_revs.toFixed(2)} ${t("tshort")} · ${fmtT(f.plan_revs*f.rev_s)}`+
-      (f.resin&&f.resin.name?` · ${t("resin")} ${esc(f.resin.name)}`:""):"";
-    const warn=[f.other_printer&&t("otherPrinter"),...(f.warnings||[]).map(esc)].filter(Boolean).join(" · ");
-    return `<div class="file${S&&S.settings.last_id===f.id?" sel":""}">
-      <img${f.preview?' class="pv"':""} src="/api/thumb?id=${n}&v=${f.size}" alt="" onerror="this.style.visibility='hidden'">
-      <div class="t"><div class="n" title="${esc(f.title||"")}">${esc(f.name)}${spin?`<span class="badge alt">.spin</span>`:""}${usb?`<span class="badge">${t("usb")}</span>`:""}${f.reversed?`<span class="badge warn" title="${esc(t("reversedLong"))}">↺ ${t("reversed")}</span>`:""}</div>
-        ${f.error?`<div class="e">${t("bad")}: ${esc(f.error)}</div>`:`<div class="d">${d}</div><div class="d">${r}</div>`}
-        ${plan?`<div class="d">${plan}</div>`:""}${warn?`<div class="w">${warn}</div>`:""}</div>
-      <button class="go" onclick="openSheet('${n}')"${f.error||!f.rpm?" data-bad=1 disabled":""}>${t("print")}</button>
-      ${usb?"":`<button class="ghost" onclick="delFile('${n}')" aria-label="delete">✕</button>`}</div>`;
+  const box=$("files"), query=$("query").value.toLocaleLowerCase().trim();
+  $("source").parentElement.classList.toggle("filtered",!!$("source").value);
+  $("source").title=$("source").selectedOptions[0].textContent;
+  const subset=FILES.filter(f=>(!$("source").value||$("source").value===f.source) &&
+    (!query||[f.name,f.resin?.name,f.title].some(v=>typeof v==="string"&&v.toLocaleLowerCase().includes(query))));
+  $("headings").hidden=!subset.length;
+  $("moreFiles").hidden=subset.length<=fileCount;
+  if(!subset.length){
+    box.innerHTML=FILES.length?
+      `<div class="empty"><b>${t("noMatches")}</b><button class="rose" data-clear>${t("clear")}</button></div>`:
+      `<div class="empty"><b>${t("empty")}</b>${t("emptyHint")}</div>`;
+    return;
+  }
+  box.innerHTML=subset.slice(0,fileCount).map(f=>{
+    const n=encodeURIComponent(f.id), usb=f.source==="usb", valid=f.rpm&&!f.error;
+    const details=[f.resin?.name,f.frames&&f.frames+" "+t("frames")].filter(Boolean).map(esc).join(" · ");
+    const desc=details+(f.width?'<span class="resolution">'+(details?" · ":"")+esc(f.width)+"×"+esc(f.height)+'</span>':"");
+    const warn=[f.other_printer&&t("otherPrinter"),f.reversed&&t("reversed"),...(f.warnings||[])].filter(Boolean).map(esc).join(" · ");
+    const time=f.suggested?.time_s?fmtT(f.suggested.time_s):f.plan_revs && f.rev_s?fmtT(f.plan_revs*f.rev_s):"—";
+    const speed=f.rpm?fixed(f.suggested?.rpm||f.rpm)+" "+t("rpm"):"—";
+    const thumb=valid?`<img loading="lazy" class="${f.preview?"pv":""}" src="/api/thumb?id=${n}&v=${f.size}" alt="" onerror="this.hidden=true">`:"";
+    return `<div class="file">
+      <button class="file-main go" data-id="${esc(n)}" ${valid?"":"data-bad=1 disabled"}>
+        <span class="item"><span class="pic">${icon(f.format==="spin"?"cube":"video")}${thumb}</span>
+        <span class="t"><span class="n" title="${esc(f.name)}">${esc(f.name)}</span>
+        <span class="d">${usb?'<span class="badge">USB</span>':""}${desc}</span>
+        ${valid?`<span class="mobile-data">${[time!=="—"&&time,speed,fmtMB(f.size)].filter(Boolean).join(" · ")}</span>`:
+          `<span class="e">${esc(f.error||t("bad"))}</span>`}
+        ${warn?`<span class="w">${warn}</span>`:""}</span></span>
+        <span class="metric">${time}</span><span class="metric">${speed}</span><span class="size">${fmtMB(f.size)}</span>${icon("next","next")}
+      </button>
+      ${usb?'<span style="width:40px"></span>':`<button class="subtle remove" data-id="${esc(n)}" aria-label="${t("remove")} ${esc(f.name)}" title="${t("remove")}">${icon("trash")}</button>`}
+    </div>`;
   }).join("");
+  box._locked=undefined;
 }
+$("query").oninput=$("source").onchange=()=>{fileCount=30;renderFiles();render();};
+$("moreFiles").onclick=()=>{fileCount+=30;renderFiles();render();};
+$("files").onclick=async e=>{
+  const b=e.target.closest("button");
+  if(!b||b.disabled) return;
+  if(b.hasAttribute("data-clear")){
+    $("query").value=$("source").value="";$("query").oninput();return;
+  }
+  if(b.hasAttribute("data-reload")) return loadFiles();
+  const n=b.dataset.id;
+  if(b.classList.contains("go")) return openSheet(n);
+  const f=FILES.find(f=>f.id===decodeURIComponent(n));
+  if(!f || f.source==="usb" || projectorBusy() || !confirm(t("del")+"\n"+f.name)) return;
+  try{
+    b.disabled=true;
+    const r=await api("/api/files?id="+n,null,"DELETE");
+    if(!r.ok) toast(t("failedDelete"));
+    await loadFiles();
+  } catch{toast(t("disconnected"));} finally{b.disabled=false;}
+};
 async function loadFiles(){
-  const session=live, files=await api("/api/files");
-  if(!session || live!==session || !Array.isArray(files)) return;
-  FILES=files; renderFiles(); render();
+  const session=live, request=++filesRequest;
+  try{
+    const files=await api("/api/files?view=panel");
+    if(!session || live!==session || request!==filesRequest) return;
+    if(!Array.isArray(files)) throw new Error();
+    FILES=files;filesReady=true;
+    renderFiles();render();
+  }catch{
+    if(session!==live||request!==filesRequest) return;
+    if(filesReady){toast(t("loadingFiles"));return;}
+    $("files").innerHTML=`<div class="empty">${t("loadingFiles")} <button class="rose" data-reload>${t("retry")}</button></div>`;
+  }
 }
 
-// upload with progress
-function upload(file){
-  if(!serviceOn || !S) return;
-  const bar=$("bar"), bi=$("barI"); bar.style.display="block"; bi.style.width="0";
-  const x=new XMLHttpRequest(); const t0=Date.now();
-  x.open("PUT","/api/files/"+encodeURIComponent(file.name));
-  x.upload.onprogress=e=>{ if(e.lengthComputable){ bi.style.width=(100*e.loaded/e.total)+"%";
-    const mbps=e.loaded/1048576/Math.max(.1,(Date.now()-t0)/1000);
-    document.querySelector("#drop span").textContent=`${t("uploading")} ${Math.round(100*e.loaded/e.total)}% · ${mbps.toFixed(1)} MB/s`; } };
-  x.onload=()=>{ bar.style.display="none"; document.querySelector("#drop span").textContent=t("drop2");
-    try{ const r=JSON.parse(x.responseText); if(r.ok){ toast(t("uploaded")+": "+r.name); loadFiles(); } else toast(r.error); }catch(e){ toast("upload failed"); } };
-  x.onerror=()=>{ bar.style.display="none"; toast("upload failed"); };
-  x.send(file);
+// Queue uploads to avoid overlapping writes and progress reports on a serial link.
+let uploading=false,uploadQueue=[];
+function uploadFile(file){
+  return new Promise(resolve=>{
+    const x=new XMLHttpRequest();
+    $("bar").hidden=false;
+    const progress=p=>{
+      $("barI").style.width=p+"%";
+      $("uploadName").textContent=file.name+" · "+p+"%";
+    };
+    x.open("PUT","/api/files/"+encodeURIComponent(file.name));
+    progress(0);
+    x.upload.onprogress=e=>{if(e.lengthComputable) progress(Math.round(e.loaded*100/e.total));};
+    x.onload=()=>{
+      try{resolve(JSON.parse(x.responseText));}catch{resolve(null);}
+    };
+    x.onerror=x.onabort=()=>resolve(null);
+    x.send(file);
+  });
 }
-const drop=$("drop");
-["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over");}));
-["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove("over");}));
-drop.addEventListener("drop",e=>{ [...e.dataTransfer.files].forEach(upload); });
-$("pick").addEventListener("change",e=>{ [...e.target.files].forEach(upload); e.target.value=""; });
+async function enqueue(files){
+  if(!S || !serviceOn) return;
+  uploadQueue.push(...files);
+  if(uploading) return;
+  const session=live;
+  uploading=true;
+  const errors=[];
+  let done=0;
+  try{
+    while(uploadQueue.length && session===live){
+      const file=uploadQueue.shift();
+      const response=await uploadFile(file);
+      if(response?.ok) done++;
+      else errors.push(file.name+" · "+(response?.error||t("failedUpload")));
+    }
+    if(session!==live) return;
+    if(errors.length) toast(errors[0]);
+    else if(done) toast(t("uploaded")+" · "+done);
+    if(done) { $("query").value=$("source").value=""; await loadFiles(); }
+  }finally{uploading=false;uploadQueue=[];$("bar").hidden=true;}
+}
+let hoverDepth=0;
+const drop=$("library");
+drop.addEventListener("dragenter",e=>{e.preventDefault();hoverDepth++;drop.classList.add("over");});
+drop.addEventListener("dragover",e=>e.preventDefault());
+drop.addEventListener("dragleave",()=>{if(--hoverDepth<=0) drop.classList.remove("over");});
+drop.addEventListener("drop",e=>{
+  e.preventDefault();hoverDepth=0;drop.classList.remove("over");enqueue(e.dataTransfer.files);
+});
+$("pick").onchange=e=>{enqueue(e.target.files);e.target.value="";};
 
-async function delFile(n){ const id=decodeURIComponent(n); if(!confirm(t("del")+"\n"+id.slice(4))) return; await api("/api/files?id="+n,null,"DELETE"); loadFiles(); }
-
-// Print setup. Only the latest complete plan can be sent to the printer.
-const percent=n=>Math.round(10000*n)/100;
-const sec=n=>Number(n.toFixed(2)).toLocaleString(lang)+" "+t("seconds");
-let turnsManual=false, planVersion=0, planReady=false, submitting=false, sheetTrigger=null;
-function openSheet(n){
-  if(calibrating()) return;
-  sel=decodeURIComponent(n);
-  const f=FILES.find(x=>x.id===sel);
-  if(!f || f.error || !f.rpm) return;
+async function loadLog(){
+  if(!S||!live) return;
+  const session=live, request=++logVersion;
+  loadingLog=true;
+  try{
+    const data=await api("/api/history?view=panel");
+    if(session!==live || request!==logVersion || !Array.isArray(data.prints)) return;
+    logEntries=data.prints;
+  }catch{if(session===live) toast(t("disconnected"));}
+  finally{if(request===logVersion){loadingLog=false;renderHist();}}
+}
+function logRows(){
+  const list=new Map();
+  for(const entry of [...(logEntries||[]),...(S?.history||[])]){
+    const key=entry.n??entry.t;
+    if(entry.id || entry.time_s!=null || list.has(key)) list.set(key,{...list.get(key),...entry});
+  }
+  return Array.from(list.values()).reverse();
+}
+function renderHist(){
+  if(!S || tab!=="log") return;
+  const records=logRows();
+  $("moreLog").hidden=records.length<=logCount;
+  const locked=projectorBusy()||calibrating();
+  const marker=[lang,logCount,filesRequest,filesReady,locked,records.length,records[0]?.n,records[0]?.result,loadingLog].join("/");
+  if($("hist")._render===marker) return;
+  $("hist")._render=marker;
+  const byId=new Map(FILES.map(f=>[f.id,f]));
+  const html=records.slice(0,logCount).map((e,i)=>{
+    const f=byId.get(e.id), verdict=["under","ok","over"].includes(e.result)?e.result:"";
+    const reason=!filesReady?"loading":!f||f.error?"missingJob":!e.revision||!e.setup||e.delay_s==null||!e.rpm||S.engine!=="angle"?"oldJob":
+      f.revision!==e.revision?"changedJob":"";
+    const date=String(e.t||"").replace(/^(\d{4})-(\d\d)-(\d\d)/,"$3.$2.$1");
+    return `<div class="logrow">
+      <div class="t"><div class="when">${esc(date)} · #${esc(e.n)}</div><span class="n" title="${esc(e.file)}">${esc(e.file)}</span></div>
+      <div class="settings">${esc(e.revs)} ${t("tshort")} · ${fmtT(e.time_s)} · ${fixed(e.rpm)} ${t("rpm")}
+        <span class="d">${e.resin?.name?esc(e.resin.name)+" · ":""}${fixed(percent(e.factor*(e.resin_factor||1)))}%</span></div>
+      <span class="result ${verdict}">${t(verdict||"readOnly")}</span>
+      ${reason?`<span class="unavailable">${t(reason)}</span>`:
+        `<button class="ghost" data-index="${i}" ${locked?"disabled":""}>${t("restore")}</button>`}
+    </div>`;
+  }).join("");
+  setHTML($("hist"),html||`<div class="empty">${t(loadingLog?"loading":"noHist")}</div>`);
+}
+$("moreLog").onclick=()=>{logCount+=20;renderHist();};
+$("hist").onclick=e=>{
+  const b=e.target.closest("button[data-index]");
+  if(!b||b.disabled) return;
+  const h=logRows()[Number(b.dataset.index)];
+  if(h) openSheet(encodeURIComponent(h.id),h);
+};
+// Plan a job, then submit exactly the visible settings. The controller checks
+// the file, geometry and exposure again at the moment it acquires the motor.
+let turnsManual=false, speedManual=false, planVersion=0, planReady=false, submitting=false;
+let sheetTrigger=null, prepared=null, original=null, restored=null, recalc, pendingPlan;
+const sheet=$("sheet");
+function openSheet(n,h=null){
+  if(!S || projectorBusy() || calibrating() || submitting) return;
+  const f=FILES.find(x=>x.id===decodeURIComponent(n));
+  if(!f || f.error || !f.rpm){toast(t("stale"));loadFiles();return;}
+  sel=f.id;
+  original=f;
+  restored=h;
   $("toast").classList.remove("show");
   $("shName").textContent=f.name;
-  $("shPv").style.display=f.preview?"":"none";
+  $("shPv").hidden=!f.preview;
+  $("shPv").onerror=()=>{$("shPv").hidden=true;};
   if(f.preview) $("shPv").src="/api/thumb?id="+n+"&v="+f.size;
-  $("shMeta").textContent=f.frames+" "+t("frames")+" · "+(+f.fps.toFixed(2))+" fps";
-  $("shFactor").value=percent(S?.settings.factor??1);
+  $("shMeta").textContent=[f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" fps"].filter(Boolean).join(" · ");
+  $("shPlan").textContent=f.plan_revs?
+    t("planOf")+" · "+sec(f.plan_revs*f.rev_s)+(f.tolerance_pct?" · "+t("tol")+" ±"+fixed(f.tolerance_pct)+"%":""):t("noPlan");
+  $("fromLog").textContent=h?t("fromLog")+" #"+h.n+" · "+h.t:"";
+  $("shFactor").value=percent(h?.factor??S.settings.factor??1);
   $("shFactor").parentElement.hidden=!f.plan_revs;
-  $("shPlan").textContent=f.plan_revs ?
-    t("planOf")+" · "+sec(f.plan_revs*f.rev_s)+(f.tolerance_pct?" · "+t("tol")+" ±"+f.tolerance_pct.toFixed(1)+"%":"") :
-    t("noPlan");
-  $("delay").value=S?.settings.delay_s??3;
-  $("revs").value=+(f.revs||1).toFixed(2);
+  $("delay").value=h?.delay_s??S.settings.delay_s??3;
+  $("revs").value=f.revs||1;
   $("revs").parentElement.hidden=f.format==="spin";
-  turnsManual=false;
+  $("shTurns").value=h?.revs??S.settings.default_revs??1;
+  $("shRpm").value=h?.rpm??f.rpm;
+  $("speedField").hidden=S.engine!=="angle"||!f.revision;
+  $("autoTurns").hidden=!f.plan_revs;
+  turnsManual=!!h||!f.plan_revs;
+  speedManual=!!h;
   sheetTrigger=document.activeElement;
-  $("sheet").classList.add("open");
+  document.querySelector(".wrap").inert=true;
+  sheet.hidden=false;sheet.classList.add("open");
+  sheet.querySelector(".box").scrollTop=0;
   $("shBack").focus({preventScroll:true});
   updatePlan();
 }
 function updatePrintButton(){
-  $("shGo").disabled=!planReady || submitting || calibrating() || !S || S.state==="wait" || S.state==="print" ||
-    S.hdmi===false || !$("delay").validity.valid;
+  const blocked=!S?t("disconnected"):calibrating()||projectorBusy()?t("busy"):
+    S.hdmi===false?t("hdmi"):!S.esp?t("noEsp"):!S.projector?t("fitUnavailable"):"";
+  setText($("blockReason"),blocked);
+  $("shGo").disabled=!planReady || submitting || !!blocked || !$("delay").validity.valid;
 }
-async function updatePlan(){
-  const version=++planVersion;
-  planReady=false;
+function stopPlan(){
+  ++planVersion;
+  planReady=false;prepared=null;
+  clearTimeout(recalc);
+  pendingPlan?.abort();pendingPlan=null;
+}
+function updatePlan(defer=false){
+  stopPlan();
   updatePrintButton();
-  const f=FILES.find(x=>x.id===sel);
-  if(!f || !$("shFactor").validity.valid || (turnsManual && !$("shTurns").validity.valid) ||
+  $("autoTurns").setAttribute("aria-pressed",!turnsManual);
+  $("autoRpm").setAttribute("aria-pressed",!speedManual);
+  const version=planVersion, f=original;
+  if(!f || (f.plan_revs && !$("shFactor").validity.valid) ||
+     (turnsManual && !$("shTurns").validity.valid) || (speedManual && !$("shRpm").validity.valid) ||
      (f.format!=="spin" && !$("revs").validity.valid)){
     $("shSum").textContent=t("invalid");
     return;
   }
   const body={id:sel,factor:+$("shFactor").value/100};
   if(turnsManual) body.revs=+$("shTurns").value;
-  if(f.format!=="spin" && Math.abs(+$("revs").value-(f.revs||1))>0.005) body.video_revs=+$("revs").value;
+  if(speedManual) body.rpm=+$("shRpm").value;
+  if(f.format!=="spin" && Math.abs(+$("revs").value-(f.revs||1))>1e-8) body.video_revs=+$("revs").value;
   $("shSum").textContent=t("calculating");
+  if(defer) recalc=setTimeout(()=>calculate(version,f,body),170);
+  else calculate(version,f,body);
+}
+async function calculate(version,f,body){
+  const request=pendingPlan=new AbortController();
+  const timeout=setTimeout(()=>request.abort(),10000);
   try{
-    const p=await api("/api/plan",body);
+    const p=await api("/api/plan",body,"POST",request.signal);
     if(version!==planVersion) return;
     if(p.error || !(p.time_s>0 && p.rpm>0 && p.revs>=1)) throw new Error(p.error||t("planFailed"));
+    if(f.revision && (body.video_revs==null?f.revision!==p.revision:f.revision.split(":")[0]!==p.revision?.split(":")[0]))
+      throw new Error(t("stale"));
+    if(speedManual && (!p.plan_id || Math.abs(p.rpm-body.rpm)>1e-6)) throw new Error(t("stale"));
+    if(restored && (restored.revision!==p.revision || JSON.stringify(restored.setup)!==JSON.stringify(p.setup) ||
+      (restored.resin_factor??1)!==(p.resin_factor??1))) throw new Error(t("changedSetup"));
     if(!turnsManual) $("shTurns").value=p.revs;
-    let h=t("exposure")+" <b>"+sec(p.time_s)+"</b><br>"+p.revs+" "+t("tshort")+" · "+p.rpm.toFixed(2)+" "+t("rpm");
-    if(p.plan_revs && p.resin_factor && p.resin_factor!==1) h+="<br>"+t("resinFactor")+" "+percent(p.resin_factor)+"%";
-    if(p.dose_dev_pct!=null) h+=" · "+t("dose")+" "+(p.dose_dev_pct>=0?"+":"")+p.dose_dev_pct.toFixed(1)+"%";
-    const warn=msg=>{ h+='<div class="w">'+esc(msg)+'</div>'; };
-    if(p.dose_dev_pct!=null && Math.abs(p.dose_dev_pct)>(p.tolerance_pct||5)/2) warn(t("doseWarn"));
+    if(!speedManual) $("shRpm").value=Number(p.rpm.toFixed(4));
+    let html=`<div class="section-head"><b>${t("exposure")}</b><b>${sec(p.time_s)}</b></div>`;
+    html+=p.revs+" "+t("tshort")+" · "+fixed(p.rpm,4)+" "+t("rpm");
+    if(p.dose_dev_pct!=null){
+      const offset=p.dose_dev_pct;
+      if(Math.abs(offset)<.05) html+=" · "+t("validPlan");
+      else html+='<div class="d">'+t(offset>0?"above":"below")+" "+fixed(Math.abs(offset),1)+"%</div>";
+    }
+    if(p.plan_revs && p.resin_factor && p.resin_factor!==1) html+="<br>"+t("resinFactor")+" "+fixed(percent(p.resin_factor))+"%";
+    const warn=msg=>{html+='<span class="w">'+esc(msg)+'</span>';};
+    const delta=Math.abs(p.dose_dev_pct||0), tolerance=p.tolerance_pct||5;
+    if(delta>tolerance) warn(t("planLimit"));
+    else if(delta>tolerance/2) warn(t("doseWarn"));
     const tooFast=p.max_rpm!=null && p.rpm>p.max_rpm+1e-9;
-    if(tooFast) warn(t("rpmLimit")+" "+p.max_rpm.toFixed(2)+" "+t("rpm"));
+    if(p.rpm<1 || p.rpm>30) warn(t("autoLimit"));
+    else if(tooFast) warn(t("rpmLimit")+" "+fixed(p.max_rpm)+" "+t("rpm"));
     else if(!p.cadence_ok) warn(t("cadence"));
     if(p.vial_mismatch) warn(t("reslice"));
     if(p.reversed) warn(t("reversedLong"));
     if(p.other_printer) warn(t("otherPrinter"));
     (p.warnings||[]).forEach(warn);
-    $("shSum").innerHTML=h;
-    planReady=!tooFast && $("shTurns").validity.valid;
+    $("shSum").innerHTML=html;
+    prepared={...body,revs:p.revs,revision:p.revision,plan_id:p.plan_id};
+    planReady=!tooFast && p.rpm>=1 && p.rpm<=30 && $("shTurns").validity.valid;
     updatePrintButton();
   } catch(e){
-    if(version===planVersion) $("shSum").textContent=e.message||t("planFailed");
+    if(version===planVersion) $("shSum").textContent=request.signal.aborted?t("disconnected"):e.message||t("planFailed");
+  } finally{
+    clearTimeout(timeout);
+    if(pendingPlan===request) pendingPlan=null;
   }
 }
-$("shFactor").oninput=$("revs").oninput=updatePlan;
-$("shTurns").oninput=()=>{ turnsManual=true; updatePlan(); };
+$("shFactor").oninput=$("revs").oninput=()=>updatePlan(true);
+$("shTurns").oninput=()=>{turnsManual=true;updatePlan(true);};
+$("shRpm").oninput=()=>{speedManual=turnsManual=true;updatePlan(true);};
+$("autoTurns").onclick=()=>{turnsManual=!turnsManual;if(!turnsManual) speedManual=false;updatePlan();};
+$("autoRpm").onclick=()=>{speedManual=!speedManual;if(speedManual) turnsManual=true;updatePlan();};
 $("delay").oninput=updatePrintButton;
-function closeSheet(){
-  if(submitting) return;
-  ++planVersion;
-  $("sheet").classList.remove("open");
-  sheetTrigger?.focus({preventScroll:true});
-  sheetTrigger=null;
+function closeSheet(force=false){
+  if(submitting && !force) return;
+  stopPlan();
+  sheet.hidden=true;sheet.classList.remove("open");
+  document.querySelector(".wrap").inert=false;
+  if(sheetTrigger?.isConnected) sheetTrigger.focus({preventScroll:true});
+  else if(sheetTrigger) document.querySelector('[data-tab][aria-pressed="true"]').focus({preventScroll:true});
+  sheetTrigger=null;original=restored=sel=null;
 }
-$("shBack").onclick=closeSheet;
-$("sheet").onkeydown=e=>{ if(e.key==="Escape") closeSheet(); };
-$("sheet").onclick=e=>{ if(e.target.id==="sheet") closeSheet(); };
+$("shBack").onclick=()=>closeSheet();
+sheet.onkeydown=e=>{
+  if(e.key==="Escape") closeSheet();
+  if(e.key==="Tab"){
+    const items=[...sheet.querySelectorAll("button:enabled,input:enabled")].filter(b=>b.offsetWidth);
+    const target=e.shiftKey?items.at(-1):items[0];
+    if(document.activeElement===(e.shiftKey?items[0]:items.at(-1))){e.preventDefault();target?.focus();}
+  }
+};
+sheet.onclick=e=>{if(e.target===sheet) closeSheet();};
 $("shGo").onclick=async()=>{
-  if($("shGo").disabled) return;
-  const f=FILES.find(x=>x.id===sel);
-  if(!f) return;
-  const body={id:sel,revs:+$("shTurns").value,factor:+$("shFactor").value/100,delay_s:+$("delay").value,per_job:true};
-  const revs=+$("revs").value;
+  updatePrintButton();
+  if($("shGo").disabled || !prepared) return;
+  const {video_revs,...plan}=prepared, session=live;
+  const body={...plan,delay_s:+$("delay").value,per_job:true};
   submitting=true;
   updatePrintButton();
-  const controls=$("sheet").querySelectorAll("input,#shBack");
-  controls.forEach(control=>control.disabled=true);
+  const controls=sheet.querySelectorAll("input,button:not(#shGo)");
+  controls.forEach(c=>c.disabled=true);
   try{
-    if(f.format!=="spin" && Math.abs(revs-(f.revs||1))>0.005){
-      const updated=await api("/api/revs",{id:sel,revs});
-      if(!updated.ok) throw new Error(updated.error||t("invalid"));
+    if(video_revs!=null){
+      const updated=await api("/api/revs",{id:sel,revs:video_revs});
+      if(!updated.ok) throw new Error(message(updated));
       await loadFiles();
     }
-    if(calibrating()) throw new Error(t("busy"));
+    if(!live || live!==session || !S) throw new Error(t("disconnected"));
+    if(calibrating() || projectorBusy()) throw new Error(t("busy"));
     const r=await api("/api/print",body);
-    if(!r.ok) throw new Error(r.error==="busy"?t("busy"):r.error);
-    $("sheet").classList.remove("open");
+    if(!r.ok) throw new Error(message(r));
+    if(live===session){
+      closeSheet(true);
+      if(S && !["wait","print"].includes(S.state)) {S.state="wait";render();}
+    }
   } catch(e){
-    $("shSum").textContent=e.message||t("disconnected");
+    if(live===session){
+      stopPlan();
+      $("shSum").textContent=e.message||t("disconnected");
+    }
   } finally{
     submitting=false;
-    controls.forEach(control=>control.disabled=false);
+    controls.forEach(c=>c.disabled=false);
     updatePrintButton();
   }
 };
-async function stopPrint(){ await api("/api/stop",{}); }
-async function sendResult(r){
-  const x=await api("/api/result",{result:r});
-  if(x.ok) toast(t("exposureFeedback")+" "+(100+x.factor_pct).toFixed(1)+"%");
-}
-function renderHist(){
-  const h=(S.history||[]).slice().reverse();
-  $("hist").innerHTML = h.length ? h.map(e=>`<div><b>${esc(e.file)}</b><span>${e.revs}${e.plan_revs?" / "+(+e.plan_revs).toFixed(2):""} ${t("tshort")} · ${fmtT(e.time_s)} · ${percent(e.factor*(e.resin_factor||1))}%`+
-    `${e.resin&&e.resin.name?" · "+esc(e.resin.name):""}${e.reversed?" · ↺":""} · ${e.result?t(e.result):"—"}</span></div>`).join("") : `<div>${t("noHist")}</div>`;
-}
 // printer profile (GET/POST /api/printer)
-let PROF=null;
+let PROF=null, savingWarm=false;
 const PF={pIrr:"irradiance_mw_cm2",pContrast:"contrast",pDiam:"vial_diameter_mm",pWall:"vial_wall_mm",pN:"vial_n",pGear:"motor_gear"};
 function renderProfile(){
   const p=PROF; if(!p) return;
@@ -742,16 +1539,24 @@ function renderProfile(){
 async function loadProfile(){
   try{
     const session=live, profile=await api("/api/printer");
-    if(session && live===session && profile.projector){ PROF=profile; renderProfile(); }
-  }catch(e){}
+    if(session && live===session && profile.projector){ PROF=profile; renderProfile();render(); }
+  }catch{if(S) $("profId").textContent=t("failedProfile");}
 }
 $("pSave").onclick=async()=>{
+  if(!PROF || !S) return;
+  for(const field of document.querySelectorAll(".prof input,.prof select")) if(!field.reportValidity()) return;
   const b={name:$("pName").value.trim(),motor_dir:$("pDir").value};
   Object.entries(PF).forEach(([id,k])=>{ const x=$(id).value.trim(); b[k]=x===""?null:+x; });
-  const r=await api("/api/printer",b);
-  if(r.ok){ PROF=r.printer; document.activeElement.blur(); renderProfile(); loadFiles(); toast(t("saved")); } else toast(r.error);
+  const r=await send("/api/printer",b);
+  if(r.ok){ PROF=r.printer; document.activeElement.blur(); renderProfile(); loadFiles(); toast(t("saved")); }
 };
-$("warmN").onchange=()=>{ if(!S?.optics) return api("/api/settings",{warmup_min:+$("warmN").value}); };
+$("warmN").onchange=async()=>{
+  if(projectorBusy() || !S || !$("warmN").reportValidity()) return;
+  savingWarm=true;
+  const r=await send("/api/settings",{warmup_min:+$("warmN").value});
+  if(r.ok && S && r.settings) S.settings.warmup_min=r.settings.warmup_min;
+  savingWarm=false;
+};
 const expN=$("expN"), expRange=$("expRange");
 const projectorBusy=()=>!S || S.state==="print" || S.state==="wait" || S.request?.state==="waiting_confirm" ||
   S.firmware?.state==="flashing" || S.update?.state==="updating";
@@ -778,7 +1583,7 @@ expN.onchange=expRange.onchange=async()=>{
     nextExposure=null;
     try{
       const r=await api("/api/settings",{factor});
-      if(r.ok && r.settings) S.settings.factor=r.settings.factor;
+      if(r.ok && r.settings && S) S.settings.factor=r.settings.factor;
       else toast(r.error==="busy"?t("busy"):r.error||t("invalid"));
     } catch { toast(t("disconnected")); }
   }
@@ -787,9 +1592,9 @@ expN.onchange=expRange.onchange=async()=>{
 };
 
 // motor + projector
-$("mOn").onclick=async()=>{ const r=await api("/api/motor",{on:true,rpm:+$("rpmSet").value}); if(!r.ok) toast(t("busy")); };
-$("mOff").onclick=async()=>{ const r=await api("/api/motor",{on:false}); if(!r.ok) toast(t("busy")); };
-async function cancelRequest(){ await api("/api/request/cancel",{}); }
+$("rpmSet").oninput=render;
+$("mOn").onclick=()=>send("/api/motor",{on:true,rpm:+$("rpmSet").value});
+$("mOff").onclick=()=>send("/api/motor",{on:false});
 
 // Drag locally. Keep a single preview in flight so replies cannot reorder the edges.
 let fit=null, fitAction="", fitError="", fitTimer, fitPreview=null, fitGraceUntil=0, drag=null;
@@ -938,8 +1743,9 @@ $("fitStage").onpointermove=e=>{
 $("fitStage").onlostpointercapture=()=>{ drag=null; };
 function applyTheme(){
   const light=document.documentElement.dataset.theme==="light";
-  $("theme").textContent = light ? (lang==="ru"?"Тёмная":"Dark") : (lang==="ru"?"Светлая":"Light");
-  document.querySelector('meta[name="theme-color"]').content = light ? "#f6f4f0" : "#0a080b";
+  $("theme").title=t(light?"darkMode":"lightMode");
+  $("theme").setAttribute("aria-label",$("theme").title);
+  document.querySelector('meta[name="theme-color"]').content = light ? "#f7f8fa" : "#0e1115";
 }
 $("theme").onclick=()=>{ const th=document.documentElement.dataset.theme==="light"?"dark":"light";
   document.documentElement.dataset.theme=th; try{localStorage.setItem("spinprinter-theme",th);}catch(e){} applyTheme(); };
@@ -952,18 +1758,19 @@ function showPrinter(visible){
   for(const id of ["printer","cEsp","cProj","cMotor"]) $(id).hidden=!visible;
   if(visible) return;
   S=PROF=sel=null;
-  FILES=[];
+  FILES=[];filesReady=false;
+  logEntries=null;logVersion++;filesRequest++;loadingLog=false;
+  $("hist")._render=null;
   $("files").replaceChildren();
   $("profId").textContent="";
   document.querySelectorAll(".prof input").forEach(field=>field.value="");
-  ++planVersion;
-  $("sheet").classList.remove("open");
+  closeSheet(true);
   clearTimeout(fitTimer);
   fit=drag=fitTimer=nextExposure=null;
 }
 function connect(){
   if(!serviceOn || live) return;
-  const es=live=new EventSource("/api/events");
+  const es=live=new EventSource("/api/events?view=panel");
   es.onmessage=e=>{
     if(es!==live) return;
     const prev=S?.state;
@@ -971,8 +1778,11 @@ function connect(){
     syncFitStatus();
     render();
     showPrinter(true);
-    if(!prev) drawWifi();
-    if(prev && prev!==S.state) loadFiles().catch(()=>{});
+    if(!prev) { drawWifi(); if(tab==="log") loadLog(); }
+    if(prev && prev!==S.state && !["wait","print"].includes(S.state)){
+      loadFiles();
+      if(tab==="log") loadLog();
+    }
   };
   es.onerror=()=>{
     if(es!==live) return;
@@ -1006,6 +1816,8 @@ function drawWifi(){
   const ap=wifi?.ap, state=wifi?.state;
   const connected=state==="connected", joining=posting || state==="joining";
   $("wifi").hidden=!ap && !interrupted;
+  $("reconnect").hidden=!!S || !$("wifi").hidden;
+  if(!$("reconnect").hidden) setText($("reconnect"),t(serviceOn&&!live?"disconnected":"connecting"));
   if($("wifi").hidden) return;
   const title=connected?"wifiConnected":interrupted?"wifiLost":posting?"wifiSending":joining?"wifiJoining":"wifiTitle";
   wifiText("wifiTitle",title);

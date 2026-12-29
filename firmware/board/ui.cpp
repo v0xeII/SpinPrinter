@@ -1,5 +1,5 @@
-// Arduino builds with -Os (small code). The drawing code is the hot path, so this file is
-// compiled for speed instead.
+// Keep the graphics primitives and render loop fast. On the board, compile
+// the event handlers and menus for size to leave room in both OTA slots.
 #pragma GCC optimize("O2")
 // Printer UI. Everything on the screen is drawn here, every frame.
 //
@@ -40,6 +40,10 @@ static const char BUILD_TAG[] = "SPINBUILD " SPIN_BUILD;
 #include "symbols.h"
 
 using namespace pal;
+
+#ifdef ARDUINO
+#pragma GCC optimize("Os")
+#endif
 
 // ================================================================ animation helpers
 struct Ease {  // exponential approach: smooth, never overshoots
@@ -1845,6 +1849,10 @@ static void fillTriangle(Canvas& c, const float* px, const float* py, float rr, 
     return (in ? -1.f : 1.f) * fsqrt(d) - rr;
   });
 }
+
+#ifdef ARDUINO
+#pragma GCC optimize("O2")
+#endif
 
 // ================================================================ logo + main page
 // The SpinSlicer icon, from the numbers in assets/spinslicer.svg (a 256-unit tile): a pink tile
