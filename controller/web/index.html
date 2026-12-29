@@ -486,7 +486,7 @@ body:has(.sheet.open){overflow:hidden}
         <h1 id="state" role="status" tabindex="-1"></h1>
         <div id="progress" hidden>
           <div class="metric-row">
-            <dl><dt data-i="left"></dt><dd id="leftTime"></dd></dl>
+            <dl><dt id="remainingLabel" data-i="left"></dt><dd id="leftTime"></dd></dl>
             <dl><dt data-i="complete"></dt><dd id="fraction"></dd></dl>
             <dl><dt data-i="turns"></dt><dd id="turn"></dd></dl>
             <dl><dt data-i="speedOnly"></dt><dd id="speedNow"></dd></dl>
@@ -808,6 +808,8 @@ const I18N = {
     "over": "Пересвет",
     "sWait": "Подготовка",
     "wspin": "Разгон мотора",
+    "wframes": "Подготовка кадров",
+    "decoded": "Кадры",
     "wwarm": "Прогрев проектора",
     "wdark": "Пауза до засветки",
     "planOf": "По расчёту",
@@ -1036,6 +1038,8 @@ const I18N = {
     "over": "Over",
     "sWait": "Getting ready",
     "wspin": "Spinning up",
+    "wframes": "Preparing frames",
+    "decoded": "Frames",
     "wwarm": "Projector warm-up",
     "wdark": "Before exposure",
     "planOf": "Planned exposure",
@@ -1242,16 +1246,20 @@ function render(){
     title=t("sWait");
     btns=stop;
   } else if(active){
-    const wait=st==="wait", progress=wait?0:Math.min(1,Math.max(0,j.progress||0));
+    const wait=st==="wait", decoding=wait && S.wait?.[1]==="frames" && j.frames_per_rev>0;
+    const progress=Math.min(1,Math.max(0,decoding?(j.decoded_frames||0)/j.frames_per_rev:wait?0:j.progress||0));
     const pct=Math.min(progress===1?100:99,Math.floor(progress*100));
     context=wait?(S.wait?t("w"+S.wait[1]):t("sWait")):t("sPrint");
     title=j.file;
-    setText($("leftTime"),fmtT(wait && S.wait?S.wait[0]:j.left_s));
+    setText($("remainingLabel"),t(decoding?"decoded":"left"));
+    setText($("leftTime"),decoding?(j.decoded_frames||0)+" / "+j.frames_per_rev:fmtT(wait && S.wait?S.wait[0]:j.left_s));
     setText($("fraction"),pct+"%");
+    $("turn").parentElement.hidden=!!decoding;
     setText($("turn"),(wait?0:Math.max(1,j.turn||0))+" / "+j.revs);
-    setText($("speedNow"),fixed(j.rpm)+" "+t("rpm"));
+    setText($("speedNow"),fixed(wait && S.motor_rpm!=null?S.motor_rpm:j.rpm)+" "+t("rpm"));
+    $("track").setAttribute("aria-label",t(decoding?"wframes":"complete"));
     $("track").setAttribute("aria-valuenow",pct);
-    $("track").style.setProperty("--period",j.revs>1 && j.revs<=30?100/j.revs+"%":"102%");
+    $("track").style.setProperty("--period",!decoding && j.revs>1 && j.revs<=30?100/j.revs+"%":"102%");
     $("track").firstElementChild.style.width=(100*progress)+"%";
     if(S.drops) notice=t(S.engine==="angle"?"hdmiLate":"drops")+" "+S.drops;
     btns=stop;
@@ -1910,7 +1918,7 @@ $("shGo").onclick=async()=>{
   controls.forEach(c=>c.disabled=true);
   try{
     if(video_revs!=null){
-      const updated=await api("/api/revs",{id:sel,revs:video_revs});
+      const updated=await api("/api/revs",{id:sel,revs:video_revs,revision:original.revision});
       if(!updated.ok) throw new Error(message(updated));
       await loadFiles();
     }

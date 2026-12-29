@@ -62,27 +62,41 @@
     });
   }
   const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
-    settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,prints:14},motor_rpm:0,motor_angle:0,history,drops:0};
+    settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,default_revs:5,prints:14},
+    manual_motor:false,motor_rpm:0,motor_angle:0,history,drops:0};
   const profile={id:"lab-42",name:"Мастерская",projector:{hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
   const wifi={ap:["ap","offline"].includes(window.__scenario), web:window.__scenario!=="offline", token:"demo",state:"idle"};
   let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
   let memory=[{left:395,right:885,date:"28.12 14:31"},{left:208,right:798,date:"21.12 10:14"}];
+  function videoRevs(f,n) {
+    if(f.format!=="video" || !n) return f;
+    const frames=f.frames/n, rpm=60*f.fps/frames;
+    return {...f,revs:n,frames_per_rev:frames,limit:Math.min(30,3600/frames),rpm,rev_s:60/rpm};
+  }
   function plan(f,b) {
+    f=videoRevs(f,b.video_revs);
     const {factor,need,cap,revs,rpm}=trialPlan(f,b);
     return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
-      resin_factor:1, tolerance_pct:f.tolerance_pct, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
-      reversed:f.reversed,vial_mismatch:!!f.vial && f.vial!==setup[2],warnings:f.warnings,
+      resin_factor:f.resin_factor??1, tolerance_pct:f.tolerance_pct, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
+      reversed:f.format==="spin" && Boolean(f.reversed)!==(setup[4]==="ccw_from_top"),
+      vial_mismatch:!!f.vial && f.vial!==setup[2],warnings:f.warnings,
       cadence_ok:true, other_printer:f.other_printer, max_rpm:cap, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:f.frames_per_rev||360,display_hz:60};
   }
   function begin(f,b,progress=0) {
     const p=plan(f,b);
     start=performance.now()-p.time_s*1000*progress;
     status.job={...p,id:f.id,file:f.name,delay_s:b.delay_s??3,manual_rpm:!!b.rpm,progress,left_s:p.time_s*(1-progress),turn:1};
+    status.job.resin=f.resin;
     status.motor_rpm=p.rpm;
     status.state="print";
     status.settings.last_id=f.id;
   }
   if(window.__scenario==="print") begin(files[0],{},.41);
+  if(window.__scenario==="preparing") {
+    begin(files[0],{});
+    status.state="wait";
+    status.job.decoded_frames=Math.floor(status.job.frames_per_rev/3);
+  }
   if(window.__scenario==="incomplete") {
     begin(files.find(f=>f.revision==="demo0"),{},1);
     status.job.presented_frames=358;
@@ -90,6 +104,7 @@
   }
   function emit() {
     const j=status.job;
+    if(status.state==="wait") status.wait=document.getElementById("remainingLabel")?[0,"frames"]:[1,"spin"];
     if(j && status.state==="print") {
       const t=(performance.now()-start)/1000;
       j.progress=Math.min(1,t/j.time_s);
@@ -132,6 +147,7 @@
         Object.assign(profile,{name:b.name,motor:{direction:b.motor_dir,gear:b.motor_gear},
           vial:{diameter_mm:b.vial_diameter_mm,wall_mm:b.vial_wall_mm,n_glass:b.vial_n}});
         Object.assign(profile.projector,{contrast:b.contrast,irradiance_mw_cm2:b.irradiance_mw_cm2});
+        setup[4]=b.motor_dir; setup[5]=b.motor_gear;
         return json({ok:true,printer:profile});
       case "/api/frame": {
         const f=files.find(v=>v.id===searchParams.get("id"));
@@ -149,11 +165,25 @@
         if(!file) return json({error:"Файл не найден"},404);
         if(plan(file,b).revs>100000) return json({error:"Больше 100 000 оборотов. Уменьши экспозицию или задай обороты вручную."},400);
         return json(plan(file,b));
-      case "/api/revs": if(file) file.revs=b.revs; break;
+      case "/api/revs":
+        if(file?.format!=="video") return json({error:"Это не видео"},400);
+        Object.assign(file,videoRevs(file,b.revs));break;
       case "/api/print": if(!file) return json({error:"Файл не найден"},404); begin(file,b);break;
-      case "/api/stop": Object.assign(status,{job:null,state:"idle",motor_rpm:0,optics:null}); break;
-      case "/api/result": history.at(-1).result=b.result;emit();return json({ok:true,factor_pct:0});
-      case "/api/motor": status.motor_rpm=b.on?b.rpm:0;break;
+      case "/api/stop": Object.assign(status,{job:null,state:"idle",motor_rpm:0,manual_motor:false,optics:null,wait:null}); break;
+      case "/api/result": {
+        const h=history.at(-1);
+        if(!h || h.result || (b.n!=null && b.n!==h.n)) return json({ok:false});
+        const sign={ok:0,under:1,over:-1}[b.result];
+        if(sign==null) return json({ok:false});
+        h.result=b.result;
+        const k=1+sign*Math.min(.15,Math.max(.02,(h.tolerance_pct||5)/100));
+        if(h.resin?.name){
+          for(const f of files) if(f.resin?.name===h.resin.name)
+            h.factor_after=f.resin_factor=Math.min(3,Math.max(.3,(f.resin_factor??1)*k));
+        }else h.factor_after=status.settings.factor=Math.min(3,Math.max(.3,status.settings.factor*k));
+        emit();return json({ok:true,factor_pct:100*((h.factor_after??1)-1)});
+      }
+      case "/api/motor": status.manual_motor=!!b.on;status.motor_rpm=b.on?b.rpm:0;break;
       case "/api/settings": Object.assign(status.settings,b);break;
       case "/api/fit":
         if(b.action==="start") draft={...savedFit,previous:memory};
