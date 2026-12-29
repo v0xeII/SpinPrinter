@@ -23,10 +23,12 @@
 #include <errno.h>
 #include <lz4.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,6 +124,10 @@ static size_t mem_available(void) {
   return kb * 1024;
 }
 
+// Only one decoder is allowed to hold the frame budget. The input thread can
+// cancel it without waiting for ffmpeg, including while its pipe is silent.
+static atomic_int cancel_decode;
+
 // Decode with ffmpeg straight to w x h 8-bit grey (scaled to fit and centred if the video has
 // another size). progress(i) is called after each frame. Returns NULL + message on failure.
 static Frames* decode(const char* path, int want, int w, int h, size_t budget, void (*progress)(int, int),
@@ -150,7 +156,7 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
     if (dup2(pfd[1], 1) < 0) _exit(127);
     close(pfd[0]);
     close(pfd[1]);
-    execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-frames:v", nfr, "-vf", vf, "-f", "rawvideo",
+    execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-frames:v", nfr, "-vf", vf, "-f", "rawvideo",
            "-pix_fmt", "gray", "-", (char*)0);
     _exit(127);
   }
@@ -161,11 +167,16 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
   err[0] = 0;
   if (!f || !buf) snprintf(err, errn, "не хватает памяти для кадров");
   else { f->w = w; f->h = h; }
-  while (!err[0]) {
+  struct pollfd input = {.fd = pfd[0], .events = POLLIN};
+  while (!err[0] && !atomic_load(&cancel_decode)) {
     int got = 0;
-    while (got < sz) {
+    while (got < sz && !atomic_load(&cancel_decode)) {
+      int rc = poll(&input, 1, 50);
+      if (!rc || (rc < 0 && errno == EINTR)) continue;
+      if (rc < 0) { snprintf(err, errn, "ffmpeg: %s", strerror(errno)); break; }
       ssize_t r = read(pfd[0], buf + got, sz - got);
       if (r < 0 && errno == EINTR) continue;
+      if (r < 0) snprintf(err, errn, "ffmpeg: %s", strerror(errno));
       if (r <= 0) break;
       got += (int)r;
     }
@@ -183,10 +194,23 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
   }
   free(buf);
   close(pfd[0]);
-  kill(pid, SIGTERM);
-  int st = 0;
-  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-  if (!err[0] && (!f || f->n == 0))
+  // -frames:v terminates a successful conversion. A full buffer alone does
+  // not establish success: the decoder can still return a read error.
+  int st = 0, checks = 0;
+  for (;;) {
+    pid_t rc = waitpid(pid, &st, WNOHANG);
+    if (rc == pid) break;
+    if (rc < 0 && errno == EINTR) continue;
+    if (rc < 0) { snprintf(err, errn, "ffmpeg: %s", strerror(errno)); break; }
+    if (err[0] || atomic_load(&cancel_decode) || ++checks >= 200) {
+      if (!err[0]) snprintf(err, errn, "ffmpeg: загрузка прервана");
+      kill(pid, SIGKILL);  // only our still-unreaped child
+      while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+      break;
+    }
+    usleep(10000);
+  }
+  if (!err[0] && (!f || !f->n || !WIFEXITED(st) || WEXITSTATUS(st) != 0))
     snprintf(err, errn, WIFEXITED(st) && WEXITSTATUS(st) == 127 ? "ffmpeg не установлен" : "ffmpeg не смог прочитать файл");
   if (err[0]) {
     frames_free(f);
@@ -318,13 +342,23 @@ static void model_sample(Model* m, double a, double rpm, int64_t t, double rtt, 
 
 // ============================================================================ commands (stdin)
 static void load_progress(int i, int n) {
-  if (i % 30 == 0 || i == n) emit("LOADING %d %d", i, n);
+  if (i % 30 && i != n) return;
+  pthread_mutex_lock(&S.mu);
+  if (!atomic_load(&cancel_decode)) emit("LOADING %d %d", i, n);
+  pthread_mutex_unlock(&S.mu);
 }
 
 typedef struct { int n; char path[1024]; } LoadJob;
-static void* loader(void* arg) {
-  LoadJob* j = arg;
-  char err[200];
+static LoadJob* queued_load;  // protected by S.mu
+
+static void cancel_load(void) {
+  if (S.loading) atomic_store(&cancel_decode, 1);
+  free(queued_load);
+  queued_load = 0;
+}
+
+static LoadJob* load_one(LoadJob* j) {
+  char err[200] = "";
   int64_t t0 = now_ns();
   // The last print's frames go first: LOAD is refused while printing, so nothing needs them, and on a
   // 1 GB Raspberry the old and the new frames together did not fit (the budget below is measured
@@ -338,7 +372,8 @@ static void* loader(void* arg) {
   pthread_mutex_unlock(&fill_mu);
   frames_free(prev);
   size_t budget = mem_budget ? mem_budget : mem_available() * 3 / 4;
-  Frames* f = decode(j->path, j->n, proj_w, proj_h, budget, load_progress, err, sizeof err);
+  Frames* f = atomic_load(&cancel_decode) ? 0 :
+      decode(j->path, j->n, proj_w, proj_h, budget, load_progress, err, sizeof err);
   // Make LOADED an actual readiness barrier. ARM can arrive as soon as the
   // controller sees it, even before this thread would otherwise run again.
   if (f && f->n != j->n) {
@@ -348,15 +383,28 @@ static void* loader(void* arg) {
   }
   pthread_mutex_lock(&fill_mu);
   pthread_mutex_lock(&S.mu);
-  S.loading = 0;
-  if (f) {
+  LoadJob* next = queued_load;
+  queued_load = 0;
+  S.loading = next != 0;
+  if (atomic_exchange(&cancel_decode, 0)) {
+    // STOP also invalidates a successful decoder whose last frame raced it.
+    // No LOADED or ERR from that job may reach the next print.
+  } else if (f) {
     S.fr = f;
     S.fr_id++;
     emit("LOADED %d %d %d %.1f %.1f %.2f", f->n, f->w, f->h, f->raw / 1e6, f->comp / 1e6, (now_ns() - t0) / 1e9);
+    f = 0;
   } else emit("ERR %s", err);
   pthread_mutex_unlock(&S.mu);
   pthread_mutex_unlock(&fill_mu);
+  frames_free(f);
   free(j);
+  return next;
+}
+
+static void* loader(void* arg) {
+  LoadJob* j = arg;
+  while (j) j = load_one(j);
   return 0;
 }
 
@@ -377,14 +425,19 @@ static void command(char* line) {
   }
   pthread_mutex_lock(&S.mu);
   int busy = S.mode == M_ARMED || S.mode == M_LIGHT;
-  if (!strcmp(line, "PING")) {
+  if (S.quit) {
+    // No late command can relight the projector after shutdown.
+  } else if (!strcmp(line, "PING")) {
     emit("PONG player " VERSION);
   } else if (!strcmp(line, "BLACK")) {
+    cancel_load();
     S.mode = M_BLACK;
   } else if (!strcmp(line, "STOP")) {
+    cancel_load();
     if (busy) emit("STOPPED");
     S.mode = M_BLACK;
   } else if (!strcmp(line, "QUIT")) {
+    cancel_load();
     S.mode = M_BLACK;
     S.quit = 1;
   } else if (!strncmp(line, "OFFSET ", 7)) {
@@ -413,9 +466,10 @@ static void command(char* line) {
   } else if (!strncmp(line, "LOAD ", 5)) {
     int n = 0, used = 0;
     if (busy) emit("ERR идёт печать");
-    else if (S.loading) emit("ERR уже гружу");
+    else if (S.loading && (!atomic_load(&cancel_decode) || queued_load)) emit("ERR уже гружу");
     else if (sscanf(line + 5, "%d %n", &n, &used) < 1 || n <= 0 || !line[5 + used]) emit("ERR LOAD <кадров> <файл>");
     else {
+      S.mode = M_BLACK;
       LoadJob* j = calloc(1, sizeof *j);
       if (!j) emit("ERR не хватает памяти для загрузки");
       else if (strlen(line + 5 + used) >= sizeof j->path) {
@@ -424,14 +478,17 @@ static void command(char* line) {
       } else {
         j->n = n;
         strcpy(j->path, line + 5 + used);
-        pthread_t th;
-        int rc = pthread_create(&th, 0, loader, j);
-        if (rc) {
-          free(j);
-          emit("ERR загрузка кадров: %s", strerror(rc));
-        } else {
-          S.loading = 1;
-          pthread_detach(th);
+        if (S.loading) queued_load = j;  // prior job cancelled, reaping its process
+        else {
+          pthread_t th;
+          int rc = pthread_create(&th, 0, loader, j);
+          if (rc) {
+            free(j);
+            emit("ERR загрузка кадров: %s", strerror(rc));
+          } else {
+            S.loading = 1;
+            pthread_detach(th);
+          }
         }
       }
     }
@@ -439,7 +496,10 @@ static void command(char* line) {
     int w, h;
     uint8_t* p = busy ? 0 : read_pgm(line + 6, &w, &h);
     if (busy) emit("ERR идёт печать");
-    else if (!p) emit("ERR не читается картинка %s", line + 6);
+    else if (!p) {
+      S.mode = M_BLACK;
+      emit("ERR не читается картинка %s", line + 6);
+    }
     else {
       free(S.img);
       S.img = p;
@@ -476,6 +536,7 @@ static void* reader(void* arg) {
     if (n >= (int)sizeof buf - 1) n = 0;  // a line that long is garbage
   }
   pthread_mutex_lock(&S.mu);  // The controller disconnected. Turn off the light.
+  cancel_load();
   S.mode = M_BLACK;
   S.quit = 1;
   pthread_mutex_unlock(&S.mu);
@@ -533,7 +594,7 @@ static int run(Out* o) {
     int64_t t_next = t_prev + (int64_t)period_avg;
     Content want = {.kind = C_BLACK};
     pthread_mutex_lock(&S.mu);
-    if (S.quit && S.mode == M_BLACK && shown.kind == C_BLACK) {
+    if (S.quit && !S.loading && S.mode == M_BLACK && shown.kind == C_BLACK) {
       pthread_mutex_unlock(&S.mu);
       break;
     }
@@ -859,7 +920,13 @@ int main(int argc, char** argv) {
   pthread_mutex_init(&fill_mu, &ma);
   pthread_mutex_init(&S.mu, &ma);
   pthread_t th;
-  pthread_create(&th, 0, reader, 0);  // created first: it and the loaders stay normal priority
+  int rc = pthread_create(&th, 0, reader, 0);  // created first: it and the loaders stay normal priority
+  if (rc) {
+    emit("ERR чтение команд: %s", strerror(rc));
+    o->close(o);
+    return 1;
+  }
+  pthread_detach(th);
   if (rt) realtime(cpu);
   emit("READY %s %d %d %.3f", o->name, o->w, o->h, o->hz);
   run(o);
