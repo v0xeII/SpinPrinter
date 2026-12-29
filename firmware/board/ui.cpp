@@ -275,6 +275,7 @@ static bool readExposure(const char* value) {
   defFactor = pct - 100;
   return true;
 }
+static constexpr int MAX_TURNS = 100000;  // EV RUN and /api/print share this limit
 static int defTurns = 5;
 static bool speedFix = false;  // FL BEGIN: the controller shows frames by angle, so the speed makes up a fraction
 
@@ -289,12 +290,12 @@ static float speedFor(const FileEntry& f, int turns, float need) {
 // Same interval as Printer.best_turns(). At a tie prefer the slower of the two.
 static int bestTurns(const FileEntry& f, float need) {
   if (!(need > 0) || !(f.rpm > 0)) return 1;
-  int near = (int)clampf(ceilf(need - 0.5f), 1, 100001);
+  int near = (int)clampf(ceilf(need - 0.5f), 1, MAX_TURNS + 1);
   if (speedFix) {
     float limit = f.maxRpm > 0 ? f.maxRpm : RPM_MAX;
     float low = ceilf(need * RPM_MIN / f.rpm - 1e-6f);
     float high = floorf(need * limit / f.rpm + 1e-6f);
-    if (low <= high && low <= 100000 && high >= 1) {
+    if (low <= high && low <= MAX_TURNS && high >= 1) {
       int t = (int)clampf(near, low, high);
       if (speedFor(f, t, need) > 0) return t;
     }
@@ -324,7 +325,7 @@ static void planTurns() {
   const FileEntry& f = files[suFile];
   if (f.planRevs <= 0 || su.fixedTurns) return;
   float need = needTurns(f, su.factor);
-  if (su.rpm > 0) su.turns = (int)clampf(roundf(need * su.rpm / f.rpm), 1, 999);
+  if (su.rpm > 0) su.turns = (int)clampf(roundf(need * su.rpm / f.rpm), 1, MAX_TURNS + 1);
   else su.turns = bestTurns(f, need);
 }
 
@@ -544,6 +545,10 @@ static void fmtTime(char* b, size_t n, int s) {
   if (s < 0) { snprintf(b, n, "—"); return; }
   if (s >= 3600) snprintf(b, n, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
   else snprintf(b, n, "%d:%02d", s / 60, s % 60);
+}
+static int turnsDuration(int turns, float rpm) {
+  if (turns > MAX_TURNS || rpm < RPM_MIN || rpm > RPM_MAX) return -1;
+  return (int)lroundf(turns * 60.f / rpm);
 }
 static float angleNow() {
   double m = fmod(H.motorAngle(), 360.0);
@@ -878,7 +883,7 @@ static void changeValue(ItemId it, int dir) {
     }
     case I_SU_TURNS: {
       int v = su.turns + dir * (fast < 6 ? 1 : 5);
-      v = v < 1 ? 1 : (v > 999 ? 999 : v);
+      v = v < 1 ? 1 : (v > MAX_TURNS ? MAX_TURNS : v);
       changed = v != su.turns;
       su.turns = v;
       if (changed) su.fixedTurns = true;
@@ -1102,7 +1107,9 @@ static void activate() {
 static void startPrint() {
   if (!piOk()) { say(T(S_NEED_PI)); return; }
   const FileEntry& f = files[suFile];
-  if (f.maxRpm > 0 && setupRpm() > f.maxRpm + 0.0001f) { suSel = 0; return; }
+  if (su.turns > MAX_TURNS) { suSel = suRows[0] == I_SU_RPM ? 1 : 0; return; }
+  float rpm = setupRpm();
+  if (rpm < RPM_MIN || rpm > RPM_MAX || (f.maxRpm > 0 && rpm > f.maxRpm + 0.0001f)) { suSel = 0; return; }
   if (startingAt >= 0 || now - enterT < 0.18f) return;
   startingAt = now;
   int decimals = jobExposure ? 2 : 0;
@@ -1622,10 +1629,12 @@ void ui_line(const char* line, uint32_t nowMs) {
       int dt = 5;
       int fix = 0;
       int count = 0, total = 0, offset = 0, gen = 0, log = 0;
-      int fields = sscanf(a + 5, "%d %f %f %d %d %d %d %d %d", &count, &fac, &d, &dt, &fix,
-                          &total, &offset, &gen, &log);
-      if (count < 0 || count > (recent ? 8 : MAX_FILES) ||
-          (paged && (fields != 9 || gen <= 0 || !!log != recent || offset < 0 ||
+      char extra;
+      int fields = sscanf(a + 5, "%d %f %f %d %d %d %d %d %d%c", &count, &fac, &d, &dt, &fix,
+                          &total, &offset, &gen, &log, &extra);
+      if (fields < 1 || a[5] != ' ' || count < 0 || count > (recent ? 8 : MAX_FILES) ||
+          !(fac >= -95 && fac <= 1900 && d >= 0 && d <= 600) || dt < 1 || dt > MAX_TURNS ||
+          (paged && (fields != 9 || gen <= 0 || log != int(recent) || (fix != 0 && fix != 1) || offset < 0 ||
                      total < count || offset > total - count)) || (!paged && fields > 6)) {
         skipList = true;
         return;
@@ -1649,7 +1658,9 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (!strncmp(a, "END", 3)) skipList = false;
     } else if (!strncmp(a, "END", 3)) {
       static int retries = 0;
-      bool gap = nFiles != nIncoming || (paged && (atoi(a + 3) != generation || !jobExposure));
+      char expected[24] = "END";
+      if (paged) snprintf(expected, sizeof expected, "END %d", generation);
+      bool gap = nFiles != nIncoming || strcmp(a, expected) || (paged && (!generation || !jobExposure));
       for (int k = 0; k < nFiles; k++) {
         gap = gap || !files[k].name[0] || (recent && records[k].turns < 1);
         if (paged && speedFix && files[k].rpm > 0 && !files[k].maxRpm) gap = true;
@@ -1680,7 +1691,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       Record h = {};
       if (recent && sscanf(a + 4, "%d %d %7s %d %d %f %f %f %f %d", &i, &h.number, h.date, &h.verdict,
                           &h.turns, &h.rpm, &h.pct, &h.delay, &h.seconds, &h.reason) == 10 &&
-          i >= 0 && i < PG_N(records) && h.turns > 0 && h.turns <= 100000 && h.verdict >= 0 && h.verdict <= 3 &&
+          i >= 0 && i < PG_N(records) && h.turns > 0 && h.turns <= MAX_TURNS && h.verdict >= 0 && h.verdict <= 3 &&
           h.reason >= 0 && h.reason <= 5 && h.seconds >= 0 && h.seconds <= 6000000 &&
           h.pct >= 5 && h.pct <= 2000 && h.delay >= 0 && h.delay <= 600 && h.rpm > 0) records[i] = h;
     } else if (!strncmp(a, "EXPOSURE ", 9)) {
@@ -1696,13 +1707,15 @@ void ui_line(const char* line, uint32_t nowMs) {
     } else if (!strncmp(a, "SPEED ", 6)) {
       int i;
       float limit;
-      if (sscanf(a + 6, "%d %f", &i, &limit) == 2 && i >= 0 && i < nFiles && limit > 0 && limit <= RPM_MAX)
+      char extra;
+      if (sscanf(a + 6, "%d %f%c", &i, &limit, &extra) == 2 && i >= 0 && i < nFiles && limit > 0 && limit <= RPM_MAX)
         files[i].maxRpm = limit;
     } else {
       int i = 0, usb = 0, cad = 1, used = 0;
       float rpm = 0, plan = -1, tol = -1, revS = 0;
       if (sscanf(a, "%d %f %d %f %f %f %d %n", &i, &rpm, &usb, &plan, &tol, &revS, &cad, &used) >= 7 && i >= 0 &&
-          i < (recent ? PG_N(records) : MAX_FILES) && i < nIncoming && used > 0 && rpm >= 0 && rpm < 100000) {
+          i < (recent ? PG_N(records) : MAX_FILES) && i < nIncoming && used > 0 && rpm >= 0 && rpm <= 100000 &&
+          plan >= -1 && plan <= 2000000 && tol >= -1 && tol <= 1e30f && revS >= 0 && revS <= 6000000) {
         copyArg(files[i].name, sizeof files[i].name, a + used);
         files[i].rpm = rpm;
         files[i].usb = usb != 0;
@@ -2326,7 +2339,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
           int tn = bestTurns(fe, need);
           float rp = speedFor(fe, tn, need);
           char tm[16];
-          fmtTime(tm, sizeof tm, (int)lroundf(tn * 60.f / (rp > 0 ? rp : fe.rpm)));
+          fmtTime(tm, sizeof tm, turnsDuration(tn, rp > 0 ? rp : fe.rpm));
           snprintf(v, sizeof v, "%d · %s", tn, tm);
         } else {
           char rv[12];
@@ -2351,7 +2364,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
             float rpm = speedFor(fe, turns, need);
             if (rpm <= 0) rpm = fe.rpm;
             char tm[24];
-            fmtTime(tm, sizeof tm, (int)lroundf(turns * 60.f / rpm));
+            fmtTime(tm, sizeof tm, turnsDuration(turns, rpm));
             snprintf(value, sizeof value, "%s  ·  %.2f %s", tm, (double)rpm, T(S_RPM));
           }
           fitName(*FR, fe.name, nm, sizeof nm, right - left);
@@ -2555,7 +2568,8 @@ static void drawSetup(Canvas& c, float dx, float a) {
   float rpm = setupRpm();
   float seconds = 60.f * su.turns / rpm;
   float target = f.planRevs > 0 ? 60.f * needTurns(f, su.factor) / f.rpm : 0;
-  bool over = f.maxRpm > 0 && rpm > f.maxRpm + 0.0001f;
+  bool tooMany = su.turns > MAX_TURNS;
+  bool over = rpm < RPM_MIN || rpm > RPM_MAX || (f.maxRpm > 0 && rpm > f.maxRpm + 0.0001f);
   char b[80], name[72];
   fitName(F_MD, f.name, name, sizeof name, w - 12);
   c.text(F_MD, x + 6, 48, name, LIGHT, a);
@@ -2573,14 +2587,14 @@ static void drawSetup(Canvas& c, float dx, float a) {
     c.text(F_MD, x + 9, baseline, label, active ? DARK : ROWTXT, a);
     if (row == I_SU_RPM)
       snprintf(b, sizeof b, "%s%s%.2f %s", su.rpm > 0 ? "" : T(S_AUTO), su.rpm > 0 ? "" : "  ", (double)rpm, T(S_RPM));
-    else if (row == I_SU_TURNS) snprintf(b, sizeof b, "%d", su.turns);
+    else if (row == I_SU_TURNS) snprintf(b, sizeof b, tooMany ? ">%d" : "%d", tooMany ? MAX_TURNS : su.turns);
     else if (row == I_SU_FACTOR) {
       char pct[16];
       fmtExposure(pct, sizeof pct, 100 + su.factor);
       snprintf(b, sizeof b, "%s%%  ·  %.1f %s", pct, (double)target, T(S_SEC));
     } else snprintf(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
-    c.textRight(value, x + w - 9, baseline, b, active ? DARK : (row == I_SU_RPM && over ? WARN : LIGHT), a);
+    c.textRight(value, x + w - 9, baseline, b, active ? DARK : ((row == I_SU_RPM && over) || (row == I_SU_TURNS && tooMany) ? WARN : LIGHT), a);
   }
   const int by = L.H - 51, printWidth = views ? 112 : 90, backWidth = views ? 84 : 70;
   const int buttons = printWidth + 6 + backWidth, room = views ? w / 2 - 7 : w - buttons - 12;
@@ -2588,15 +2602,19 @@ static void drawSetup(Canvas& c, float dx, float a) {
   if (views)
     drawChoice(c, x, by, w - buttons - 6, 43, T(S_VIEWS), suSel == suCount, suSel == suCount, a);
   drawChoice(c, x + w - buttons, by, printWidth, 43, startingAt < 0 ? T(S_ASK_BTN) : "…",
-             suSel == printButton(), suSel == printButton() && !over, a);
+             suSel == printButton(), suSel == printButton() && !over && !tooMany, a);
   drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
   snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
   if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
   const Font& font = !views && Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
   c.text(font, x + 6, views ? by - 11 : by + 17, b, LIGHT, a);
   uint16_t color = DIM;
-  if (over) {
-    snprintf(b, sizeof b, "%s %.2f %s", T(S_LIMIT), (double)f.maxRpm, T(S_RPM));
+  if (tooMany) {
+    snprintf(b, sizeof b, "%s %d", T(S_LIMIT), MAX_TURNS);
+    color = WARN;
+  } else if (over) {
+    if (rpm < RPM_MIN) snprintf(b, sizeof b, "%s 1 %s", S.lang ? "Min" : "Мин.", T(S_RPM));
+    else snprintf(b, sizeof b, "%s %.2f %s", T(S_LIMIT), (double)(f.maxRpm > 0 ? f.maxRpm : RPM_MAX), T(S_RPM));
     color = WARN;
   } else if (f.reslice) {
     snprintf(b, sizeof b, "%s", T(S_RESLICE));

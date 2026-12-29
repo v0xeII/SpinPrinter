@@ -126,7 +126,10 @@
         frame.gray=btoa(String.fromCharCode(...frame.gray));
         return json(frame);
       }
-      case "/api/plan": return file?json(plan(file,b)):json({error:"Файл не найден"},404);
+      case "/api/plan":
+        if(!file) return json({error:"Файл не найден"},404);
+        if(plan(file,b).revs>100000) return json({error:"Больше 100 000 оборотов. Уменьши экспозицию или задай обороты вручную."},400);
+        return json(plan(file,b));
       case "/api/revs": if(file) file.revs=b.revs; break;
       case "/api/print": if(!file) return json({error:"Файл не найден"},404); begin(file,b);break;
       case "/api/stop": Object.assign(status,{job:null,state:"idle",motor_rpm:0,optics:null}); break;

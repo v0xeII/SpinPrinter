@@ -153,7 +153,7 @@ class VirtualBoard {
           (60 * h.turns / h.rpm).toFixed(1), h.reason || 0].join(" "));
         if (h.reason) { this.send("FL " + i + " 0 0 -1 -1 0 0 " + name); return; }
       }
-      this.send(["FL", i, rpm.toFixed(5), usb, plan.toFixed(5), f?.tolerance_pct??4, (60 / rpm).toFixed(3), 1, name].join(" "));
+      this.send(["FL", i, rpm.toFixed(5), usb, plan.toFixed(5), Math.min(f?.tolerance_pct??4,1e30), (60 / rpm).toFixed(3), 1, name].join(" "));
       this.send("FL SPEED " + i + " " + (f?.limit??10).toFixed(4));
       if (f?.vial && f.vial!==this.right-this.left) this.send("FL RESLICE " + i);
       if (paged && /\.spin$/i.test(name)) this.send("FL VIEWS " + i + " " + (f?.frames_per_rev||360));
@@ -180,6 +180,10 @@ class VirtualBoard {
     if (!rpm || !Number.isFinite(rpm)) {
       const calculated = nominal * turns / (plan * pct / 100);
       rpm = Math.abs(calculated / nominal - 1) <= .2001 && calculated>=1 && calculated<=30 ? calculated : nominal;
+    }
+    if (!Number.isInteger(turns) || turns < 1 || turns > 100000) {
+      this.send(this.english?"STATE ERROR Check turn count":"STATE ERROR Проверь число оборотов");
+      return;
     }
     if (rpm<1 || rpm>(file?.limit??10)+1e-8) {
       this.send(this.english?"STATE ERROR Speed out of range":"STATE ERROR Проверь скорость печати");

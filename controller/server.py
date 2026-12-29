@@ -35,6 +35,7 @@ import time
 import urllib.parse
 import uuid
 import zipfile
+import zlib
 from xml.sax.saxutils import escape as xml_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -887,6 +888,17 @@ def pattern(root, name, w, h, offset=0, vial=400):
 
 
 # =============================================================================== .spin files
+MAX_TURNS = 100000  # shared with the web form, EV RUN and the display
+MIN_PLAN_TURNS = 0.00001  # serialised to five decimal places in FL
+
+
+def _printable_timing(frames, fps):
+    # Frame counts use a signed int. The speed must survive the FL round trip.
+    if not (_num(frames, True) and _num(fps, True) and frames <= 2147483647):
+        return False
+    return 0.00001 <= 60.0 * (fps / frames) < 100000
+
+
 class SpinError(ValueError):
     """A .spin file that cannot be printed: the message is for the user (Russian, like the screen)."""
 
@@ -918,10 +930,13 @@ def check_spin_meta(meta, names=None):
     if rot is not None and rot not in ROTATIONS:
         raise SpinError(f"непонятное направление вращения: {rot}")
     for k in ("frames", "frames_per_rev", "width", "height"):
-        if video.get(k) is not None and not (isinstance(video[k], int) and not isinstance(video[k], bool) and video[k] > 0):
-            raise SpinError(f"video.{k} должно быть целым > 0")
+        if video.get(k) is not None and not (isinstance(video[k], int) and not isinstance(video[k], bool) and 0 < video[k] <= 2147483647):
+            raise SpinError(f"video.{k} должно быть положительным целым числом до 2147483647")
     if video.get("fps") is not None and not _num(video["fps"], positive=True):
         raise SpinError("video.fps должно быть > 0")
+    turn = video.get("frames_per_rev") or video.get("frames")
+    if turn and video.get("fps") and not _printable_timing(turn, video["fps"]):
+        raise SpinError("video.fps и число кадров за оборот дают недопустимую скорость")
     if video.get("frame0_angle_deg") is not None and not _num(video["frame0_angle_deg"]):
         raise SpinError("video.frame0_angle_deg должно быть числом")
     plan = meta.get("plan")
@@ -931,6 +946,9 @@ def check_spin_meta(meta, names=None):
         for k in ("revolutions", "tolerance_pct", "revolution_s", "print_time_s", "rpm"):
             if plan.get(k) is not None and not _num(plan[k], positive=k != "tolerance_pct"):
                 raise SpinError(f"plan.{k} должно быть числом > 0")
+        n = plan.get("revolutions")
+        if n is not None and not MIN_PLAN_TURNS <= n <= MAX_TURNS:
+            raise SpinError("plan.revolutions выходит за диапазон оборотов принтера")
     return meta
 
 
@@ -955,7 +973,7 @@ def read_spin(path):
     try:
         with zipfile.ZipFile(path) as z:
             return _spin_manifest(z)
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, NotImplementedError, zlib.error, UnicodeError) as e:
         raise SpinError(f"файл .spin повреждён ({e})") from None
 
 
@@ -993,7 +1011,7 @@ def extract_spin(path, dst):
                         continue
                     with open(os.path.join(dst, extra), "wb") as f:
                         f.write(data)
-    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
+    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError, zlib.error, UnicodeError) as e:
         for n in ("video.mp4.part",):
             try:
                 os.unlink(os.path.join(dst, n))
@@ -1420,6 +1438,16 @@ class Library:
             return row
 
     def _entry_locked(self, fid, path, source):
+        # A bad filename, MP4 tag or older sidecar on a USB stick must not
+        # prevent another file from being opened, including from the screen.
+        try:
+            return self._describe(fid, path, source)
+        except SpinError as error:
+            info = self.meta.get(fid) or {}
+            return {"id": fid, "name": os.path.basename(path), "source": source, "error": str(error),
+                    "size": info.get("size", 0), "format": info.get("format", "video")}
+
+    def _describe(self, fid, path, source):
         m = self._info(fid, path)
         name = os.path.basename(path)
         # A stick mounted by another service may already have lost the Cyrillic
@@ -1439,6 +1467,9 @@ class Library:
         version = json.dumps([m.get("key"), plan], sort_keys=True)
         d["revision"] = hashlib.sha256(version.encode()).hexdigest()[:20]
         plan = plan if isinstance(plan, dict) else {}
+        if plan.get("revolutions") not in (None, 0) and not (
+                _num(plan["revolutions"]) and MIN_PLAN_TURNS <= plan["revolutions"] <= MAX_TURNS):
+            raise SpinError("Проверь число оборотов в плане печати")
         if _num(plan.get("revolutions"), positive=True):
             d["plan_revs"] = float(plan["revolutions"])
             d["tolerance_pct"] = float(plan["tolerance_pct"]) if _num(plan.get("tolerance_pct"), True) else None
@@ -1447,7 +1478,9 @@ class Library:
         d["rotation"] = rot if rot in ROTATIONS else None
         d["frame0_angle_deg"] = float(plan["frame0_angle_deg"]) if _num(plan.get("frame0_angle_deg")) else 0.0
         fpr = plan.get("frames_per_rev")
-        fpr = int(fpr) if _num(fpr, positive=True) else None
+        if fpr is not None and not (_num(fpr) and 1 <= fpr <= 2147483647 and int(fpr) == fpr):
+            raise SpinError("Проверь число кадров за оборот")
+        fpr = int(fpr) if fpr else None
         d["frames_per_rev"] = fpr
         w = plan.get("warnings")
         d["warnings"] = [str(x) for x in w if x] if isinstance(w, list) else []
@@ -1456,6 +1489,8 @@ class Library:
         d["printer_profile_id"] = plan.get("printer_profile_id")
         d["baked_offset_px"] = baked_offset_x(plan)
         if m.get("frames") and m.get("fps"):
+            if not _printable_timing(fpr or m["frames"], m["fps"]):
+                raise SpinError("Проверь число кадров и частоту видео")
             if m.get("revs") and d["format"] == "video":
                 return self.with_video_revs(d, m["revs"])
             dur = m["frames"] / m["fps"]
@@ -1465,7 +1500,10 @@ class Library:
             elif fpr:  # the slicer says how many frames make one turn
                 rev_s = fpr / m["fps"]
             elif hint and d["format"] != "spin":  # OpenCAL-style file name
-                rev_s = 60.0 / float(hint.group(1))
+                speed = float(hint.group(1))
+                if not 0.00001 <= speed < 100000:
+                    raise SpinError("Проверь скорость в названии файла")
+                rev_s = 60.0 / speed
             else:  # SpinSlicer: one video = one turn
                 rev_s = dur
             d["rev_s"] = rev_s
@@ -1947,6 +1985,8 @@ class Printer:
             revs = self.best_turns(f, need)
         elif revs is None:
             revs = int(self.settings["default_revs"])
+        if revs > MAX_TURNS:
+            raise PrintError("Больше 100 000 оборотов. Уменьши экспозицию или задай обороты вручную.")
         revs = max(1, int(revs))
         if rpm is None and need:
             rpm = self.speed_for(f["rpm"], revs, need)
@@ -2120,8 +2160,12 @@ class Printer:
             if f.get("resin"):
                 item["resin"] = self._fields(f["resin"], ("name",))
             if f.get("rpm") and not f.get("error"):
-                plan = self.plan_for(f)
-                item["suggested"] = self._fields(plan, ("rpm", "time_s"))
+                try:
+                    plan = self.plan_for(f)
+                except PrintError:
+                    pass  # the file still opens for a manual adjustment
+                else:
+                    item["suggested"] = self._fields(plan, ("rpm", "time_s"))
                 if self.frame_count(f):
                     item["views"] = min(self.frame_count(f), FramePreview.LIMIT)
             files.append(item)
@@ -2845,15 +2889,27 @@ class Printer:
                     # An unavailable job still has a useful record. Never point it at a different file.
                     e.send(f"FL {i} 0 0 -1 -1 0 0 " + screen_name(h.get("file") or f["name"]))
                     continue
-            if f.get("error"):
-                why = screen_text(f"{f['name']}: {f['error']}", 63)
+            error = f.get("error")
+            if not error and not 0.00001 <= f["rpm"] < 100000:
+                error = "Скорость вне диапазона экрана"
+            if not error and self.angle_mode and self.max_rpm(f) <= 0:
+                error = "Слишком много кадров за оборот"
+            if error:
+                if extended:
+                    self.list_selection[-1] = None
+                why = screen_text(f"{f['name']}: {error}", 63)
                 e.send(f"FL {i} 0.00 {1 if f['source'] == 'usb' else 0} -1.00 -1.0 0.000 0 {why}")
                 continue
             name = screen_name(f["name"])
             plan = (f["plan_revs"] * self.resin_factor(f)) if f.get("plan_revs") else -1
+            # A compressed, single-line representation even for a large tolerance.
             tol = f.get("tolerance_pct") or -1
-            cadence = self.plan_for(f)["cadence_ok"]
-            e.send(f"FL {i} {f['rpm']:.5f} {1 if f['source'] == 'usb' else 0} {plan:.5f} {tol:.1f} "
+            tolerance = f"{tol:.1f}" if tol < 10000 else f"{min(tol, 1e30):.5g}"
+            try:
+                cadence = self.plan_for(f)["cadence_ok"]
+            except PrintError:
+                cadence = False
+            e.send(f"FL {i} {f['rpm']:.5f} {1 if f['source'] == 'usb' else 0} {plan:.5f} {tolerance} "
                    f"{f['rev_s']:.3f} {int(cadence)} {name}")
             if self.angle_mode:
                 e.send(f"FL SPEED {i} {self.max_rpm(f):.4f}")
@@ -2879,7 +2935,7 @@ class Printer:
                 raise ValueError
             pct, delay = map(float, args[3:5])
             rpm = None if args[5] == "auto" else float(args[5])
-            if not (1 <= revs <= 100000 and 5 <= pct <= 2000 and 0 <= delay <= 600):
+            if not (1 <= revs <= MAX_TURNS and 5 <= pct <= 2000 and 0 <= delay <= 600):
                 raise ValueError
         except ValueError:
             return "Проверь обороты, экспозицию и задержку"
@@ -2977,7 +3033,7 @@ class Printer:
                 try:
                     revs, pct, delay = map(float, p[2:5])
                     rpm = float(p[5]) if manual else None
-                    if (len(p) != (6 if manual else 5) or not revs.is_integer() or not 1 <= revs <= 100000
+                    if (len(p) != (6 if manual else 5) or not revs.is_integer() or not 1 <= revs <= MAX_TURNS
                             or not -95 <= pct <= 1900 or not 0 <= delay <= 600):
                         raise ValueError
                 except (ValueError, IndexError):
@@ -4480,7 +4536,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         b = self._body()
         if u.path == "/api/print":  # "confirm": true = SpinSlicer: wait for a yes on the printer's screen
-            args = (text(b, "id"), num(b, "revs", lo=1, hi=100000, kind=int), num(b, "factor", lo=0.05, hi=20),
+            args = (text(b, "id"), num(b, "revs", lo=1, hi=MAX_TURNS, kind=int), num(b, "factor", lo=0.05, hi=20),
                     num(b, "delay_s", lo=0, hi=600))
             per_job = b.get("per_job", False)
             if not isinstance(per_job, bool):
@@ -4498,7 +4554,7 @@ class Handler(BaseHTTPRequestHandler):
                 f = a.lib.with_video_revs(f, num(b, "video_revs", lo=0.01, hi=100000))
             try:
                 with p.lock:
-                    plan = p.plan_for(f, num(b, "revs", lo=1, hi=100000, kind=int),
+                    plan = p.plan_for(f, num(b, "revs", lo=1, hi=MAX_TURNS, kind=int),
                                       num(b, "factor", lo=0.05, hi=20), num(b, "rpm"))
                     preview = dict(plan, revision=f.get("revision"), setup=p.job_setup(), plan_id=p.plan_id(f, plan),
                                    frames_per_rev=p.frames_per_turn(f), display_hz=p.display_hz())
