@@ -405,6 +405,7 @@ static void command(char* line) {
     else if (S.loading) emit("ERR кадры ещё грузятся");
     else if (!isfinite(t) || t <= 0) emit("ERR ARM: число оборотов");
     else if (!S.m.have || rx - S.m.rx > ANGLE_LOST_NS) emit("ERR нет угла от ESP (A …)");
+    else if (!S.m.rate) emit("ERR мотор остановлен");
     else {
       S.turns = t;
       S.mode = M_ARMED;
@@ -541,6 +542,10 @@ static int run(Out* o) {
       S.mode = M_BLACK;
       emit("ERR угол от ESP не приходит %.0f мс: свет выключен", (now - S.m.rx) / 1e6);
     }
+    if ((S.mode == M_ARMED || S.mode == M_LIGHT) && !S.m.rate) {
+      S.mode = M_BLACK;
+      emit("ERR мотор остановился");
+    }
     if (S.mode == M_ARMED) {  // light on from this vsync for exactly S.turns turns
       dir = S.m.dir;
       start = dir * predict(&S.m, t_next);
@@ -610,6 +615,18 @@ static int run(Out* o) {
       double ms = (now_ns() - f0) / 1e6;
       if (want.kind == C_FRAME && ms > fill_max) fill_max = ms;
       *hb = want;
+    }
+    // STOP, BLACK or EOF can arrive while a frame is being unpacked. They
+    // also cancel a cached bright buffer that has not been submitted yet.
+    if (want.kind != C_BLACK) {
+      pthread_mutex_lock(&S.mu);
+      int valid = want.kind == C_FRAME ? S.mode == M_LIGHT && want.id == S.fr_id
+                                       : S.mode == M_IMAGE && want.id == S.img_id;
+      pthread_mutex_unlock(&S.mu);
+      if (!valid) {
+        *hb = want = (Content){.kind = C_BLACK};
+        blit_black(o);
+      }
     }
     int64_t t_shown;
     if (o->flip(o, &t_shown)) {

@@ -230,6 +230,11 @@ class PrinterWeb:
                     self.sock.sendall(data)
                     if self.web.send(f"WEB {self.key} {seq} -"):
                         continue
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    # The handler may have closed after rejecting the headers.
+                    # A complete response can still be queued in the other
+                    # direction. Let read() drain it and own the final close.
+                    return
                 except OSError:
                     pass
                 self.stop()
@@ -268,6 +273,7 @@ class Esp:
         self.ser = None
         self.lock = threading.Lock()
         self.pos_cv = threading.Condition()
+        self.query_lock = threading.Lock()
         self.pos = None
         self.connected = False
         self.version = ""
@@ -290,7 +296,10 @@ class Esp:
         while True:
             ev = self.events.get()
             try:
-                self.on_event(ev)
+                if isinstance(ev, tuple):
+                    self.on_print_event(*ev)
+                else:
+                    self.on_event(ev)
             except Exception as e:  # noqa: BLE001 - one bad event must not stop the rest
                 # Even a malformed or truncated serial line can contain a Wi-Fi password.
                 log("ESP event failed:", type(e).__name__)
@@ -320,6 +329,7 @@ class Esp:
         self.nvs = False
 
     def _drop(self, why):
+        self.reset_at = time.monotonic()
         log("ESP:", why)
         if self.web:
             self.web.reset()
@@ -408,8 +418,13 @@ class Esp:
                 self.web.receive(line)
         elif line.startswith("POS "):
             p = line.split()
+            if len(p) != 4 or p[3] not in ("0", "1"):
+                return
+            angle, rpm = float(p[1]), float(p[2])
+            if not math.isfinite(angle) or not math.isfinite(rpm) or rpm < 0:
+                return
             with self.pos_cv:
-                self.pos = (float(p[1]), float(p[2]), p[3] == "1", time.monotonic())
+                self.pos = (angle, rpm, p[3] == "1", time.monotonic())
                 self.pos_cv.notify_all()
         elif line.startswith("PONG"):
             if not self.connected:
@@ -432,6 +447,7 @@ class Esp:
                 self.pins = m.group(1)
                 self.nvs = bool(m.group(2))
         elif line.startswith("READY"):  # ESP rebooted
+            self.reset_at = time.monotonic()
             self._forget_wiring()
             if self.web:
                 self.web.reset()
@@ -444,6 +460,9 @@ class Esp:
         elif line.startswith("EV "):
             if line == "EV STOP":  # never waits behind a slow event (a list of a big USB stick)
                 threading.Thread(target=self.on_event, args=("STOP",), daemon=True).start()
+            elif (hasattr(self, "on_print_event") and
+                  (line in ("EV GO", "EV NO") or line.startswith(("EV RUN ", "EV PRINT")))):
+                self.events.put((line[3:], time.monotonic()))
             else:
                 self.events.put(line[3:])
 
@@ -473,7 +492,9 @@ class Esp:
 
     def query_pos(self, timeout=0.15):
         """(angle_deg, rpm, at_speed, t_mid, rtt) where t_mid = middle of the round trip."""
-        with self.pos_cv:
+        # Idle polling and the job feeder can overlap. A POS reply belongs to
+        # just one round trip, even while the condition releases its lock.
+        with self.query_lock, self.pos_cv:
             self.pos = None
             t0 = time.monotonic()
             if not self.send("POS"):
@@ -596,7 +617,8 @@ class Projector:
         return bool(loaded and loaded.get("error") == "success")
 
     def black(self):
-        self.cmd("stop")
+        reply = self.cmd("stop")
+        return bool(reply and reply.get("error") == "success")
 
 
 # =============================================================================== the player (projector by angle)
@@ -604,7 +626,7 @@ class AngleProjector:
     """The player runs for the whole life of the service; we talk to it over its stdin/stdout.
 
     Black whenever nothing else is asked for. If the controller dies, the player sees its stdin close and
-    goes black; if the angle stops coming for 0.3 s while the light is on, it goes black by itself.
+    goes black; if the angle stops coming for 1 s while the light is on, it goes black by itself.
     """
 
     engine = "angle"
@@ -642,14 +664,29 @@ class AngleProjector:
             word, _, rest = line.partition(" ")
             if word == "READY":
                 p = rest.split()
-                self.ok, self.err, self.hz = True, "", float(p[3])
-                self.size = (int(p[1]), int(p[2]))
+                try:
+                    size, hz = (int(p[1]), int(p[2])), float(p[3])
+                    if min(size) <= 0 or not math.isfinite(hz) or hz <= 0:
+                        raise ValueError
+                except (ValueError, IndexError):
+                    self.ok, self.err = False, "Проверь разрешение и частоту проектора"
+                    self.events.put(("ERR", self.err))
+                    ready.set()
+                    continue
+                self.ok, self.err, self.hz, self.size = True, "", hz, size
                 log("projector:", rest)
                 ready.set()
             elif word == "PONG" and self.proc is proc:
                 self.image_ping.set()
             elif word == "STAT":
-                self.stat = [float(x) for x in rest.split()]
+                try:
+                    stat = [float(x) for x in rest.split()]
+                    if len(stat) < 5 or not all(math.isfinite(x) for x in stat):
+                        raise ValueError
+                except ValueError:
+                    self.events.put(("ERR", "Проектор прислал неверные данные о кадрах"))
+                    continue
+                self.stat = stat
             elif word in ("ERR", "INFO"):
                 log("projector:", line)
                 if word == "ERR":
@@ -685,7 +722,7 @@ class AngleProjector:
             self.events.get_nowait()
 
     def black(self):
-        self.send("BLACK")
+        return self.send("BLACK")
 
     def show_image(self, path):
         return self.send("IMAGE " + path)
@@ -700,16 +737,17 @@ class AngleProjector:
         """reverse: the video was made for the other turning direction; phase_deg: angle of frame 0."""
         self.drain()
         self.stat = None
-        self.send(f"OFFSET {int(offset_px)}")
-        self.send(f"REVERSE {1 if reverse else 0}")
-        self.send(f"PHASE {float(phase_deg):.4f}")
-        self.send(f"LOAD {int(frames_per_turn)} {path}")
+        for line in (f"OFFSET {int(offset_px)}", f"REVERSE {1 if reverse else 0}",
+                     f"PHASE {float(phase_deg):.4f}", f"LOAD {int(frames_per_turn)} {path}"):
+            if not self.send(line):
+                raise PrintError("Не удалось передать настройки проекции")
 
     def angle(self, deg, rpm, t_ns, rtt_ns=0):
-        self.send(f"A {deg:.4f} {rpm:.4f} {t_ns} {rtt_ns}")
+        return self.send(f"A {deg:.4f} {rpm:.4f} {t_ns} {rtt_ns}")
 
     def arm(self, turns):
-        self.send(f"ARM {turns}")
+        if not self.send(f"ARM {turns}"):
+            raise PrintError("Проектор не принял команду запуска")
 
     def stop(self):
         self.send("STOP")
@@ -1825,7 +1863,6 @@ class Printer:
         self.job = None
         self.request = None  # the last print sent from SpinSlicer that waits for a yes on the screen
         self.board_dir_inv = None  # the board's DIR setting, as it last said (CFG)
-        esp.on_hello = self.board_hello
         self.msg = ""
         self.sync_ms = None
         self.drops = 0
@@ -1850,6 +1887,9 @@ class Printer:
         self.job_seq = 0  # +1 for every print started: /api/state says which print is which
         self.angle_mode = getattr(proj, "engine", "mpv") == "angle"
         self.last_pos = None  # (angle, rpm, at_speed, t_mid, received) from the job's angle feeder
+        self.last_stop = 0.0
+        esp.on_print_event = self._queued_print
+        esp.on_hello = self.board_hello
 
     # ---- persistence
     def save_settings(self, changes=None):
@@ -1859,10 +1899,11 @@ class Printer:
             if changes:
                 self.settings.update(changes)
 
-    def save_history(self):
+    def save_history(self, entry=None):
         with self.save_lock:
-            self.history = self.history[-200:]
-            save_json(self.history_path, self.history, indent=1, ensure_ascii=False)
+            history = (self.history + [entry] if entry else self.history)[-200:]
+            save_json(self.history_path, history, indent=1, ensure_ascii=False)
+            self.history = history
 
     def busy(self):
         return self.state in ("wait", "print")
@@ -1978,7 +2019,7 @@ class Printer:
         rid = f.get("resin_id") if isinstance(f, dict) else None
         return float((self.settings.get("resin_factors") or {}).get(rid, 1.0)) if rid else 1.0
 
-    def plan_for(self, f, revs=None, factor=None, rpm=None):
+    def plan_for(self, f, revs=None, factor=None, rpm=None, *, suggest_turns=False):
         """revolutions to expose, the speed and time, and how far the dose is from the slicer's plan."""
         factor = float(self.settings["factor"] if factor is None else factor)
         rf = self.resin_factor(f)
@@ -1990,6 +2031,10 @@ class Printer:
                 raise PrintError("ручная скорость доступна только в режиме angle")
             if not _num(rpm) or not self.RPM_RANGE[0] <= rpm <= self.RPM_RANGE[1]:
                 raise PrintError("скорость должна быть от 1 до 30 об/мин")
+            if suggest_turns and revs is None and need:
+                # Match the dial's planTurns at a fixed speed. Only a preview
+                # can infer turns; starting always requires the reviewed count.
+                revs = max(1, math.floor(need * rpm / f["rpm"] + .5))
             if not _num(revs, positive=True) or int(revs) != revs:
                 raise PrintError("задайте целое число оборотов больше нуля")
         elif revs is None and need:
@@ -2122,15 +2167,16 @@ class Printer:
         return None
 
     def status(self):
-        j = self.job
+        with self.lock:
+            j, state, request, manual = self.job, self.state, self.request_view(), self.motor_requested
         left = self.warm.left(self.settings["warmup_min"])
-        d = {"state": self.state, "msg": self.msg, "esp": self.esp.connected, "esp_version": self.esp.version,
+        d = {"state": state, "msg": self.msg, "esp": self.esp.connected, "esp_version": self.esp.version,
              "projector": self.proj.ok, "projector_err": self.proj.err[-200:] if not self.proj.ok else "",
              "hdmi": self.warm.connected, "warmup_left_s": left, "wait": self.wait,
-             "sync_ms": self.sync_ms, "drops": self.drops, "motor_rpm": self.motor_rpm,
+             "sync_ms": self.sync_ms, "drops": self.drops, "motor_rpm": self.motor_rpm, "manual_motor": manual,
              "motor_angle": self.motor_angle % 360, "settings": self.settings, "pattern": self.pattern, "fit": self.fit_owner,
              "optics": self.optics,
-             "history": self.history[-8:], "version": VERSION, "request": self.request_view(),
+             "history": self.history[-8:], "version": VERSION, "request": request,
              "engine": "angle" if self.angle_mode else "mpv", "firmware": self.firmware_view(),
              "update": self.update_view()}
         if j:
@@ -2150,7 +2196,7 @@ class Printer:
         """
         state = self.status()
         d = self._fields(state, ("state", "msg", "esp", "esp_version", "projector", "hdmi", "warmup_left_s",
-                                 "wait", "motor_rpm", "drops", "fit", "optics", "version", "engine"))
+                                 "wait", "motor_rpm", "manual_motor", "drops", "fit", "optics", "version", "engine"))
         d["settings"] = self._fields(state["settings"], ("last_id", "delay_s", "factor", "warmup_min", "default_revs"))
         if state.get("job") and d["state"] in ("wait", "print"):
             d["job"] = self._fields(state["job"], ("file", "rpm", "revs", "turn", "left_s", "progress"))
@@ -2209,7 +2255,7 @@ class Printer:
 
     def _check(self, fid, revs=None, factor=None, rpm=None, revision=None, plan_id=None):
         """(error, file, path, plan): what start() needs, and why it cannot start (None = it can)."""
-        if (self.busy() or self.fit_owner or self.optics or self.wifi_busy
+        if (self.busy() or self.motor_requested or self.fit_owner or self.optics or self.wifi_busy
                 or self.fw_state["state"] == "flashing" or self.upd_state["state"] == "updating"):
             return "busy", None, None, None
         f, path = self.lib.resolve(fid)
@@ -2221,6 +2267,8 @@ class Printer:
             return self.STALE_FILE, None, None, None
         if self.warm.connected is False:
             return "projector not connected (HDMI)", None, None, None
+        if not self.esp.connected:
+            return self.NO_SCREEN, None, None, None
         try:
             p = self.plan_for(f, revs, factor, rpm)
         except PrintError as error:
@@ -2251,29 +2299,34 @@ class Printer:
         err, f, _path, p = self._check(fid, revs, factor, rpm, revision, plan_id)
         if err:
             return err
-        if not self.esp.connected:
-            return self.NO_SCREEN
         fw = version_tuple(self.esp.version)
         if fw is not None and fw < ASK_FIRMWARE:  # an older board ignores ASK: nobody would ever be asked
             need = ".".join(map(str, ASK_FIRMWARE))
             return f"прошивка платы {self.esp.version} не спрашивает «Печатать?»: прошей плату {need} или новее"
+        args = dict(fid=fid, revs=revs, factor=p["factor"], delay_s=delay_s, per_job=per_job,
+                    rpm=rpm, revision=f.get("revision"), plan_id=self.plan_id(f, p))
+        self.expire_request()
+        if self.request and self.request["state"] == "waiting_confirm" and self.request["args"] == args:
+            return None  # retransmission: keep the original deadline and the question already on screen
         self.expire_request(replaced=True)
         name = screen_name(f["name"])
         lines = [f"ASK {int(p['revs'])} {int(round(p['time_s']))} {name}"]
         lines += [f"ASKW {w}"[:150] for w in self.ask_warnings(f, p)[:2]]
         self.request = {"state": "waiting_confirm", "id": fid, "name": f["name"], "revs": p["revs"],
                         "time_s": p["time_s"], "error": None, "t": time.monotonic(),
-                        "args": dict(fid=fid, revs=revs, factor=p["factor"], delay_s=delay_s, per_job=per_job,
-                                     rpm=rpm, revision=f.get("revision"), plan_id=self.plan_id(f, p)),
-                        "lines": lines}
+                        "args": args, "lines": lines}
         self.send_shape(fid)
         for line in lines:
-            self.esp.send(line)
+            if not self.esp.send(line):
+                self.request.update(state="error", error=self.NO_SCREEN)
+                self.esp.send("ASK END")
+                return self.NO_SCREEN
         log("print request:", f["name"], "waits for a yes on the screen")
         return None
 
     def answer(self, yes):
         with self.lock:
+            self.expire_request()
             r = self.request
             if not r or r["state"] != "waiting_confirm":
                 return
@@ -2286,8 +2339,8 @@ class Printer:
             if err is None:
                 r["job_seq"] = self.job["seq"]
             r["state"], r["error"] = ("started", None) if err is None else ("error", err)
-        if err:
-            self.esp.send(f"STATE ERROR {err}")
+            if err:
+                self.esp.send(f"STATE ERROR {err}")
 
     def cancel_request(self):
         """The web page's "Cancel" on a print that waits for its yes on the printer's screen."""
@@ -2302,14 +2355,16 @@ class Printer:
 
     def expire_request(self, replaced=False):
         """Drop a request nobody answered (or one a newer print replaces): the screen leaves it."""
-        r = self.request
-        if r and r["state"] == "waiting_confirm" and (replaced or time.monotonic() - r["t"] >= self.ASK_TIMEOUT_S):
-            r["state"] = "replaced" if replaced else "expired"
-            self.esp.send("ASK END")
+        with self.lock:
+            r = self.request
+            if r and r["state"] == "waiting_confirm" and (replaced or time.monotonic() - r["t"] >= self.ASK_TIMEOUT_S):
+                r["state"] = "replaced" if replaced else "expired"
+                self.esp.send("ASK END")
 
     def request_view(self):
-        r = self.request
-        return {k: v for k, v in r.items() if k not in ("t", "args", "lines")} if r else None
+        with self.lock:
+            r = self.request
+            return {k: v for k, v in r.items() if k not in ("t", "args", "lines")} if r else None
 
     def ask_warnings(self, f, p):
         """What the screen should say next to "Print?": only the controller knows these."""
@@ -2330,11 +2385,13 @@ class Printer:
     def ask_again(self):
         """The board (re)started while a print waits for its yes: ask on the screen again. Without this
         the question was gone and the request waited 10 minutes for an answer nobody could give."""
-        r = self.request
-        if r and r["state"] == "waiting_confirm" and r.get("lines"):
-            self.send_shape(r["id"])
-            for line in r["lines"]:
-                self.esp.send(line)
+        with self.lock:
+            self.expire_request()
+            r = self.request
+            if r and r["state"] == "waiting_confirm" and r.get("lines"):
+                self.send_shape(r["id"])
+                for line in r["lines"]:
+                    self.esp.send(line)
 
     # ---- which way the vial turns, and the gear: one place
     # The board's screen sets them (Service → Motor, the wizard). Which way "DIR 0" turns the vial
@@ -2402,7 +2459,9 @@ class Printer:
         self.expire_request(replaced=True)  # started some other way: the question on the screen goes
         if self.settings["factor"] != old_factor:
             self.esp.send("EXPOSURE " + self.exposure_pct())
+        previous = self.job
         self.job = dict(p, id=fid, file=f["name"], path=path, video_rev_s=f["rev_s"], fps=f.get("fps"),
+                        started_at=time.monotonic(), counter_sign=-1 if self.settings["profile"].get("motor_dir_inv") else 1,
                         delay_s=delay_s, frames_per_rev=self.frames_per_turn(f), phase=f.get("frame0_angle_deg") or 0.0,
                         format=f.get("format", "video"), plan=f.get("plan") if isinstance(f.get("plan"), dict) else None,
                         resin=f.get("resin"), printer_profile_id=f.get("printer_profile_id"),
@@ -2421,13 +2480,19 @@ class Printer:
             self.preview = None
         self.stop_flag.clear()
         self.stop_reason = ""
-        threading.Thread(target=self._run_angle if self.angle_mode else self._run, name="printer-job",
-                         daemon=True).start()
+        try:
+            threading.Thread(target=self._run_angle if self.angle_mode else self._run, name="printer-job",
+                             daemon=True).start()
+        except RuntimeError:
+            self.job = previous
+            self.state, self.msg = "error", "Не удалось запустить печать. Повтори попытку."
+            return self.msg
         return None
 
     def stop(self, reason="со страницы принтера"):
         # Serialize with answer(): a delayed GO must not resurrect a cancelled print.
         with self.lock:
+            self.last_stop = time.monotonic()
             self.cancel_request()
             if self.busy() and not self.stop_flag.is_set():
                 log("print stop:", reason)
@@ -2435,17 +2500,25 @@ class Printer:
             self.stop_flag.set()
             if self.optics:
                 self._black()
+            if not self.busy() and (self.motor_requested or self.motor_rpm > 0):
+                return self.motor(False)
 
     def motor(self, on, rpm=None):
         with self.lock:
-            if self.busy() or (on and (self.fit_owner or self.optics)):
+            if self.busy() or (on and self.controls_busy()):
                 return "busy"
             if self.optics:
                 self._black()
-            if rpm and on:
-                self.esp.send(f"RPM {float(rpm):.4f}")
-            if self.esp.send(f"SPIN {1 if on else 0}"):
-                self.motor_requested = on
+            if on and not self.esp.connected:
+                return self.NO_SCREEN
+            if on and rpm is not None:
+                if not _num(rpm) or not self.RPM_RANGE[0] <= rpm <= self.RPM_RANGE[1]:
+                    return "Скорость должна быть от 1 до 30 об/мин"
+                if not self.esp.send(f"RPM {rpm:.4f}"):
+                    return "Не удалось задать скорость мотора"
+            if not self.esp.send(f"SPIN {1 if on else 0}"):
+                return "Не удалось передать команду мотору"
+            self.motor_requested = on
             return None
 
     def job_setup(self):
@@ -2908,7 +2981,8 @@ class Printer:
         self.list_generation = (self.list_generation % 2_000_000_000) + 1
         self.list_selection = []
         extra = f" {start} {self.list_generation} {int(recent)}" if extended else ""
-        e.send(f"FL BEGIN {len(files)} {100 * (s['factor'] - 1):.0f} {s['delay_s']:.0f} {int(s['default_revs'])} "
+        delay = f"{s['delay_s']:.1f}" if extended else f"{s['delay_s']:.0f}"
+        e.send(f"FL BEGIN {len(files)} {100 * (s['factor'] - 1):.0f} {delay} {int(s['default_revs'])} "
                f"{1 if self.angle_mode else 0} {total}{extra}")
         for i, f in enumerate(files):
             if extended:
@@ -3024,6 +3098,16 @@ class Printer:
             self.wifi_busy = False
         self.esp.send(reply)
 
+    def _queued_print(self, ev, received):
+        # A slow USB listing can hold up the event queue. A click received before
+        # STOP, a board reset or a replacement ASK belongs to the previous job.
+        with self.lock:
+            if received < max(self.last_stop, getattr(self.esp, "reset_at", 0)):
+                return
+            if ev in ("GO", "NO") and self.request and received < self.request["t"]:
+                return
+            self.on_esp_event(ev)
+
     def on_esp_event(self, ev):
         p = ev.split()
         if not p:
@@ -3076,12 +3160,13 @@ class Printer:
                                      delay_s=delay, rpm=rpm, per_job=p[0] != "PRINT")
             if err:
                 self.esp.send(f"STATE ERROR {err}")
-        elif p[0] in ("GO", "NO"):
+        elif p in (["GO"], ["NO"]):
             self.answer(p[0] == "GO")
         elif p[0] == "CFG":  # EV CFG DIR 0 GEAR 1.0000 (a change on the screen) / CFG RPM … DIR … GEAR … (GET)
             kv = dict(zip(p[1::2], p[2::2]))
-            if kv.get("SPIN") in ("0", "1") and not self.busy():
-                self.motor_requested = kv["SPIN"] == "1"
+            with self.lock:
+                if kv.get("SPIN") in ("0", "1") and not self.busy():
+                    self.motor_requested = kv["SPIN"] == "1"
             try:
                 d = int(kv["DIR"]) if "DIR" in kv else None
                 g = float(kv["GEAR"]) if "GEAR" in kv else None
@@ -3330,10 +3415,36 @@ class Printer:
                                                "board": bool(u["fw"])} if u else None)
 
     # ---- the job thread
+    FRAME_TIMEOUT_S = 600.0
+
+    def _check_running(self, j):
+        if self.stop_flag.is_set():
+            raise InterruptedError
+        if self.warm.connected is False:
+            raise PrintError("Пропало подключение HDMI")
+        if not self.esp.connected:
+            raise PrintError("Пропала связь с платой")
+        if getattr(self.esp, "reset_at", 0) > j.get("started_at", 0):
+            raise PrintError("Плата перезапустилась во время печати")
+
+    def _ready_for_light(self, j, pos):
+        self._check_running(j)
+        if not pos or (self.angle_mode and time.monotonic() - pos[4] > 0.5):
+            raise PrintError("ESP не отвечает")
+        # A board can report "at speed" at its own step-rate cap. Verify
+        # the requested speed as well, allowing for four-decimal serial I/O.
+        if not pos[2] or abs(pos[1] - j["rpm"]) > 0.0002:
+            raise PrintError(f"Мотор не набрал заданную скорость {j['rpm']:.4f} об/мин")
+        if self.angle_mode and j["rpm"] > self.max_rpm(j) + 1e-9:
+            raise PrintError("Частота HDMI изменилась. Проектор не успеет показать все кадры.")
+        if j["setup"] != self.job_setup():
+            raise PrintError(self.STALE_PLAN)
+
     def _wait(self, seconds_fn, kind):
         """Dark waiting with a countdown on the screens. seconds_fn() -> seconds left (or 0)."""
         last = 0
         while not self.stop_flag.is_set():
+            self._check_running(self.job)
             left = seconds_fn()
             if left <= 0:
                 self.wait = None
@@ -3342,19 +3453,46 @@ class Printer:
             if time.monotonic() - last > 0.5:
                 last = time.monotonic()
                 self.esp.send(f"WAIT {int(left + 0.99)} {kind}")
-            time.sleep(0.1)
+            self.stop_flag.wait(0.1)
         raise InterruptedError
 
     def _announce_job(self, j):
         # The first argument of TURNS stays compatible with older screens.
         e = self.esp
         self.send_shape(j["id"])
-        e.send("FILE " + screen_name(j["file"]))
-        e.send(f"TURNS {j['revs']} {j['time_s']:.2f} {100 * j['factor']:.2f} "
-               f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
-        e.send(f"RPM {j['rpm']:.4f}")
-        e.send("SPIN 1")
-        e.send("STATE PRINT")
+        turns = (f"TURNS {j['revs']} {j['time_s']:.2f} {100 * j['factor']:.2f} "
+                 f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
+        for line in ("FILE " + screen_name(j["file"]), turns, f"RPM {j['rpm']:.4f}", "SPIN 1", "STATE PRINT"):
+            self._check_running(j)
+            if not e.send(line):
+                raise PrintError("Не удалось передать задание на плату")
+
+    def _end_projection(self, abort=False):
+        # A lost projector must never skip the independent motor stop.
+        if abort and self.angle_mode:
+            try:
+                self.proj.stop()
+            except OSError:
+                log("projector: STOP failed")
+        try:
+            dark = self.proj.black() is not False
+        except OSError:
+            dark = False
+        if not self.esp.send("SPIN 0"):
+            return "Не удалось передать команду остановки мотора"
+        if not dark:
+            return "Не удалось передать команду отключения проекции"
+        return None
+
+    def _abort_job(self, error=None):
+        failure = self._end_projection(abort=True)
+        if failure or error:
+            msg = failure or str(error)
+            self.esp.send(f"STATE ERROR {msg[:40]}")
+            self.state, self.msg = "error", msg
+        else:
+            self.esp.send("STATE IDLE")
+            self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
 
     def _run(self):
         j = self.job
@@ -3362,7 +3500,9 @@ class Printer:
         entry = self.history_entry(j, "mpv")
         try:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
-            self.proj.black()
+            if self.proj.black() is False:
+                raise PrintError("Нет связи с проектором")
+            self._check_running(j)
             self._announce_job(j)
             # 1) motor up to speed
             t0 = time.monotonic()
@@ -3383,39 +3523,40 @@ class Printer:
             t_dark = time.monotonic() + j["delay_s"]
             self._wait(lambda: t_dark - time.monotonic(), "dark")
             # 4) light: video at its own clock, the motor follows
-            self.proj.play_loop(j["path"], 1.0, j["offset_px"])
+            self._ready_for_light(j, e.query_pos())
+            reply = self.proj.play_loop(j["path"], 1.0, j["offset_px"])
+            if not reply or reply.get("error") != "success":
+                raise PrintError("Не удалось запустить видео")
             for _ in range(100):
+                self._check_running(j)
                 tpos = self.proj.get("time-pos")
-                if tpos is not None:
+                if _num(tpos):
                     break
-                time.sleep(0.05)
+                self.stop_flag.wait(0.05)
             else:
                 raise PrintError("видео не запустилось")
             # the vial angle := where the video is right now (frame 0 sits at frame0_angle_deg), so they
             # start in phase
             j["angle0"] = ((tpos % j["rev_s"]) / j["rev_s"] * 360.0 + j.get("phase", 0.0)) % 360.0
-            e.send(f"SETANGLE {j['angle0']:.4f}")
+            self._check_running(j)
+            if not e.send(f"SETANGLE {j['counter_sign'] * j['angle0']:.4f}"):
+                raise PrintError("Не удалось синхронизировать угол с платой")
             entry["angle0"] = round(j["angle0"], 4)
             dfps = self.proj.get("display-fps")
-            if dfps:
+            if _num(dfps, positive=True):
                 self.settings["display_fps"] = round(float(dfps), 3)
             drops0 = (self.proj.get("frame-drop-count") or 0) + (self.proj.get("decoder-frame-drop-count") or 0)
             self.state = "print"
             self._expose(j, drops0)
-            self.proj.black()
-            e.send("SPIN 0")
+            failure = self._end_projection()
+            if failure:
+                raise PrintError(failure)
             self._finish(entry)
         except InterruptedError:
-            self.proj.black()
-            e.send("SPIN 0")
-            e.send("STATE IDLE")
-            self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
+            self._abort_job()
         except Exception as ex:  # noqa: BLE001
             log("print error:", ex, "| turn", j.get("turn"), "of", j.get("revs"))
-            self.proj.black()
-            e.send("SPIN 0")
-            e.send(f"STATE ERROR {str(ex)[:40]}")
-            self.state, self.msg = "error", str(ex)
+            self._abort_job(ex)
         finally:
             with self.lock:
                 if self.job is j:
@@ -3426,9 +3567,13 @@ class Printer:
         # The dial and HTTP can both answer the instant they see "done".
         # Publish only after the new record is available to either client.
         with self.lock:
+            if self.stop_flag.is_set():
+                raise InterruptedError
             entry.update(drops=self.drops, sync_ms=self.sync_ms)
-            self.history.append(entry)
-            self.save_history()
+            try:
+                self.save_history(entry)
+            except OSError:
+                raise PrintError("Печать завершена, но записать её в журнал не удалось") from None
             self.wait = None
             self.state = "done"
             self.esp.send(f"STATE DONE {entry['n']}" + self._coverage(entry))
@@ -3438,6 +3583,8 @@ class Printer:
         """Ask the ESP for the angle 20 times a second and hand it to the player, for the whole job.
         A lost answer is asked again at once (the player keeps the light on from its own prediction
         for up to ANGLE_LOST_NS, but no longer)."""
+        previous = None
+        moving = False
         while not done.is_set():
             p = self.esp.query_pos()
             if p:
@@ -3446,9 +3593,16 @@ class Printer:
                 with feed_lock:
                     if done.is_set():
                         return
-                    self.last_pos = (a, rpm, at_speed, t_mid, time.monotonic())
+                    if self.proj.angle(a, rpm, int(t_mid * 1e9), int(rtt * 1e9)) is False:
+                        self.last_pos = None
+                        self.proj.events.put(("ERR", "Не удалось передать угол колбы"))
+                        return
+                    # The player learns the sign of the step counter from two
+                    # different positions. One sample can still be DIR 0 or DIR 1.
+                    moving = moving or (previous is not None and a != previous)
+                    previous = a
+                    self.last_pos = (a, rpm, at_speed and moving, t_mid, time.monotonic())
                     self.motor_angle, self.motor_rpm = a, rpm
-                    self.proj.angle(a, rpm, int(t_mid * 1e9), int(rtt * 1e9))
                 done.wait(0.05)
             else:
                 time.sleep(0.005)  # no answer within 0.15 s: again now, not 50 ms later
@@ -3466,26 +3620,24 @@ class Printer:
         done = threading.Event()
         feed_lock = threading.Lock()
 
-        def end_projection(stop):
+        def stop_feed():
             # Finish an in-flight write before BLACK, without waiting for a USB reply.
             with feed_lock:
                 done.set()
-            if stop:
-                pr.stop()
-            pr.black()
-            e.send("SPIN 0")
 
         try:
             self.state, self.msg, self.sync_ms, self.drops, self.pattern = "wait", "", None, 0, "black"
             self.last_pos = None
-            pr.black()
+            if pr.black() is False:
+                raise PrintError("Нет связи с проектором")
+            self._check_running(j)
             frames = j["frames_per_rev"]
             if j.get("reversed"):
                 log("the video turns the other way than the motor: frames go backwards")
             # unpacks while the motor spins up
             pr.load(j["path"], frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
-            threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
             self._announce_job(j)
+            threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
             t0 = time.monotonic()
             loaded = {}
 
@@ -3493,6 +3645,8 @@ class Printer:
                 while True:
                     w, rest = self._proj_event(0)
                     if w is None:
+                        if "info" not in loaded and time.monotonic() - t0 > self.FRAME_TIMEOUT_S:
+                            raise PrintError("кадры не готовы за 10 минут")
                         return
                     if w == "LOADED":
                         count = rest.partition(" ")[0]
@@ -3516,48 +3670,48 @@ class Printer:
             self._wait(spin_left, "spin")
             # 2) projector warm-up, 3) the last frames, 4) dark spin for the resin
             self._wait(lambda: (events_until_loaded(), self.warm.left(self.settings["warmup_min"]) or 0)[1], "warm")
-            said = False
-            while "info" not in loaded:
-                if not said:
-                    e.send("MSG Готовлю кадры…")
-                    said = True
-                if time.monotonic() - t0 > 600:
-                    raise PrintError("кадры не готовы за 10 минут")
+            if "info" not in loaded:
+                e.send("MSG Готовлю кадры…")
                 self._wait(lambda: (events_until_loaded(), 0 if "info" in loaded else 1)[1], "spin")
             t_dark = time.monotonic() + j["delay_s"]
             self._wait(lambda: t_dark - time.monotonic(), "dark")
             events_until_loaded()  # catch a projector failure during the dark pause
-            if self.stop_flag.is_set():
-                raise InterruptedError
             # 5) light: the player shows frames by angle for exactly N turns, then goes black itself
-            pr.arm(j["revs"])
+            with self.lock:
+                self._ready_for_light(j, self.last_pos)
+                pr.arm(j["revs"])
             t_arm = time.monotonic()
             w, rest = None, ""
             while w not in ("LIGHT", "ERR") and time.monotonic() - t_arm < 2.0:
+                self._check_running(j)
                 w, rest = self._proj_event(0.1)
+            self._check_running(j)
             if w != "LIGHT":
                 raise PrintError("проектор не включил свет: " + (rest or "нет ответа")[:50])
             try:
-                j["angle0"] = float(rest.split()[0])  # the angle the light came on at
-                entry["angle0"] = round(j["angle0"], 4)
+                angle0 = float(rest.split()[0])  # the angle the light came on at
+                if not math.isfinite(angle0):
+                    raise ValueError
             except (ValueError, IndexError):
-                pass
+                raise PrintError("Проектор не сообщил начальный угол") from None
+            j["angle0"], entry["angle0"] = angle0, round(angle0, 4)
             self.state = "print"
             if pr.hz:
                 self.settings["display_fps"] = round(pr.hz, 3)
             result = self._watch_light(j, done)
             entry.update(result)
-            end_projection(stop=False)
+            stop_feed()
+            failure = self._end_projection()
+            if failure:
+                raise PrintError(failure)
             self._finish(entry)
         except InterruptedError:
-            end_projection(stop=True)
-            e.send("STATE IDLE")
-            self.state, self.msg = "idle", "остановлено " + (self.stop_reason or "")
+            stop_feed()
+            self._abort_job()
         except Exception as ex:  # noqa: BLE001
             log("print error:", ex, "| turn", j.get("turn"), "of", j.get("revs"))
-            end_projection(stop=True)
-            e.send(f"STATE ERROR {str(ex)[:40]}")
-            self.state, self.msg = "error", str(ex)
+            stop_feed()
+            self._abort_job(ex)
         finally:
             done.set()
             with self.lock:
@@ -3570,20 +3724,29 @@ class Printer:
         e, pr = self.esp, self.proj
         total = j["revs"] * 360.0
         last_msg = 0
-        last_stat = time.monotonic()
+        last_stat = last_motion = time.monotonic()
+        max_deg = 0.0
         while True:
-            if self.stop_flag.is_set():
-                raise InterruptedError
+            self._check_running(j)
             w, rest = self._proj_event(0.1)
+            self._check_running(j)
             if w == "DONE":
                 f = rest.split()
-                self.drops = int(f[1])
-                j.update(turn=j["revs"], left_s=0, progress=1.0)
-                e.send("PROG 100 0")
-                result = {"flips": int(f[0]), "missed_vsync": int(f[1]), "dose_min": int(f[2]), "dose_max": int(f[3]),
-                          "dose_mean": float(f[4]), "fill_ms_max": float(f[5])}
+                try:
+                    flips, missed, lo, hi = map(int, f[:4])
+                    mean, fill = map(float, f[4:6])
+                    if not (flips > 0 and missed >= 0 and 0 <= lo <= mean <= hi and
+                            math.isfinite(mean) and math.isfinite(fill) and fill >= 0):
+                        raise ValueError
+                except ValueError:
+                    raise PrintError("Проектор прислал неверный отчёт о печати") from None
+                result = {"flips": flips, "missed_vsync": missed, "dose_min": lo, "dose_max": hi,
+                          "dose_mean": mean, "fill_ms_max": fill}
                 if len(f) >= 7 and f[6].isdecimal() and 0 <= int(f[6]) <= j["frames_per_rev"]:
                     result["presented_frames"] = int(f[6])
+                self.drops = missed
+                j.update(turn=j["revs"], left_s=0, progress=1.0)
+                e.send("PROG 100 0")
                 return result
             if w == "ERR":
                 raise PrintError("проектор: " + rest[:60])
@@ -3602,8 +3765,12 @@ class Printer:
             st = pr.stat
             if st:
                 deg, _flips, missed, _fill, resid = st[:5]
+                if deg > max_deg:
+                    max_deg, last_motion = deg, now
+                elif now - last_motion > 2.0:
+                    raise PrintError("Не меняется угол проекции")
                 prog = max(0.0, min(1.0, deg / total))
-                left = (total - deg) / (j["rpm"] * 6.0)
+                left = max(0.0, total - deg) / (j["rpm"] * 6.0)
                 self.drops, self.sync_ms = int(missed), resid
                 j.update(turn=min(j["revs"], int(max(0.0, deg) / 360.0) + 1), left_s=left, progress=prog)
                 if now - last_msg > 0.5:
@@ -3623,10 +3790,10 @@ class Printer:
         last_msg = 0
         rpm_cmd = j["rpm"]
         while True:
-            if self.stop_flag.is_set():
-                raise InterruptedError
+            self._check_running(j)
             p = e.query_pos()
             tpos = self.proj.get("time-pos")
+            self._check_running(j)
             now = time.monotonic()
             # -- faults
             if p is None:
@@ -3643,23 +3810,24 @@ class Printer:
             elif now - tpos_t > 1.0:
                 raise PrintError("видео зависло")
             # -- end exactly on the turn boundary
-            angle_now = angle + rpm * 6.0 * (now - t_m)
+            angle_now = j.get("counter_sign", 1) * angle + rpm * 6.0 * (now - t_m)
             remaining = total_deg - angle_now
             if remaining <= rpm * 6.0 * 0.4:
-                time.sleep(max(0.0, remaining / (rpm * 6.0)))
+                if self.stop_flag.wait(max(0.0, remaining / (rpm * 6.0))):
+                    raise InterruptedError
                 self.proj.black()
                 j.update(turn=j["revs"], left_s=0, progress=1.0)
                 e.send(f"PROG 100 0")
                 return
             # -- phase lock: motor follows the video
             if tpos is not None:
-                motor_phase = (angle_now / 360.0) % 1.0
+                motor_phase = ((angle_now - j.get("phase", 0.0)) / 360.0) % 1.0
                 video_phase = (tpos % T) / T
                 err = (video_phase - motor_phase + 0.5) % 1.0 - 0.5  # turns, + = motor behind
                 err_s = err * T
                 err_f = err_s if err_f is None else err_f * 0.6 + err_s * 0.4
                 trim = max(-0.02, min(0.02, err_f / 2.0))  # close the gap in ~2 s, never more than 2 %
-                new_cmd = j["rpm"] * (1 + trim)
+                new_cmd = max(self.RPM_RANGE[0], min(self.RPM_RANGE[1], j["rpm"] * (1 + trim)))
                 if abs(new_cmd - rpm_cmd) > 1e-4:
                     rpm_cmd = new_cmd
                     e.send(f"RPM {rpm_cmd:.4f}")
@@ -4338,6 +4506,15 @@ def num(b, key, default=None, lo=None, hi=None, kind=float):
     return int(round(x)) if kind is int else x
 
 
+def print_turns(b):
+    revs = num(b, "revs")
+    if revs is None:
+        return None
+    if not revs.is_integer() or not 1 <= revs <= MAX_TURNS:
+        raise BadRequest("Задай целое число оборотов от 1 до 100 000")
+    return int(revs)
+
+
 def text(b, key, default=""):
     v = b.get(key, default)
     if v is None:
@@ -4583,15 +4760,19 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         b = self._body()
         if u.path == "/api/print":  # "confirm": true = SpinSlicer: wait for a yes on the printer's screen
-            args = (text(b, "id"), num(b, "revs", lo=1, hi=MAX_TURNS, kind=int), num(b, "factor", lo=0.05, hi=20),
+            args = (text(b, "id"), print_turns(b), num(b, "factor", lo=0.05, hi=20),
                     num(b, "delay_s", lo=0, hi=600))
             per_job = b.get("per_job", False)
             if not isinstance(per_job, bool):
                 raise BadRequest("per_job: true/false")
+            if not isinstance(b.get("confirm", False), bool):
+                raise BadRequest("confirm: true/false")
             submit = p.ask if b.get("confirm") else p.start
-            err = submit(*args, per_job=per_job, rpm=num(b, "rpm"), revision=text(b, "revision", None),
-                         plan_id=text(b, "plan_id", None))
-            return self._json({"ok": err is None, "error": err, "code": error_code(err), "request": p.request_view()},
+            with p.lock:
+                err = submit(*args, per_job=per_job, rpm=num(b, "rpm"), revision=text(b, "revision", None),
+                             plan_id=text(b, "plan_id", None))
+                request = p.request_view()
+            return self._json({"ok": err is None, "error": err, "code": error_code(err), "request": request},
                               409 if err == p.NO_SCREEN else 200)
         if u.path == "/api/plan":  # what a print would be with these settings (for the web form)
             f, _ = a.lib.resolve(text(b, "id"))
@@ -4601,8 +4782,8 @@ class Handler(BaseHTTPRequestHandler):
                 f = a.lib.with_video_revs(f, num(b, "video_revs", lo=0.01, hi=100000))
             try:
                 with p.lock:
-                    plan = p.plan_for(f, num(b, "revs", lo=1, hi=MAX_TURNS, kind=int),
-                                      num(b, "factor", lo=0.05, hi=20), num(b, "rpm"))
+                    plan = p.plan_for(f, print_turns(b), num(b, "factor", lo=0.05, hi=20),
+                                      num(b, "rpm"), suggest_turns=True)
                     preview = dict(plan, revision=f.get("revision"), setup=p.job_setup(), plan_id=p.plan_id(f, plan),
                                    frames_per_rev=p.frames_per_turn(f), display_hz=p.display_hz())
             except PrintError as error:
@@ -4631,12 +4812,14 @@ class Handler(BaseHTTPRequestHandler):
             err = p.set_profile(b)
             return self._json({"ok": err is None, "error": err, "printer": p.profile()}, 200 if err is None else 400)
         if u.path == "/api/stop":
-            p.stop()
-            return self._json({"ok": True})
+            err = p.stop()
+            return self._json({"ok": False, "error": err} if err else {"ok": True})
         if u.path == "/api/request/cancel":
             return self._json({"ok": p.cancel_request()})
         if u.path == "/api/motor":
-            err = p.motor(bool(b.get("on")), num(b, "rpm", lo=0, hi=60))
+            if not isinstance(b.get("on"), bool):
+                raise BadRequest("on: true/false")
+            err = p.motor(b["on"], num(b, "rpm") if b["on"] else None)
             return self._json({"ok": err is None, "error": err})
         if u.path == "/api/revs":
             a.lib.set_revs(text(b, "id"), num(b, "revs", 1, lo=0.01, hi=100000))
