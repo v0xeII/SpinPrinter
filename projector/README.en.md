@@ -70,7 +70,7 @@ frame, how even the vsyncs are and how many were missed. The last line `RESULT �
 | `LOADING i n` · `LOADED n w h raw_MB lz4_MB seconds` | unpacking / ready |
 | `LIGHT <angle>` | light on |
 | `STAT <degrees done> <frames> <missed vsync> <max ms per frame> <angle jitter ms>` | twice a second while lit |
-| `DONE <frames> <missed> <min> <max> <mean> <max ms>` | N turns done; min/max/mean = refreshes each frame stayed up |
+| `DONE <frames> <missed> <min> <max> <mean> <max ms> <presented>` | The first six values are unchanged. `presented` counts distinct source frames shown at least once over the entire job. |
 | `STOPPED` · `ERR text` · `INFO text` | |
 
 ## Even dose

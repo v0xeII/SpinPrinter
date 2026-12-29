@@ -21,10 +21,12 @@ printable ASCII input.
 
 ### Printing
 
-**Print** lists up to 32 files from USB storage and network uploads. The full list is available
-on the printer page. A job sent from SpinSlicer waits up to 10 minutes for confirmation
-on the printer.
+**Print** lists both USB files and uploads. The controller sends pages of 12 files.
+Older controllers send up to 32 files. A SpinSlicer start request expires after 10 minutes.
 
+- **Frames** previews up to 36 projections from the first turn of a `.spin` file. The combined
+  view takes the brightest sample at each pixel. Guides use the saved vial bounds. Preview
+  leaves the motor and projector off and does not measure dose.
 - **Exposure** appears for files with an exposure plan. 100% is the planned exposure adjusted
   for the resin. The value in seconds is the target light time. Changes on this screen apply
   only to the current job.
@@ -38,16 +40,20 @@ on the printer.
   printing above the speed limit for the file.
 
 During printing the time remaining updates in place. The screen also shows a progress bar,
-speed and turn number. Afterwards you can rate the result or skip the rating.
+speed and turn number. A second page shows the job settings. The result screen reports
+incomplete frame coverage when the player supplies counts. The rating is optional.
+
+**Print history** shows up to eight recent jobs. Restoring settings opens the setup page
+for review. Starting the job still requires confirmation.
 
 ### Settings
 
 - **Motor**. Test rotation, speed, direction, acceleration, microsteps, steps per turn, gear
   ratio, a single-turn test and angle reset.
 - **Projector**. Calibration and the exposure default.
-- **Display**. Light or dark theme, Russian or English.
+- **Display & input**. Theme, language, encoder direction and double click.
 - **Sound**. Volume and button clicks for the optional buzzer.
-- **System**. Firmware version, Raspberry Pi and network status, available storage, print
+- **System**. Firmware version, board pinout, Raspberry Pi status, available storage, print
   count, projector hours, board statistics, updates, restart and shutdown.
 
 ### Projector
@@ -58,7 +64,8 @@ or an empty vial without resin.
 1. **Focus**. The grid contains horizontal and vertical lines of different widths.
    Check how clearly the fine lines resolve at the centre and edges.
 2. **Fit to vial**. Align the two bright lines with the vial edges. **Save** writes the width
-   and offset to the profile. **Back** closes fitting without saving.
+   and offset to the profile. Up to three previous alignments for that resolution are
+   available. **Back** closes fitting without saving.
 3. **Centering**. Check whether the vertical line matches the vial's rotation axis. The line
    falls midway between the saved bounds. The cross mark indicates half the frame height.
 4. **Collimation**. Compare the width and height of the marked frame in two planes. Move
@@ -183,6 +190,14 @@ line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backli
 | Direction | Command | Meaning |
 |---|---|---|
 | ESP → Pi | `EV LIST` | Request the file list. |
+| ESP → Pi | `EV LIST offset`, `EV RECENT` | With `ui=2` in `SYS`, request a page or recent jobs. |
+| Pi → ESP | `FL BEGIN n delta delay turns angle total offset token recent` | Extended list. The next list supersedes this token. `recent=1` identifies history. |
+| Pi → ESP | `FL REC i number date verdict turns rpm pct delay seconds reason [shown total]` | Job record before its file row. Nonzero `reason` means view only. |
+| Pi → ESP | `FL VIEWS i frames` | Previewable frames per turn. |
+| ESP → Pi | `EV VIEW token i ticket sample` | Zero-based sample or `peak` for combined view. |
+| Pi → ESP | `VIEW ticket BEGIN left right [side]`, `VIEW ticket index hex`, `VIEW ticket END` | 96×60 thumbnail in 45 chunks of 4-bit pixels. Failure returns `VIEW ticket ERROR`. |
+| Pi → ESP | `FL END token` | End of this page. |
+| ESP → Pi | `EV RUN token i turns pct delay auto end` | Start with an absolute exposure percentage. An explicit rpm may replace `auto`. |
 | Pi → ESP | `FL BEGIN n delta delay turns angle total` | File count in this batch, rounded exposure change, default delay and turns, angle mode (1/0) and total file count. |
 | Pi → ESP | `FL i rpm usb plan tolerance rev_s cadence_ok name` | Zero-based index, source rpm, USB flag, planned turns adjusted for resin, tolerance in %, seconds per turn, even cadence (1/0) and name. |
 | Pi → ESP | `FL SPEED i max_rpm` | Speed limit sent after the file row in angle mode. |
@@ -195,11 +210,11 @@ line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backli
 | Pi → ESP | `ASK turns seconds name` · `ASKW text` · `ASK END` | SpinSlicer confirmation request, up to two warnings, dismissal. |
 | ESP → Pi | `EV GO` · `EV NO` | Accept or decline. |
 | ESP → Pi | `EV STOP` | Confirmed print stop. |
-| ESP → Pi | `EV RESULT under/ok/over` | Print rating. Skipping the rating sends no event. |
+| ESP → Pi | `EV RESULT under/ok/over [number]` | Print rating. Skipping the rating sends no event. |
 
-`pct` is an absolute percentage. Print commands use `delta` for the difference from 100%.
-For example, at 103.25% exposure the controller sends `FL EXPOSURE 103.25`. The board requests
-five turns with a three-second delay by sending `EV PRINT_JOB 0 5 3.25 3`.
+`EV RUN` carries an absolute percentage. For example, `EV RUN 52 0 5 103.25 3.0 auto end`
+requests a 103.25% exposure. Legacy commands send the difference from 100% as in
+`EV PRINT_JOB 0 5 3.25 3`.
 
 `turns` counts whole rotations and `delay` is in seconds. A `plan` or `tolerance` of `-1` means
 that value is missing. When `rpm = 0` the file cannot print and `name` includes the reason.
@@ -234,6 +249,7 @@ command only displays the target. Vial fitting uses the separate `FIT` protocol.
 | Direction | Command | Meaning |
 |---|---|---|
 | ESP → Pi | `EV FIT START` | Request fitting from the printer screen. |
+| Pi → ESP | `VIAL width left right dd.mm hh:mm` | Previous bounds at the current display width. |
 | Pi → ESP | `FIT width left right` | Projector frame width and current bounds. |
 | ESP → Pi | `EV FIT PREVIEW left right` | Preview without saving. |
 | ESP → Pi | `EV FIT SAVE left right` | Save both bounds together. |
@@ -301,6 +317,9 @@ Both **Wi-Fi Pi** and **Share Wi-Fi with Pi** use these commands.
 | ESP → Pi | `EV SPIN 1/0` · `EV RPM 9.5` | Changes on the Motor page. |
 | ESP → Pi | `EV CFG DIR 0 GEAR 1.0000` | Direction inversion and gear ratio. |
 | Pi → ESP | `STATE PRINT` · `STATE DONE` · `STATE IDLE` · `STATE ERROR text` | Print state or error message. |
+| Pi → ESP | `STATE DONE number [shown total]` | Job number. Where available, `shown` counts distinct frames seen at least once over the entire print. |
+| Pi → ESP | `TURNS turns seconds pct delay frames rpm`, `WAIT 0 frames decoded` | Job settings and progress while preparing the first turn. |
+| Pi → ESP | `PROG percent left turn`, `DROPS count HDMI` | Current turn and missed display refreshes. |
 | Pi → ESP | `FILE name` · `TURNS 6` · `WAIT 30 warm` | Name, turns, seconds until light and phase (`spin`, `warm`, `dark`). |
 | Pi → ESP | `PROG 42 80` | 42% complete, 80 seconds left. |
 | Pi → ESP | `SYNC 12` · `DROPS 2` | In angle mode, smoothed prediction error in ms and missed display refreshes. In mpv mode, sync error and dropped video frames. |

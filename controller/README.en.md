@@ -96,14 +96,22 @@ The printer:
 Plain videos, `name.spin.json` beside them and JSON in the MP4 tag keep working.
 
 ### Printer profile and print log
-The "Printer profile" card on the page holds what the slicer needs for its maths: network name,
-projector irradiance and contrast, vial diameter, wall and glass, motor gear and direction.
+**Settings** shows the printer name, irradiance, contrast, vial geometry, glass index and
+motor direction. The motor gear ratio follows the board settings. If another client edits
+the same field, choose which value to keep before saving.
 The projector reports its resolution and refresh rate. Fitting supplies the width and offset.
 Before calibration, these fields are `null` in `GET /api/printer`. The profile lives in
 `settings.json` and has a stable `id`.
 
-The print log (`GET /api/history`) keeps the file, the plan, the turns really used, the exposure
-correction, the resin and the "how did it come out" answer, so the slicer can tune the resin's dose.
+The print log (`GET /api/history`) includes the plan, actual turns, resin, exposure and rating.
+When the player reports `presented_frames`, that count covers the whole job. A missed display
+refresh and an unseen source frame are different events. A frame skipped in one turn may
+appear in the next. Restoring settings opens a draft for review and checks the file and setup.
+
+**Files** updates after an upload from SpinSlicer. The live page keeps its source and search
+text in the URL fragment. For `.spin` files, **View projections** samples up to 36 frames from
+the first turn. The combined view displays the maximum sampled brightness at each pixel.
+The section view combines sample rows at a chosen height. Neither view predicts curing.
 
 ### Exposure and speed
 
@@ -180,6 +188,8 @@ the existing service name and file paths.
 |---|---|
 | `PUT /api/files/<name>` | upload a `.spin` or a video (body = the file): `curl -T part.spin http://spinprinter.local/api/files/part.spin`. Answer `{"ok":true,"name":…,"info":…}`; a broken `.spin` → 400 `{"ok":false,"error":…}` |
 | `GET /api/files` | the library (`id`: `lib/…` uploaded, `usb/…` on a stick): `format` (`spin`/`video`), frames, fps, rpm, `plan`, `plan_revs`, `tolerance_pct`, `rotation`, `frames_per_rev`, `frame0_angle_deg`, `reversed`, `other_printer`, `warnings`, `resin`, `preview`, `error` |
+| `GET /api/pins` | Current board pin assignment and optional buzzer. An empty `pins` array means no confirmed layout. |
+| `GET /api/frame?id=…&rev=…&sample=0` | Job preview. Send the file revision with a zero-based sample, `peak` or `section&row=0` (rows 0–119). Base64 field `gray` contains the image or sampled rows. HTTP 409 means unavailable. |
 | `GET /api/thumb?id=…` | the picture (PNG from the `.spin` or a JPEG frame of the video) |
 | `GET /api/printer` | printer profile: `id`, `name`, `projector` (`width`, `height`, `hz`, `irradiance_mw_cm2`, `contrast`), `vial` (`diameter_mm`, `wall_mm`, `n_glass`), `calibration` (`offset_px`, `center_offset_px`, `vial_width_px`), `motor` (`gear`, `direction`), `software.controller`, `software.firmware`; unknown = `null` |
 | `POST /api/printer` `{"name":"Lab","vial_diameter_mm":25,"motor_dir":"cw_from_top"}` | edit the profile (also `irradiance_mw_cm2`, `contrast`, `vial_wall_mm`, `vial_n`, `motor_gear`; `null` = unknown) |
@@ -211,6 +221,12 @@ Changing `factor` returns HTTP 409 during a print, a pending confirmation, fitti
 connection attempt or a software update.
 
 ### `POST /api/plan` response
+
+In angle mode, `rpm` alone requests a suggested turn count for a planned file. When starting
+at a manual speed, send `rpm` and the reviewed `revs` together. Pass the returned `revision`
+and `plan_id` back to `POST /api/print` to reject a stale file or setup. For profile edits,
+send the `revision` from `GET /api/printer` with only the changed fields. A stale revision
+returns HTTP 409. These checks are optional for older clients.
 
 The response includes `revs`, `rpm`, `time_s`, `cadence_ok`, `warnings` and, for files with
 an exposure plan, `dose_dev_pct`. In angle mode `max_rpm` sets the speed limit for the file.
