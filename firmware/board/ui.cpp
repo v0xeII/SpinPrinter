@@ -66,7 +66,7 @@ static float easeOut(float x) {
 enum ItemId {
   I_PRINT, I_CONNECT, I_SETTINGS,
   I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO,
-  I_BRIGHT, I_LANG,
+  I_BRIGHT, I_LANG, I_REVERSE_DIAL, I_DOUBLE,
   I_REBOOT, I_POWEROFF,
   I_SU_RPM, I_SU_TURNS, I_SU_FACTOR, I_SU_DELAY,  // print setup rows
   I_G_MOTOR, I_G_DISPLAY, I_G_PROJ, I_G_SYSTEM,  // the sub-menus of Settings
@@ -83,7 +83,7 @@ enum ItemId {
 static const Str ITEM_NAME[] = {
     S_PRINT, S_CONNECT, S_SERVICE,
     S_ROTATION, S_SPEED, S_DIRECTION, S_ACCEL, S_MICROSTEP, S_STEPS_REV, S_GEAR, S_ONEREV, S_ZERO,
-    S_BRIGHT, S_LANG,
+    S_BRIGHT, S_LANG, S_REVERSE_DIAL, S_DOUBLE,
     S_REBOOT, S_POWEROFF,
     S_SPEED, S_SU_TURNS, S_SU_FACTOR, S_SU_DELAY,
     S_G_MOTOR, S_G_DISPLAY, S_PROJECTOR, S_G_SYSTEM,
@@ -101,7 +101,7 @@ static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS};
 static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
 // rotation and the motor's own settings are one page: the everyday rows first
 static const ItemId MOTOR_ITEMS[] = {I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO};
-static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG};
+static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG, I_REVERSE_DIAL, I_DOUBLE};
 static const ItemId SOUND_ITEMS[] = {I_SOUND, I_CLICKS};
 static const ItemId PROJECTOR_ITEMS[] = {I_P_CALIBRATION, I_P_EXPOSURE};
 static const ItemId CALIBRATION_ITEMS[] = {I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT};
@@ -132,7 +132,7 @@ struct PageView {
 enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS };
 
 static UiHal H;
-static Settings S;
+static Settings S, draft;
 // the buzzer, if there is one: buzzer.cpp keeps it rare (one sound at a time, none within 1.5 s)
 static void beep(int snd) {
   if (H.beep && S.buzzPin >= 0) H.beep(snd, S.sound);
@@ -474,7 +474,9 @@ static void sendf(const char* fmt, ...) {
   H.send(b);
 }
 
+static void endEdit(bool accept);
 static void go(ScreenId s, bool opticsEnded = false) {
+  if (editing && screen == SC_MENU) endEdit(false);
   ScreenId prev = screen;
   if (prev == SC_OPTICS && s != SC_OPTICS) {
     if (opticsItem == I_P_RUNOUT && opticsReady && moveActive()) H.spin(false, S.rpm);
@@ -627,6 +629,8 @@ static void itemValue(ItemId it, char* b, size_t n) {
     case I_SOUND:
       snprintf(b, n, "%s", T(S.sound == SOUND_LOUD ? S_SND_LOUD : (S.sound == SOUND_QUIET ? S_SND_QUIET : S_OFF)));
       break;
+    case I_REVERSE_DIAL: snprintf(b, n, "%s", T(S.reverseDial ? S_ON : S_OFF)); break;
+    case I_DOUBLE: snprintf(b, n, "%s", T(S.immediate ? S_OFF : S_BACK)); break;
     case I_CLICKS: snprintf(b, n, "%s", S.clicks ? T(S_ON) : T(S_OFF)); break;
     case I_INF_VER:
       if (fwVer[0]) snprintf(b, n, "%s → %s", FW_VERSION, fwVer);
@@ -750,7 +754,7 @@ static void moveSelection(int d) {
 // the driver is not reconfigured under a spinning motor: the change waits for the stop
 static bool cfgPending = false;
 static void applyMotorCfg() {
-  if (motorOn) { cfgPending = true; return; }
+  if (motorOn || moveActive()) { cfgPending = true; return; }
   H.motorConfig(S);
   cfgPending = false;
 }
@@ -766,7 +770,7 @@ static void tellPiCfg(bool flipped) {
 // turn was counted from a moving point and the mark never came back to its place
 static bool turnPending = false;
 static void oneTurn() {
-  if (H.motorRpm() > 0) { turnPending = true; return; }
+  if (moveActive()) { turnPending = true; return; }
   turnPending = false;
   H.motorZero();
   H.motorMove(360, S.rpm);
@@ -775,7 +779,6 @@ static void oneTurn() {
 static void setMotor(bool on) {
   motorOn = on;
   if (on) turnPending = false;
-  if (!on && cfgPending) { H.motorConfig(S); cfgPending = false; }
   H.spin(on, S.rpm);
   sendf("EV SPIN %d", on ? 1 : 0);
 }
@@ -823,10 +826,10 @@ static void changeValue(ItemId it, int dir) {
   bool changed = false;
   switch (it) {
     case I_SPEED: {
-      float v = stepRpm(S.rpm, dir);
-      changed = v != S.rpm;
-      S.rpm = v;
-      if (changed && motorOn) H.spin(true, S.rpm);
+      float v = stepRpm(draft.rpm, dir);
+      changed = v != draft.rpm;
+      draft.rpm = v;
+      if (changed && motorOn) H.spin(true, draft.rpm);
       break;
     }
     case I_SU_RPM: {
@@ -866,35 +869,33 @@ static void changeValue(ItemId it, int dir) {
     }
     case I_SU_DELAY: { float v = clampf(su.delay + dir, 0, 60); changed = v != su.delay; su.delay = v; break; }
     case I_ACCEL: {
-      float v = clampf(S.accel + dir * (fast < 6 ? 1.f : 5.f), 1, 60);
-      changed = v != S.accel;
-      S.accel = v;
-      if (changed) applyMotorCfg();
+      float v = clampf(draft.accel + dir * (fast < 6 ? 1.f : 5.f), 1, 60);
+      changed = v != draft.accel;
+      draft.accel = v;
       break;
     }
     case I_MICRO: {
-      int i = indexOf(MICRO_OPTS, PG_N(MICRO_OPTS), S.micro) + dir;
-      if (i >= 0 && i < PG_N(MICRO_OPTS)) { S.micro = MICRO_OPTS[i]; changed = true; applyMotorCfg(); }
+      int i = indexOf(MICRO_OPTS, PG_N(MICRO_OPTS), draft.micro) + dir;
+      if (i >= 0 && i < PG_N(MICRO_OPTS)) { draft.micro = MICRO_OPTS[i]; changed = true; }
       break;
     }
     case I_STEPS: {
-      int i = indexOf(STEPS_OPTS, 2, S.stepsRev) + dir;
-      if (i >= 0 && i < 2) { S.stepsRev = STEPS_OPTS[i]; changed = true; applyMotorCfg(); }
+      int i = indexOf(STEPS_OPTS, 2, draft.stepsRev) + dir;
+      if (i >= 0 && i < 2) { draft.stepsRev = STEPS_OPTS[i]; changed = true; }
       break;
     }
     case I_GEAR: {
-      float v = roundf(clampf(S.gear + dir * (fast < 6 ? 0.01f : 0.1f), 0.1f, 50.f) * 100.f) / 100.f;
-      changed = v != S.gear;
-      S.gear = v;
-      if (changed) { applyMotorCfg(); tellPiCfg(false); }
+      float v = roundf(clampf(draft.gear + dir * (fast < 6 ? 0.01f : 0.1f), 0.1f, 50.f) * 100.f) / 100.f;
+      changed = v != draft.gear;
+      draft.gear = v;
       break;
     }
     case I_BRIGHT: {
-      int v = S.bright + 5 * dir;
+      int v = draft.bright + 5 * dir;
       v = v < 10 ? 10 : (v > 100 ? 100 : v);
-      changed = v != S.bright;
-      S.bright = v;
-      H.brightness(S.bright);
+      changed = v != draft.bright;
+      draft.bright = v;
+      H.brightness(draft.bright);
       break;
     }
     default: break;
@@ -907,16 +908,32 @@ static void changeValue(ItemId it, int dir) {
 }
 
 static void startEdit(ItemId it) {
+  draft = S;
   editing = true;
   editItem = it;
   edit.target = 1;
 }
-static void endEdit() {
+// Only speed (when already spinning) and brightness provide a live preview.
+// Configuration reads, flash writes and a remote print all see committed values.
+static void endEdit(bool accept) {
   editing = false;
   edit.target = 0;
+  if (!accept) {
+    if (editItem == I_SPEED && motorOn && !printRpm) H.spin(true, S.rpm);
+    if (editItem == I_BRIGHT) H.brightness(S.bright);
+    return;
+  }
+  switch (editItem) {
+    case I_SPEED: S.rpm = draft.rpm; sendf("EV RPM %.2f", (double)S.rpm); break;
+    case I_BRIGHT: S.bright = draft.bright; break;
+    case I_ACCEL: S.accel = draft.accel; applyMotorCfg(); break;
+    case I_MICRO: S.micro = draft.micro; applyMotorCfg(); break;
+    case I_STEPS: S.stepsRev = draft.stepsRev; applyMotorCfg(); break;
+    case I_GEAR: S.gear = draft.gear; applyMotorCfg(); tellPiCfg(false); break;
+    default: return;
+  }
   H.save(S);
   say(T(S_SAVED), 1.2f);
-  if (editItem == I_SPEED) { char r[16]; fmt2(r, sizeof r, S.rpm); sendf("EV RPM %s", r); }
 }
 
 static void openSetup(int i) {
@@ -983,6 +1000,8 @@ static void activate() {
     case I_G_MOTOR: pushPage(PG_MOTOR); break;
     case I_G_SYSTEM: pushPage(PG_SYSTEM); break;
     case I_G_SOUND: pushPage(PG_SOUND); break;
+    case I_REVERSE_DIAL: S.reverseDial = !S.reverseDial; H.save(S); break;
+    case I_DOUBLE: S.immediate = !S.immediate; H.save(S); break;
     case I_THEME: S.theme = !S.theme; H.save(S); break;  // the next frame is drawn in it
     case I_SOUND:
       if (S.buzzPin < 0) { say(T(S_BUZZ_FIRST)); break; }
@@ -1300,7 +1319,7 @@ void ui_key(Key k, uint32_t nowMs) {
           sendf("EV EXPOSURE SET %.2f", (double)exposureDraft);
         }
       }
-    } else { endEdit(); hop(); }
+    } else { endEdit(k == K_OK); hop(); }
     return;
   }
 
@@ -1610,7 +1629,6 @@ void ui_line(const char* line, uint32_t nowMs) {
     motorOn = atoi(line + 5) != 0;
     H.spin(motorOn, printRpm > 0 ? printRpm : S.rpm);
     if (!motorOn) printRpm = 0;
-    if (!motorOn && cfgPending) { H.motorConfig(S); cfgPending = false; }
   } else if (!strncmp(line, "PROG ", 5)) {
     float p = 0;
     int s = -1;
@@ -1969,7 +1987,7 @@ static void drawEditCard(Canvas& c, float fx, float fy, float fw, float tx, floa
   const char* unit = "";
   switch (it) {
     case I_SPEED: {
-      float r = S.rpm;
+      float r = draft.rpm;
       fmt2(v, sizeof v, r);
       unit = T(S_RPM);
       snprintf(sub, sizeof sub, "%.1f %s  ·  %.2f %s", (double)(r * 6.f), T(S_DEG_S), (double)(60.f / r), T(S_SEC_REV));
@@ -1982,17 +2000,17 @@ static void drawEditCard(Canvas& c, float fx, float fy, float fw, float tx, floa
       unit = T(S_OF_PLAN);
       break;
     }
-    case I_ACCEL: snprintf(v, sizeof v, "%.0f", (double)S.accel); unit = T(S_RPM_S); break;
+    case I_ACCEL: snprintf(v, sizeof v, "%.0f", (double)draft.accel); unit = T(S_RPM_S); break;
     case I_MICRO:
-      snprintf(v, sizeof v, "1/%d", S.micro);
-      snprintf(sub, sizeof sub, "%d %s", (int)(S.stepsRev * S.micro * S.gear), T(S_STEPS));
+      snprintf(v, sizeof v, "1/%d", draft.micro);
+      snprintf(sub, sizeof sub, "%d %s", (int)(draft.stepsRev * draft.micro * draft.gear), T(S_STEPS));
       break;
-    case I_STEPS: snprintf(v, sizeof v, "%d", S.stepsRev); snprintf(sub, sizeof sub, "%.1f°", 360.0 / S.stepsRev); break;
+    case I_STEPS: snprintf(v, sizeof v, "%d", draft.stepsRev); snprintf(sub, sizeof sub, "%.1f°", 360.0 / draft.stepsRev); break;
     case I_GEAR:
-      snprintf(v, sizeof v, "%.2f", (double)S.gear);
-      snprintf(sub, sizeof sub, "%d %s", (int)(S.stepsRev * S.micro * S.gear), T(S_STEPS));
+      snprintf(v, sizeof v, "%.2f", (double)draft.gear);
+      snprintf(sub, sizeof sub, "%d %s", (int)(draft.stepsRev * draft.micro * draft.gear), T(S_STEPS));
       break;
-    default: snprintf(v, sizeof v, "%d", S.bright); unit = "%"; break;
+    default: snprintf(v, sizeof v, "%d", draft.bright); unit = "%"; break;
   }
   float off = bump.v * 14 * bumpDir;
   float va = ia * clampf(1 - fabsf(bump.v) * 0.8f, 0, 1);
@@ -2814,6 +2832,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   last = now;
   fps += (1.f / dt - fps) * 0.05f;
 
+  bool pressed = H.pressed && H.pressed();
   pal::theme(S.theme);
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
   if (screen == SC_WIFI) {
@@ -2821,7 +2840,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     else if ((networks.stage == WifiMenu::SCANNING && now - networks.started > 20) ||
              (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) wifiReply("ERROR TIMEOUT");
   }
-  if (turnPending && H.motorRpm() == 0) oneTurn();  // the vial has stopped: now the exact turn
+  if (cfgPending && !motorOn && !moveActive()) applyMotorCfg();
+  if (turnPending && !moveActive()) oneTurn();  // the vial has stopped: now the exact turn
   if (screen == SC_OPTICS && (!piOk() || now - enterT >= (opticsReady ? 300.f : 4.f))) {
     bool failed = !piOk() || !opticsReady;
     go(SC_MENU);
@@ -2895,12 +2915,12 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     pv.scroll.target = clampf(pv.scroll.target, 0, maxS);
   }
   pv.pill.target = top;
-  pv.pill.step(dt, 300, 27);  // softer spring: a little overshoot, no snapping
-  pv.scroll.step(dt, 10);
+  pv.pill.step(dt, 660, 45);  // softer spring: a little overshoot, no snapping
+  pv.scroll.step(dt, 19);
   // Resolve subpixel rounding at rest so stepping and wrapping draw identical rows.
   if (fabsf(pv.pill.v - top) < 0.01f && fabsf(pv.pill.vel) < 0.1f) pv.pill.snap(top);
   if (fabsf(pv.scroll.v - pv.scroll.target) < 0.01f) pv.scroll.v = pv.scroll.target;
-  nav.step(dt, 8);
+  nav.step(dt, 16);
   edit.step(dt, 260, 24);
   bump.step(dt, 500, 34);
   toast.step(dt, 300, 22);
@@ -3013,6 +3033,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     drawConfirm(c);
     drawFlashing(c);
     drawToast(c);
+    if (pressed) c.fillRect(0, L.H - 2, L.W, 2, ACT);
 
     if (flush) flush(y);
   }

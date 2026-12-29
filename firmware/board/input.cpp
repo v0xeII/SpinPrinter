@@ -9,6 +9,7 @@ static_assert(ENC_EDGES == 2 || ENC_EDGES == 4 || ENC_EDGES == 8, "Use 2, 4, or 
 static DRAM_ATTR int clkPin, dtPin, swPin;
 static DRAM_ATTR Dial dial;
 static DRAM_ATTR DialInput input;
+static DRAM_ATTR bool reverseDial;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 
 static inline bool IRAM_ATTR readButton() {
@@ -24,7 +25,7 @@ static inline uint8_t IRAM_ATTR readAB() {
 static void IRAM_ATTR onEdge() {
   portENTER_CRITICAL_ISR(&mux);
   int delta = dial.edge(readAB(), ENC_EDGES);
-  if (ENC_REVERSE) delta = -delta;
+  if (reverseDial) delta = -delta;
   if (delta) input.turn(delta, (uint32_t)esp_timer_get_time());
   portEXIT_CRITICAL_ISR(&mux);
 }
@@ -34,6 +35,20 @@ static void IRAM_ATTR onSwEdge() {
   portENTER_CRITICAL_ISR(&mux);
   input.button(readButton(), (uint32_t)esp_timer_get_time());
   portEXIT_CRITICAL_ISR(&mux);
+}
+
+void input_config(const Settings& s) {
+  portENTER_CRITICAL(&mux);
+  reverseDial = bool(ENC_REVERSE) != s.reverseDial;
+  input.setImmediate(s.immediate);
+  portEXIT_CRITICAL(&mux);
+}
+
+bool input_pressed() {
+  portENTER_CRITICAL(&mux);
+  bool pressed = input.pressed();
+  portEXIT_CRITICAL(&mux);
+  return pressed;
 }
 
 void input_init(const Board& b) {

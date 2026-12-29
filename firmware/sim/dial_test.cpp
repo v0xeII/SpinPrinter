@@ -88,4 +88,32 @@ int main() {
   assert(!b.poll(false, 4100000));
   assert(b.poll(false, 4100000) == Input::UP);
   assert(!b.poll(false, 4100000));
+
+  b.begin(false);
+  b.setImmediate(true);
+  b.button(true, 5000000);
+  assert(!b.poll(true, 5030000) && b.pressed());
+  b.button(false, 5100000);
+  assert(!b.poll(false, 5119999));
+  assert(b.poll(false, 5120000) == Input::CLICK && !b.pressed());
+  b.button(true, 5150000);
+  b.button(false, 5200000);
+  assert(!b.poll(false, 5600000));  // a double tap cannot start a second action
+  b.button(true, 5700000);
+  assert(b.poll(true, 6500000) == Input::BACK);
+  assert(!b.poll(false, 6550000));
+  b.button(true, 6700000);
+  b.button(false, 6750000);
+  b.turn(1, 6755000);
+  b.button(true, 6800000);
+  b.button(false, 6850000);
+  for (auto k : {Input::CLICK, Input::DOWN, Input::CLICK, Input::NONE})
+    assert(b.poll(false, 6900000) == k);
+  // A fresh click across the microsecond wrap is accepted after the guard.
+  b.button(true, UINT32_MAX - 100000);
+  b.button(false, UINT32_MAX - 40000);
+  assert(b.poll(false, UINT32_MAX - 10000) == Input::CLICK);
+  b.button(true, 300000);
+  b.button(false, 330000);
+  assert(b.poll(false, 360000) == Input::CLICK);
 }

@@ -612,13 +612,51 @@ static void radioSetup() {
   ui_station("", "", false);
 }
 
+static int saves, configurations;
+static Settings saved;
+static void reversibleSettings() {
+  int savedBefore = saves, appliedBefore = configurations;
+  keys({K_DOWN, K_DOWN, K_OK, K_OK, K_OK});  // Motor, manual spin
+  EXPECT("EV SPIN 1");
+  keys({K_DOWN, K_OK, K_DOWN});
+  assert(motorRpm == 4.5f);
+  keys({K_BACK});
+  assert(motorRpm == 4.f && saves == savedBefore);
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});
+  EXPECT("EV RPM 4.50");
+  assert(saves == savedBefore + 1 && saved.rpm == 4.5f);
+  keys({K_OK, K_UP, K_OK});
+  EXPECT("EV RPM 4.00");
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_BACK});  // ramp
+  keys({K_DOWN, K_OK, K_UP, K_BACK});           // microsteps
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});         // motor steps
+  keys({K_DOWN, K_OK, K_DOWN, K_BACK});         // gear
+  assert(saves == savedBefore + 2 && configurations == appliedBefore);
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});  // apply the new ratio only after stopping
+  EXPECT("EV CFG DIR 0 GEAR 1.0100");
+  assert(configurations == appliedBefore);
+  keys({K_UP, K_UP, K_UP, K_UP, K_UP, K_UP, K_OK});
+  EXPECT("EV SPIN 0");
+  assert(configurations == appliedBefore + 1 && saved.accel == 6.f &&
+         saved.micro == 16 && saved.stepsRev == 200);
+  keys({K_BACK, K_DOWN, K_DOWN, K_OK, K_DOWN, K_DOWN, K_OK});
+  assert(saved.reverseDial && !saved.immediate);
+  keys({K_DOWN, K_OK});
+  assert(saved.reverseDial && saved.immediate);
+  keys({K_BACK, K_BACK, K_UP, K_UP});
+  EXPECT(nullptr);
+}
+
 int main() {
   for (const char* start : {"\x80", "\xc2", "\xe2\x80", "\xf0\x9f\x94"}) {
     const char* p = start;
     assert(Canvas::nextCp(p) == '?' && p == start + strlen(start));
   }
-  UiHal hal{sent, motorSpin, [](int) {}, [](const Settings&) {},
-            [] { return motorRpm; }, [] { return nowMs * motorRpm * 0.006; }, [](const Settings&) {}, [] {}, motorMove};
+  UiHal hal{sent, motorSpin, [](int) {}, [](const Settings& v) { saved = v; ++saves; },
+            [] { return motorRpm; }, [] { return nowMs * motorRpm * 0.006; },
+            [](const Settings&) { ++configurations; }, [] {}, motorMove};
   hal.motorMoving = [] { return moving; };
   hal.scanWifi = [] {
     ++localScans;
@@ -643,6 +681,7 @@ int main() {
   radioSetup();
   shareSetup();
   backButton();
+  reversibleSettings();
   printSetup();
   projectorSettings();
   fitVial();

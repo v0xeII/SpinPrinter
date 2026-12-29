@@ -25,6 +25,8 @@ struct Settings {
   int sound = 1;     // buzzer.h SOUND_OFF / SOUND_QUIET / SOUND_LOUD
   int clicks = 0;    // 1 = a soft tick on every button
   int buzzPin = -1;  // the buzzer's GPIO, -1 = none
+  bool reverseDial = false;  // relative to the installed wiring
+  bool immediate = false;    // single click on release, hold for Back
 };
 
 // What the UI needs from the hardware. main.cpp fills this in; the simulator fakes it.
@@ -46,6 +48,7 @@ struct UiHal {
   void (*scanWifi)() = nullptr;
   void (*joinWifi)(const char* ssid, int mode, const char* password) = nullptr;
   bool (*shareWifi)(const char* ssid, int mode, char* key) = nullptr;
+  bool (*pressed)() = nullptr;  // physical press or click awaiting double-click
 };
 
 // Local radio events must never count as a Raspberry Pi heartbeat.
