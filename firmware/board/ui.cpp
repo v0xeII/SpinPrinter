@@ -79,7 +79,7 @@ enum ItemId {
   I_FWUP, I_SLEEP, I_UPD, I_SHARE,
   I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
-  I_BACK,
+  I_BACK, I_RECENT, I_NEXT, I_PREV,
   I_NONE,                          // past the end of a page
 };
 static const Str ITEM_NAME[] = {
@@ -95,10 +95,10 @@ static const Str ITEM_NAME[] = {
     S_FWUP, S_SLEEP, S_UPD_CHECK, S_SHARE,
     S_THEME, S_SOUND, S_CLICKS, S_G_SOUND,
     S_FILES,
-    S_BACK,
+    S_BACK, S_RECENT, S_NEXT, S_PREV,
 };
 enum PageId { PG_MAIN, PG_SETTINGS, PG_MOTOR, PG_DISPLAY, PG_SYSTEM, PG_SOUND, PG_PROJ, PG_CALIBRATION, PG_FILES };
-static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS};
+static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS, I_RECENT};
 // Settings is a short list of groups; every group is its own page
 static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
 // rotation and the motor's own settings are one page: the everyday rows first
@@ -131,7 +131,7 @@ struct PageView {
 };
 
 // ================================================================ state
-enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS };
+enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS, SC_RECORD };
 
 static UiHal H;
 static Settings S, draft;
@@ -240,6 +240,17 @@ static const int MAX_FILES = 32;  // the controller sends at most this many
 static FileEntry files[MAX_FILES];
 static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of the controller's files (it sends 32 at most)
 static bool listing = false;
+static bool catalog = false, paged = false, recent = false;
+static int pageOffset = 0, generation = 0;
+static constexpr int PAGE_SIZE = 12;
+struct Record {
+  int number, verdict, turns, reason;
+  float rpm, pct, delay, seconds;
+  char date[8];
+};
+static Record records[8];
+static bool hasNext() { return generation && !recent && !listing && pageOffset + nFiles < nTotal; }
+static bool hasPrevious() { return generation && !recent && !listing && pageOffset > 0; }
 static int knownVideos = -1;  // from the last list the Pi sent; -1 = not asked yet
 static float listAskedT = -10;
 static float defFactor = 0, defDelay = 3;
@@ -540,6 +551,20 @@ static void fitText(const Font& f, const char* src, char* dst, size_t n, int max
   }
 }
 
+// Preserve the extension and the distinguishing end of a long filename.
+static void fitName(const Font& font, const char* name, char* dst, size_t n, int width) {
+  if (Canvas::textWidth(font, name) <= width) { copyArg(dst, n, name); return; }
+  size_t end = strlen(name), tail = end;
+  while (tail && end - tail < 10) {
+    do { --tail; } while (tail && ((unsigned char)name[tail] & 0xC0) == 0x80);
+  }
+  int room = width - Canvas::textWidth(font, name + tail);
+  if (room < 48 || end - tail + 6 >= n) { fitText(font, name, dst, n, width); return; }
+  fitText(font, name, dst, n - (end - tail), room);
+  size_t used = strlen(dst);
+  copyArg(dst + used, n - used, name + tail);
+}
+
 // a paragraph in lines of at most w pixels (broken at spaces); returns the y below it
 static int wrapText(Canvas& c, const Font& f, int x, int y, int w, int lh, const char* src, uint16_t col, float a,
                     int maxLines = 3) {
@@ -685,15 +710,23 @@ static bool infoRow(ItemId it) { return it >= I_INF_VER && it <= I_INF_BOARD; }
 // System uses compact rows for read-only information.
 static int infoH() { return 17; }
 // rows that are on a page only some of the time
-static bool hiddenRow(ItemId it) { return it == I_FWUP && !fwVer[0]; }
+static bool hiddenRow(ItemId it) {
+  return (it == I_FWUP && !fwVer[0]) || (it == I_RECENT && !catalog);
+}
 static int pageCount(const PageView& p) {
-  if (p.page == PG_FILES) return nFiles + 1;  // Back also works with an empty list
+  if (p.page == PG_FILES) return nFiles + 1 + hasNext() + hasPrevious();  // Back also works with an empty list
   int n = p.page == PG_MAIN ? 0 : 1;
   for (int i = 0; i < PAGES[p.page].n; i++) n += !hiddenRow(PAGES[p.page].items[i]);
   return n;
 }
 static ItemId itemAt(const PageView& p, int i) {
-  if (p.page == PG_FILES) return i < nFiles ? I_FILE : (i == nFiles ? I_BACK : I_NONE);
+  if (p.page == PG_FILES) {
+    if (i < nFiles) return I_FILE;
+    i -= nFiles;
+    if (hasNext() && i-- == 0) return I_NEXT;
+    if (hasPrevious() && i-- == 0) return I_PREV;
+    return i == 0 ? I_BACK : I_NONE;
+  }
   for (int j = 0; j < PAGES[p.page].n; j++) {
     ItemId it = PAGES[p.page].items[j];
     if (hiddenRow(it)) continue;
@@ -704,7 +737,10 @@ static ItemId itemAt(const PageView& p, int i) {
 static ItemId curItem() { return itemAt(pv, pv.sel); }
 // row geometry: rows are ROW_H high except the info rows. rowEdge = top edge of row i from the
 // first row's top; rowPos = its centre, counted like i * ROW_H (the pill and the list use that)
-static float rowHt(const PageView& p, int i) { return p.page != PG_FILES && infoRow(itemAt(p, i)) ? infoH() : ROW_H; }
+static float rowHt(const PageView& p, int i) {
+  if (p.page == PG_FILES) return paged && i < nFiles ? 46 : ROW_H;
+  return infoRow(itemAt(p, i)) ? infoH() : ROW_H;
+}
 static float rowEdge(const PageView& p, int i) {
   float e = 0;
   for (int j = 0; j < i; j++) e += rowHt(p, j);
@@ -713,7 +749,7 @@ static float rowEdge(const PageView& p, int i) {
 static float rowPos(const PageView& p, int i) { return rowEdge(p, i) + rowHt(p, i) / 2 - ROW_H / 2.f; }
 static float pageHt(const PageView& p) { return rowEdge(p, pageCount(p)); }
 static bool listFooter(const PageView& p) {
-  return p.page == PG_MOTOR || (p.page == PG_FILES && nFiles > 0 && nTotal > nFiles);
+  return p.page == PG_MOTOR || (p.page == PG_FILES && !paged && nFiles > 0 && nTotal > nFiles);
 }
 // the next row the pill may stop on, from sel in direction d; -1 = none
 static int nextSel(const PageView& p, int sel, int d) {
@@ -767,6 +803,19 @@ static void setMotor(bool on) {
   H.spin(on, S.rpm);
   sendf("EV SPIN %d", on ? 1 : 0);
 }
+static void loadPage(int offset) {
+  generation = nFiles = nIncoming = nTotal = 0;
+  pageOffset = offset;
+  pv.sel = 0;
+  pv.pill.snap(0);
+  pv.scroll = {};
+  listing = true;
+  listAskedT = now;
+  if (recent) H.send("EV RECENT");
+  else if (paged) sendf("EV LIST %d", pageOffset);
+  else H.send("EV LIST");
+}
+
 static void pushPage(int page) {
   backFocused = false;
   oldPv = pv;
@@ -781,7 +830,7 @@ static void pushPage(int page) {
     pv.pill.snap(rowPos(pv, pv.sel));
   }
   nav.v = 0; nav.target = 1; navDir = 1;
-  if (page == PG_FILES) { nFiles = 0; listing = true; listAskedT = now; H.send("EV LIST"); }
+  if (page == PG_FILES) loadPage(0);
 }
 static void popPage() {
   if (depth == 0) return;
@@ -938,11 +987,19 @@ static void activate() {
   hop();
   switch (it) {
     case I_BACK: popPage(); break;
-    case I_PRINT:
-      if (piOk()) pushPage(PG_FILES);
+    case I_NEXT: loadPage(pageOffset + nFiles); break;
+    case I_PREV: loadPage(pageOffset >= PAGE_SIZE ? pageOffset - PAGE_SIZE : 0); break;
+    case I_PRINT: case I_RECENT:
+      if (piOk()) {
+        recent = it == I_RECENT;
+        paged = catalog;
+        pushPage(PG_FILES);
+      }
       else { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
       break;
     case I_FILE:  // a file the controller cannot print (rpm 0) only says why
+      if (listing || (paged && !generation)) { say(T(S_WAIT_PI)); break; }
+      if (recent) { suFile = pv.sel; go(SC_RECORD); break; }
       if (nFiles > 0 && files[pv.sel].rpm <= 0) { say(files[pv.sel].name, 5); mood(MOOD_SAD, 1.5f); }
       else if (nFiles > 0) openSetup(pv.sel);
       break;
@@ -1043,7 +1100,12 @@ static void startPrint() {
   if (startingAt >= 0 || now - enterT < 0.18f) return;
   startingAt = now;
   int decimals = jobExposure ? 2 : 0;
-  if (su.rpm > 0) {
+  if (paged) {
+    char speed[20] = "auto";
+    if (su.rpm > 0) snprintf(speed, sizeof speed, "%.4f", (double)su.rpm);
+    sendf("EV RUN %d %d %d %.2f %.1f %s", generation, suFile, su.turns,
+          (double)(100 + su.factor), (double)su.delay, speed);
+  } else if (su.rpm > 0) {
     sendf("EV PRINT_RPM %d %d %.*f %.0f %.4f", suFile, su.turns, decimals, (double)su.factor, (double)su.delay, (double)su.rpm);
   } else {
     sendf("EV %s %d %d %.*f %.0f", jobExposure ? "PRINT_JOB" : "PRINT", suFile, su.turns,
@@ -1157,6 +1219,7 @@ static bool hasBackButton() {
     case SC_FIT: return !fit.saving;
     case SC_WIFI: return networks.stage != WifiMenu::JOINING;
     case SC_ASK: return !askSent;
+    case SC_RECORD: return true;
     case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
     default: return false;  // In particular, BACK during printing is a stop request.
   }
@@ -1321,6 +1384,16 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     }
+    case SC_RECORD: {
+      const Record& h = records[suFile];
+      if (k == K_BACK || (h.reason && k == K_OK)) go(SC_MENU);
+      else if (k == K_UP || k == K_DOWN) backFocused = !backFocused;
+      else if (k == K_OK) {
+        openSetup(suFile);
+        su = {h.turns, h.pct - 100, h.delay, h.rpm, true};
+      }
+      break;
+    }
     case SC_SETUP: {
       if (startingAt >= 0) return;
       if (k == K_UP || k == K_DOWN) {
@@ -1333,7 +1406,7 @@ void ui_key(Key k, uint32_t nowMs) {
           editItem = suRows[suSel];
         }
       } else if (k == K_BACK) {
-        go(SC_MENU);
+        go(recent ? SC_RECORD : SC_MENU);
       }
       break;
     }
@@ -1388,7 +1461,8 @@ void ui_line(const char* line, uint32_t nowMs) {
   if (!piOk()) {
     piSince = now;
     piVersion[0] = sysIp[0] = piUrl[0] = wifi[0] = 0;
-    sysSeen = false;
+    sysSeen = catalog = false;
+    sysHdmi = -1;
     sysWifi = -1;
     sysTemp = -1;
     refreshAddress();
@@ -1415,7 +1489,8 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (!v) continue;
       *v++ = 0;
       bool none = !strcmp(v, "-");
-      if (!strcmp(t, "ip")) copyArg(sysIp, sizeof sysIp, none ? "" : v);
+      if (!strcmp(t, "ui")) catalog = atoi(v) >= 2;
+      else if (!strcmp(t, "ip")) copyArg(sysIp, sizeof sysIp, none ? "" : v);
       else if (!strcmp(t, "ver")) copyArg(piVersion, sizeof piVersion, none ? "" : v);
       else if (!strcmp(t, "wifi")) sysWifi = none ? -1 : atoi(v);
       else if (!strcmp(t, "temp")) sysTemp = none ? -1 : (float)atof(v);
@@ -1510,13 +1585,26 @@ void ui_line(const char* line, uint32_t nowMs) {
     const char* a = line + 3;
     static bool skipList = false;  // a list pushed while the user sets up a print must not move files[suFile]
     if (!strncmp(a, "BEGIN", 5)) {
-      skipList = screen == SC_SETUP;
+      skipList = screen != SC_MENU || pv.page != PG_FILES;
       if (skipList) return;
       float fac = 0, d = 3;
       int dt = 5;
       int fix = 0;
-      nTotal = 0;
-      sscanf(a + 5, "%d %f %f %d %d %d", &nIncoming, &fac, &d, &dt, &fix, &nTotal);
+      int count = 0, total = 0, offset = 0, gen = 0, log = 0;
+      int fields = sscanf(a + 5, "%d %f %f %d %d %d %d %d %d", &count, &fac, &d, &dt, &fix,
+                          &total, &offset, &gen, &log);
+      if (count < 0 || count > (recent ? 8 : MAX_FILES) ||
+          (paged && (fields != 9 || gen <= 0 || !!log != recent || offset < 0 ||
+                     total < count || offset > total - count)) || (!paged && fields > 6)) {
+        skipList = true;
+        return;
+      }
+      nIncoming = count;
+      nTotal = total;
+      generation = gen;
+      pageOffset = offset;
+      listing = true;
+      for (auto& h : records) h = {};
       speedFix = fix != 0;
       jobExposure = false;
       defFactor = fac;
@@ -1526,26 +1614,44 @@ void ui_line(const char* line, uint32_t nowMs) {
       // every row empty first: a line lost on the way must not leave the last list's file under its
       // number (EV PRINT sends the number, and it would print the wrong video)
       for (auto& f : files) f = {};
-    } else if (skipList) {
+    } else if (skipList || !listing || pv.page != PG_FILES || screen != SC_MENU) {
       if (!strncmp(a, "END", 3)) skipList = false;
     } else if (!strncmp(a, "END", 3)) {
       static int retries = 0;
-      bool gap = nFiles < nIncoming;
-      for (int k = 0; k < nFiles; k++) gap = gap || !files[k].name[0];
+      bool gap = nFiles != nIncoming || (paged && (atoi(a + 3) != generation || !jobExposure));
+      for (int k = 0; k < nFiles; k++) {
+        gap = gap || !files[k].name[0] || (recent && records[k].turns < 1);
+        if (paged && speedFix && files[k].rpm > 0 && !files[k].maxRpm) gap = true;
+        if (recent && !records[k].reason && (files[k].rpm <= 0 || !speedFix || records[k].rpm > files[k].maxRpm))
+          gap = true;
+      }
       if (gap && retries < 2) {  // a row did not come: ask for the whole list again
         retries++;
-        nFiles = 0;
-        H.send("EV LIST");
+        loadPage(pageOffset);
         return;
       }
       retries = 0;
+      if (gap && paged) {
+        listing = false;
+        generation = nFiles = 0;
+        say(T(S_UPD_NOANSWER), 3);
+        return;
+      }
       if (gap) {  // still holes: keep only the rows before the first one
         int k = 0;
         while (k < nFiles && files[k].name[0]) k++;
         nFiles = k;
       }
       listing = false;
-      knownVideos = nTotal > nFiles ? nTotal : nFiles;
+      if (!recent) knownVideos = nTotal > nFiles ? nTotal : nFiles;
+    } else if (!strncmp(a, "REC ", 4)) {
+      int i;
+      Record h = {};
+      if (recent && sscanf(a + 4, "%d %d %7s %d %d %f %f %f %f %d", &i, &h.number, h.date, &h.verdict,
+                          &h.turns, &h.rpm, &h.pct, &h.delay, &h.seconds, &h.reason) == 10 &&
+          i >= 0 && i < PG_N(records) && h.turns > 0 && h.turns <= 100000 && h.verdict >= 0 && h.verdict <= 3 &&
+          h.reason >= 0 && h.reason <= 5 && h.seconds >= 0 && h.seconds <= 6000000 &&
+          h.pct >= 5 && h.pct <= 2000 && h.delay >= 0 && h.delay <= 600 && h.rpm > 0) records[i] = h;
     } else if (!strncmp(a, "EXPOSURE ", 9)) {
       jobExposure = readExposure(a + 9);
     } else if (!strncmp(a, "RESLICE ", 8)) {
@@ -1560,7 +1666,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       int i = 0, usb = 0, cad = 1, used = 0;
       float rpm = 0, plan = -1, tol = -1, revS = 0;
       if (sscanf(a, "%d %f %d %f %f %f %d %n", &i, &rpm, &usb, &plan, &tol, &revS, &cad, &used) >= 7 && i >= 0 &&
-          i < MAX_FILES) {
+          i < (recent ? PG_N(records) : MAX_FILES) && i < nIncoming && used > 0 && rpm >= 0 && rpm < 100000) {
         copyArg(files[i].name, sizeof files[i].name, a + used);
         files[i].rpm = rpm;
         files[i].usb = usb != 0;
@@ -1892,7 +1998,11 @@ static const char* topTitle() {
   t[0] = 0;
   if (screen == SC_MENU) {
     static const ItemId GROUP[] = {I_NONE, I_NONE, I_G_MOTOR, I_G_DISPLAY, I_G_SYSTEM, I_G_SOUND, I_G_PROJ, I_P_CALIBRATION, I_NONE};
-    if (pv.page == PG_FILES) snprintf(t, sizeof t, "%s", T(S_T_FILES));
+    if (pv.page == PG_FILES) {
+      if (!recent && paged && nTotal > nFiles && nFiles)
+        snprintf(t, sizeof t, "%s  %d-%d / %d", T(S_FILES), pageOffset + 1, pageOffset + nFiles, nTotal);
+      else snprintf(t, sizeof t, "%s", T(recent ? S_RECENT : S_T_FILES));
+    }
     else if (pv.page == PG_SETTINGS) snprintf(t, sizeof t, "%s", T(S_T_SETTINGS));
     else if (pv.page > PG_SETTINGS && pv.page < PG_FILES)
       snprintf(t, sizeof t, "%s", T(ITEM_NAME[GROUP[pv.page]]));
@@ -1902,6 +2012,8 @@ static const char* topTitle() {
     snprintf(t, sizeof t, "%s", T(S_P_FIT));
   } else if (screen == SC_PRINT) {
     snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
+  } else if (screen == SC_RECORD) {
+    snprintf(t, sizeof t, "%s  #%d", T(S_RECENT), records[suFile].number);
   } else if (screen == SC_SETUP) {
     snprintf(t, sizeof t, "%s", T(S_T_FILES));
   } else if (screen == SC_CONNECT) {
@@ -2117,6 +2229,8 @@ static void editTarget(float& x, float& y, float& w, float& h) {
   x = LIST_X; y = 30; w = LIST_W; h = L.H - 36.f;
 }
 
+static Str verdictName(int verdict);
+
 static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active) {
   float e = active ? clampf(edit.v, 0, 1.15f) : 0;
   float listA = alpha * clampf(1 - e * 1.6f, 0, 1);
@@ -2132,21 +2246,22 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       for (int i = 0; i < 3; i++)
         c.fillCircle(x + 6 + i * 12, LIST_TOP + 55 * k, 3, PINK, alpha * (0.3f + 0.7f * (0.5f + 0.5f * sinf(now * 6 - i))));
     } else {
-      c.text(*FR, x, (int)(LIST_TOP + 29 * k), T(S_NO_FILES1), LIGHT, alpha);
+      c.text(*FR, x, (int)(LIST_TOP + 29 * k), T(recent ? S_NO_RECENT : S_NO_FILES1), LIGHT, alpha);
       char l1[64];
       fitText(F_SM, T(S_NO_FILES2), l1, sizeof l1, (int)LIST_W - 16);
-      c.text(F_SM, x, (int)(LIST_TOP + 51 * k), l1, DIM, alpha);
+      if (!recent) c.text(F_SM, x, (int)(LIST_TOP + 51 * k), l1, DIM, alpha);
     }
     listTop += 3 * ROW_H;  // leave the only row, Back, below the empty-state text
   }
   float py = listTop + p.pill.v - p.scroll.v;
   if (listA > 0.01f) {
     float stretch = clampf(fabsf(p.pill.vel) * 0.012f, 0, 5);
-    c.fillRoundRect(LIST_X + dx, py - PILL_H / 2.f - stretch / 2, LIST_W, PILL_H + stretch, 7, ACT, listA);
+    float height = p.page == PG_FILES && paged && p.sel < nFiles ? 43 : PILL_H;
+    c.fillRoundRect(LIST_X + dx, py - height / 2.f - stretch / 2, LIST_W, height + stretch, 7, ACT, listA);
     int n = pageCount(p);
     for (int i = 0; i < n; i++) {
       float ry = listTop + rowPos(p, i) - p.scroll.v;
-      if (ry < LIST_CLIP - 16 || ry > L.H + 16) continue;
+      if (ry < LIST_CLIP - 23 || ry > L.H + 23) continue;
       float k = clampf(1 - fabsf(ry - py) / ROW_H, 0, 1);
       ItemId it = itemAt(p, i);
       int ty = (int)(ry + ROW_TY);
@@ -2154,7 +2269,8 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       if (it == I_FILE) {
         char v[24], nm[64];
         const FileEntry& fe = files[i];
-        if (fe.rpm <= 0) {
+        if (paged) v[0] = 0;
+        else if (fe.rpm <= 0) {
           snprintf(v, sizeof v, "!");  // a file the controller cannot print: OK says why
         } else if (fe.planRevs > 0) {
           float need = needTurns(fe, defFactor);
@@ -2167,6 +2283,34 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
           char rv[12];
           fmt2(rv, sizeof rv, fe.rpm);
           snprintf(v, sizeof v, "%s %s", rv, T(S_RPM));
+        }
+        if (paged) {
+          int left = (int)(LIST_X + ROW_PAD + dx), right = (int)(LIST_X + LIST_W - ROW_PAD + dx);
+          const char* side = fe.usb ? "USB" : "SD";
+          char value[64];
+          if (recent) {
+            const Record& h = records[i];
+            side = h.verdict ? T(verdictName(h.verdict)) : "";
+            char tm[20];
+            fmtTime(tm, sizeof tm, (int)lroundf(h.seconds));
+            snprintf(value, sizeof value, "%s  ·  %s  ·  %.2f %s", h.date, tm, (double)h.rpm, T(S_RPM));
+          } else if (fe.rpm <= 0) snprintf(value, sizeof value, "%s", T(S_ERROR));
+          else if (fe.reslice) snprintf(value, sizeof value, "%s", T(S_RESLICE));
+          else {
+            float need = needTurns(fe, defFactor);
+            int turns = fe.planRevs > 0 ? bestTurns(fe, need) : defTurns;
+            float rpm = speedFor(fe, turns, need);
+            if (rpm <= 0) rpm = fe.rpm;
+            char tm[24];
+            fmtTime(tm, sizeof tm, (int)lroundf(turns * 60.f / rpm));
+            snprintf(value, sizeof value, "%s  ·  %.2f %s", tm, (double)rpm, T(S_RPM));
+          }
+          fitName(*FR, fe.name, nm, sizeof nm, right - left);
+          c.text(*FR, left, ty - 9, nm, lerpColor(LIGHT, DARK, k), listA);
+          c.textRight(F_SM, right, ty + 9, side, vc, listA);
+          fitText(F_SM, value, nm, sizeof nm, right - left - 10 - Canvas::textWidth(F_SM, side));
+          c.text(F_SM, left, ty + 9, nm, fe.rpm <= 0 || fe.reslice ? lerpColor(WARN, DARK, k) : vc, listA);
+          continue;
         }
         int vw = Canvas::textWidth(F_SM, v);
         int bw = files[i].usb ? Canvas::textWidth(F_SM, T(S_USB)) + 12 : 0;
@@ -2307,7 +2451,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
   float target = f.planRevs > 0 ? 60.f * needTurns(f, su.factor) / f.rpm : 0;
   bool over = f.maxRpm > 0 && rpm > f.maxRpm + 0.0001f;
   char b[80], name[72];
-  fitText(F_MD, f.name, name, sizeof name, w - 12);
+  fitName(F_MD, f.name, name, sizeof name, w - 12);
   c.text(F_MD, x + 6, 48, name, LIGHT, a);
   int pitch = suCount == 4 ? 31 : 37;
   for (int i = 0; i < suCount; ++i) {
@@ -2325,7 +2469,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
       char pct[16];
       fmtExposure(pct, sizeof pct, 100 + su.factor);
       snprintf(b, sizeof b, "%s%%  ·  %.1f %s", pct, (double)target, T(S_SEC));
-    } else snprintf(b, sizeof b, "%.0f %s", (double)su.delay, T(S_SEC));
+    } else snprintf(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
     c.textRight(value, x + w - 9, y + 20, b, active ? DARK : (row == I_SU_RPM && over ? WARN : LIGHT), a);
   }
@@ -2494,12 +2638,45 @@ static void printData(Canvas& c, int x, int w, int y, const char* label, const c
   c.textRight(F_MD, x + w, y, value, LIGHT, a);
 }
 
+static Str verdictName(int verdict) {
+  static const Str labels[] = {S_HOW, S_R_UNDER, S_R_OK, S_R_OVER};
+  return labels[verdict];
+}
+
+static void drawRecord(Canvas& c, int x, float a) {
+  const FileEntry& f = files[suFile];
+  const Record& h = records[suFile];
+  constexpr int w = 292;
+  char b[80], v[32], tm[24];
+  fitName(F_MD, f.name, b, sizeof b, w);
+  c.text(F_MD, x, 49, b, LIGHT, a);
+  c.text(F_SM, x, 71, h.date, DIM, a);
+  if (h.verdict) c.textRight(F_SM, x + w, 71, T(verdictName(h.verdict)), h.verdict == 2 ? PINK : WARN, a);
+  c.fillRect(x, 81, w, 1, LINE, a);
+  fmtTime(tm, sizeof tm, (int)lroundf(h.seconds));
+  snprintf(b, sizeof b, "%d  ·  %s", h.turns, tm);
+  printData(c, x, w, 103, T(S_SU_TURNS), b, a);
+  snprintf(b, sizeof b, "%.2f %s", (double)h.rpm, T(S_RPM));
+  printData(c, x, w, 128, T(S_SPEED), b, a);
+  fmtExposure(v, sizeof v, h.pct);
+  snprintf(b, sizeof b, "%s%%", v);
+  printData(c, x, w, 153, T(S_SU_FACTOR), b, a);
+  snprintf(b, sizeof b, "%.1f %s", (double)h.delay, T(S_SEC));
+  printData(c, x, w, 178, T(S_SU_DELAY), b, a);
+  if (h.reason) {
+    const Str reason = (Str)(S_NO_JOB + h.reason - 1);
+    fitText(F_SM, T(reason), b, sizeof b, w - 105);
+    c.text(F_SM, x, 216, b, WARN, a);
+    drawBackAction(c, x + w - 96, 191, 96, 40, a, true);
+  } else drawActions(c, x, 191, w, 40, T(S_AGAIN), true, a);
+}
+
 static void drawPrint(Canvas& c, float dx, float a) {
   // The controller advances the display. Between telemetry packets the panel stays still.
   const int x = 14 + (int)dx, w = L.W - 28, r = x + w;
   const bool waiting = waitKind[0] != 0;
   char name[68], b[64], time[24];
-  fitText(F_MD, fileName[0] ? fileName : T(S_PRINTING), name, sizeof name, w);
+  fitName(F_MD, fileName[0] ? fileName : T(S_PRINTING), name, sizeof name, w);
   c.text(F_MD, x, 53, name, LIGHT, a);
   c.fillRect(x, 65, w, 1, LINE, a);
   if (printDetail) {
@@ -2592,7 +2769,7 @@ static void drawAsk(Canvas& c, float dx, float ca) {
   int textR = shapeOk ? r - 64 : r;
   char b[72], t[24];
   c.text(F_SM, x, 44, T(S_ASK_FROM), DIM, ca);
-  fitText(F_MD, askName, b, sizeof b, textR - x);
+  fitName(F_MD, askName, b, sizeof b, textR - x);
   c.text(F_MD, x, 64, b, LIGHT, ca);
   fmtTime(t, sizeof t, askSec);
   if (askTurns > 0) snprintf(b, sizeof b, "%d %s · %s", askTurns, T(S_TURNS_UNIT), t);
@@ -2964,6 +3141,11 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     go(SC_MENU);
     if (failed) say(T(S_P_ERROR), 3);
   }
+  if (screen == SC_MENU && listing && pv.page == PG_FILES && (!piOk() || now - listAskedT > 15)) {
+    nFiles = generation = nTotal = 0;
+    listing = false;
+    say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
+  }
   if (startingAt >= 0 && (!piOk() || now - startingAt > 10)) {
     startingAt = -1;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
@@ -3122,13 +3304,14 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
         drawMenu(c, dx, ca);
         if (pv.page == PG_MOTOR && edit.v < 0.5f)
           drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
-        if (pv.page == PG_FILES && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
+        if (pv.page == PG_FILES && !paged && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
           char mb[64], mf[64];
           snprintf(mb, sizeof mb, T(S_MORE_FILES), nTotal - nFiles);
           fitText(F_SM, mb, mf, sizeof mf, (int)LIST_W - 8);
           c.text(F_SM, (int)(LIST_X + 8 + dx), L.H - 8, mf, DIM, ca);
         }
         break;
+      case SC_RECORD: drawRecord(c, 14 + (int)dx, ca); break;
       case SC_SETUP: drawSetup(c, dx, ca); break;
       case SC_FIT: drawFit(c, dx, ca); break;
       case SC_OPTICS: drawOptics(c, dx, ca); break;

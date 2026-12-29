@@ -1384,6 +1384,97 @@ class Exposure(Tmp):
         self.assertEqual(pr.esp.sent, ["EXPOSURE 95"])
 
 
+class DisplayLibrary(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.pr, self.usb = make_printer(self.tmp)
+        self.path = os.path.join(self.usb, "куб.spin")
+        self.fid = "usb/STICK/куб.spin"
+        make_spin(self.path)
+
+    def send(self, command):
+        self.pr.esp.sent.clear()
+        self.pr.on_esp_event(command)
+        return self.pr.esp.sent.copy()
+
+    def test_paged_files_and_stale_selection(self):
+        for i in range(34):
+            make_spin(os.path.join(self.usb, f"{i:02}.spin"))
+        first = self.send("LIST 0")
+        self.assertIn(" 35 0 ", first[0])
+        self.assertEqual(len(self.pr.list_selection), self.pr.PAGE_SIZE)
+        token = first[-1].split()[-1]
+        last = self.send("LIST 24")
+        self.assertIn(" 35 24 ", last[0])
+        self.assertTrue(any("куб.spin" in row for row in last))
+        self.assertLessEqual(max(map(lambda s: len(s.encode()), last)), 158)
+        self.assertNotEqual(token, last[-1].split()[-1])
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.assertTrue(self.send("PRINT_JOB 0 2 0 0")[0].startswith("STATE ERROR"))
+        self.assertEqual(self.pr.state, "idle")
+
+    def test_history_preview_then_restore_exact_settings(self):
+        token = self.send("LIST 0")[-1].split()[-1]
+        self.send(f"RUN {token} 0 3 107.25 0 1.7777")
+        self.assertEqual(job_over(self.pr), "done")
+        self.assertTrue(any(row.startswith("TURNS 3 ") and row.endswith("1200 1.7777")
+                            for row in self.pr.esp.sent))
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 3 107.25 0 1.7777")[0])
+        self.assertEqual(self.pr.history[-1]["delay_s"], 0)
+        self.assertEqual(self.pr.result("ok"), 0)
+        self.assertIsNone(self.pr.result("under"))  # no second correction
+        recent = self.send("RECENT")
+        info = next(row for row in recent if row.startswith("FL REC ")).split()
+        self.assertEqual(info[5:], ["2", "3", "1.7777", "107.25", "0.0", "101.3", "0"])
+        self.assertEqual(len(self.pr.history), 1)
+        self.assertFalse(any(row.startswith(("SPIN", "RPM", "STATE")) for row in recent))
+        self.send(f"RUN {recent[-1].split()[-1]} 0 3 107.25 0 1.7777")
+        self.assertEqual(job_over(self.pr), "done")
+        self.assertEqual(len(self.pr.history), 2)
+        for key in ("rpm", "revs", "factor", "time_s", "delay_s", "setup"):
+            self.assertEqual(self.pr.history[-1][key], self.pr.history[-2][key])
+        self.assertEqual(self.pr.settings["factor"], 1)
+
+    def test_legacy_missing_changed_and_recalibrated(self):
+        def reason():
+            result = self.send("RECENT")
+            self.assertIsNone(self.pr.list_selection[0])
+            return next(row for row in result if row.startswith("FL REC ")).split()[-1]
+
+        self.assertIsNone(self.pr.start(self.fid, revs=1))
+        self.assertEqual(job_over(self.pr), "done")
+        record = self.pr.history[-1]
+        rev = record.pop("revision")
+        self.assertEqual(reason(), "3")
+        record["revision"] = rev
+        self.pr.settings["offset_px"] += 1
+        self.assertEqual(reason(), "4")
+        self.pr.settings["offset_px"] -= 1
+        make_spin(self.path, spin_meta(name="another model"))
+        self.assertEqual(reason(), "2")
+        os.unlink(self.path)
+        self.assertEqual(reason(), "1")
+
+    def test_current_page_changed_after_opening(self):
+        token = self.send("LIST 0")[-1].split()[-1]
+        for opts in ["0 1 100 0", "0 1 100 0 nan", "0 0 100 0 auto", "0 1 100 0 99", "2 4 100 0 auto"]:
+            self.assertTrue(self.send(f"RUN {token} " + opts)[0].startswith("STATE ERROR"))
+        self.pr.settings["vial_px"] += 1
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.pr.settings["vial_px"] -= 1
+        make_spin(self.path, spin_meta(name="replacement"))
+        self.assertIn(self.pr.STALE_FILE, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.assertEqual(self.pr.state, "idle")
+        self.assertFalse(self.pr.history)
+
+    def test_confirm_rejects_replaced_file(self):
+        self.assertIsNone(self.pr.ask(self.fid))
+        make_spin(self.path, spin_meta(name="replacement"))
+        self.pr.answer(True)
+        self.assertEqual(self.pr.request["error"], self.pr.STALE_FILE)
+        self.assertEqual(self.pr.state, "idle")
+
+
 class ScreenTalk(Tmp):
     """What the controller tells the printer's screen, and what it hears back."""
 
@@ -1404,6 +1495,9 @@ class ScreenTalk(Tmp):
         self.assertTrue(all(line.endswith(name.encode("utf-8")) and len(line) < 160 for line in rows))
         self.assertEqual(server.screen_text("x" + "ё" * 31 + ".spin"), "x" + "ё" * 29)
         self.assertEqual(server.screen_text("Куб\nцентр.spin"), "Куб центр.spin")
+        display = server.screen_name("Калибровка № " * 7 + " 42.spin")
+        self.assertLessEqual(len(display.encode()), 60)
+        self.assertTrue(display.endswith(" 42.spin") and "…" in display)
 
     def test_print_question_says_what_is_off(self):
         pr, usb = make_printer(self.tmp)

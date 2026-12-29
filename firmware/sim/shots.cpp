@@ -20,16 +20,27 @@ static double angle = 0;
 static std::vector<std::string> pending;  // lines from the fake Pi, delivered on the next frame
 
 static void hSend(const char* l) {
-  if (!strcmp(l, "EV LIST")) {
-    pending.push_back("FL BEGIN 3 0 3 5 1 40");  // frames by angle: the speed makes up a fraction; 40 files
-    pending.push_back("FL 0 4.00 1 6.40 4.0 15.000 1 benchy_spinslicer.mp4");
+  if (!strcmp(l, "EV RECENT")) {
+    pending.push_back("FL BEGIN 3 0 3 5 1 3 0 102 1");
+    pending.push_back("FL REC 0 14 29.12 2 6 3.8000 104 3 94.7 0");
+    pending.push_back("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin");
+    pending.push_back("FL SPEED 0 10.0000");
+    pending.push_back("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1");
+    pending.push_back("FL 1 0 0 -1 -1 0 0 Корпус 3.spin");
+    pending.push_back("FL REC 2 12 23.12 0 8 4 100 0 120 4");
+    pending.push_back("FL 2 0 0 -1 -1 0 0 Винт M6.spin");
+    pending.push_back("FL EXPOSURE 100");
+    pending.push_back("FL END 102");
+  } else if (!strcmp(l, "EV LIST 0")) {
+    pending.push_back("FL BEGIN 3 0 3 5 1 3 0 101 0");
+    pending.push_back("FL 0 4.00 1 6.40 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
     pending.push_back("FL 1 4.00 0 5.35 6.0 15.000 1 lattice_cube_1280x800.mp4");
     pending.push_back("FL SPEED 1 10.0000");
     pending.push_back("FL 2 9.00 1 -1 -1 6.667 0 opencal_thinker_9rpm.mp4");
     pending.push_back("FL SPEED 2 10.0000");
     pending.push_back("FL EXPOSURE 100");
-    pending.push_back("FL END");
+    pending.push_back("FL END 101");
   } else if (!strcmp(l, "EV EXPOSURE GET")) pending.push_back("EXPOSURE 100");
   else if (!strncmp(l, "EV EXPOSURE SET ", 16)) pending.push_back(std::string("EXPOSURE SAVED ") + (l + 16));
   else if (!strncmp(l, "EV OPTICS START ", 16)) pending.push_back(l + 3);
@@ -138,7 +149,7 @@ int main(int argc, char** argv) {
   line("URL http://192.168.1.42");
   line("HOST spinprinter.local");
   line("NET SpinSlicer-5G");
-  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14");
+  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2");
   frames(1300);
   shot("boot");
   frames(3500);
@@ -329,5 +340,22 @@ int main(int argc, char** argv) {
   line("PROG 67.8 7614 5");
   frames(500);
   shot("long_print");
+  line("STATE IDLE");
+  frames(700);
+  key(K_DOWN);
+  key(K_DOWN);
+  key(K_DOWN);
+  shot("history_home");
+  key(K_OK, 700);
+  shot("history");
+  key(K_OK);
+  shot("record");
+  key(K_OK);
+  shot("restored");
+  key(K_BACK);
+  key(K_BACK);
+  key(K_DOWN);
+  key(K_OK);
+  shot("missing");
   return 0;
 }

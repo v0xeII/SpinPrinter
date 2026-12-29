@@ -519,6 +519,7 @@ static void wifiSetup() {
   EXPECT(nullptr);
   ui_line("WIFI OK 192.0.2.12", nowMs);
   frames(320);
+  keys({K_BACK, K_UP});  // Connection -> Home -> Print
   EXPECT(nullptr);
 }
 
@@ -642,6 +643,57 @@ static void radioSetup() {
   ui_station("", "", false);
 }
 
+static void pagedLibrary() {
+  ui_line("SYS ip=- wifi=- hdmi=1 ver=0.8.14 ui=2", nowMs);
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 3 5 1 33 0 101 0", nowMs);
+  ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 тест.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 101", nowMs);
+  keys({K_DOWN, K_OK});
+  EXPECT("EV LIST 1");
+  ui_line("FL BEGIN 1 0 3 5 1 2 1 102 0", nowMs);
+  ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 тест 2.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 102", nowMs);
+  keys({K_OK, K_OK});
+  EXPECT("EV RUN 102 0 6 100.00 3.0 auto");
+  returnHome();
+
+  keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
+  EXPECT("EV RECENT");
+  ui_line("FL BEGIN 2 0 3 5 1 2 0 103 1", nowMs);
+  ui_line("FL REC 0 14 29.12 2 6 3.8000 104.25 3.5 94.7 0", nowMs);
+  ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1", nowMs);
+  ui_line("FL 1 0 0 -1 -1 0 0 Файл.spin", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 103", nowMs);
+  keys({K_DOWN});
+  auto missing = steadyFrame("history");
+  keys({K_OK, K_OK});
+  assert(missing == steadyFrame("Back from missing record"));
+  keys({K_UP, K_OK, K_OK});
+  EXPECT(nullptr);  // restoring values cannot send a print
+  keys({K_BACK, K_BACK, K_OK, K_OK});
+  EXPECT(nullptr);
+  keys({K_OK});
+  EXPECT("EV RUN 103 0 6 104.25 3.5 3.8000");
+  returnHome();
+  keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
+  EXPECT("EV RECENT");
+  ui_line("FL BEGIN 1 0 3 5 1 1 0 104 1", nowMs);
+  ui_line("FL 0 0 0 -1 -1 0 0 Удалён.spin", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 104", nowMs);
+  EXPECT("EV RECENT");  // a missing REC line must never reuse the previous job's parameters
+  keys({K_BACK, K_UP, K_UP, K_UP});
+}
+
 static int saves, configurations;
 static Settings saved;
 static void reversibleSettings() {
@@ -717,6 +769,7 @@ int main() {
   fitVial();
   calibration();
   wifiSetup();
+  pagedLibrary();
   puts("Back navigation, print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
   return 0;
 }

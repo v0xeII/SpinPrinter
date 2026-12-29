@@ -1046,6 +1046,15 @@ def screen_text(value, limit=60):
     return clean.encode("utf-8", "replace")[:limit].decode("utf-8", "ignore")
 
 
+def screen_name(value):
+    """Retain the suffix and version number when a name exceeds the screen's byte budget."""
+    clean = screen_text(value)
+    if len(value.encode("utf-8", "replace")) <= 60:
+        return clean
+    tail = screen_text(value[-12:], 36)
+    return screen_text(value, 57 - len(tail.encode())) + "…" + tail
+
+
 def probe(path):
     """frames, fps, width, height of a video (ffprobe)."""
     try:
@@ -1150,7 +1159,7 @@ class Library:
     def _info(self, fid, path):
         """Cached metadata; re-probed (a .spin: unpacked again) when the file changes."""
         st = os.stat(path)
-        key = f"{st.st_size}:{int(st.st_mtime)}"
+        key = f"{st.st_size}:{st.st_mtime_ns}"
         if path.lower().endswith(SPIN_EXT):
             key += ":vial"  # refresh older cached plans that omitted printer.projector.vial_width_px
         with self.lock:
@@ -1185,8 +1194,11 @@ class Library:
     def with_video_revs(f, revs):
         """A plain video's turn count, shared by the preview and the saved override."""
         rev_s = f["frames"] / f["fps"] / revs
-        return dict(f, revs=revs, rev_s=rev_s, rpm=60.0 / rev_s,
-                    frames_per_rev=max(1, round(f["frames"] / revs)))
+        changed = dict(f, revs=revs, rev_s=rev_s, rpm=60.0 / rev_s,
+                       frames_per_rev=max(1, round(f["frames"] / revs)))
+        if f.get("revision"):
+            changed["revision"] = f["revision"].partition(":")[0] + ":" + str(float(revs))
+        return changed
 
     def _entry(self, fid, path, source):
         m = self._info(fid, path)
@@ -1203,6 +1215,10 @@ class Library:
         d.setdefault("format", "video")
         plan = m.get("plan") if d["format"] == "spin" else (self._sidecar(path) or m.get("plan"))
         d["plan"] = plan
+        # A filename can be reused by an upload or a replacement USB stick.
+        # Sidecar plans and the manual turns/video setting matter as well.
+        version = json.dumps([m.get("key"), plan], sort_keys=True)
+        d["revision"] = hashlib.sha256(version.encode()).hexdigest()[:20]
         plan = plan if isinstance(plan, dict) else {}
         if _num(plan.get("revolutions"), positive=True):
             d["plan_revs"] = float(plan["revolutions"])
@@ -1485,7 +1501,7 @@ class Printer:
         self.fw_offer = None  # a firmware for the board (firmware_info), offered on its screen
         self.fw_state = {"state": "idle", "msg": ""}  # idle | flashing | ok | error
         self.update = None  # what the last "Check for updates" found: {tag, version, pi, fw}
-        self.shapes = {}  # print id -> SHAPE lines (or None): the part's silhouette for the screen
+        self.shapes = {}  # file id -> (preview stamp, SHAPE lines or None)
         self.upd_state = {"state": "idle", "msg": ""}  # idle | checking | none | available | updating | error
         # an update of the Raspberry ran before this start: say how it went once the board is there
         self.update_done = self.settings.pop("update_pending", None)
@@ -1517,6 +1533,8 @@ class Printer:
         self.wifi = Wifi()
         self.http_port = 80
         self.esp_list = []
+        self.list_generation = time.monotonic_ns() % 2_000_000_000
+        self.list_selection = []  # (file id, revision, setup) for this displayed page only
         self.lock = threading.RLock()  # start / ask / answer: one at a time
         self.job_seq = 0  # +1 for every print started: /api/state says which print is which
         self.angle_mode = getattr(proj, "engine", "mpv") == "angle"
@@ -1794,7 +1812,10 @@ class Printer:
         return d
 
     # ---- control
-    def _check(self, fid, revs=None, factor=None, rpm=None):
+    STALE_FILE = "Файл изменился. Открой его заново."
+    STALE_LIST = "Список изменился. Открой «Печать» заново."
+
+    def _check(self, fid, revs=None, factor=None, rpm=None, revision=None):
         """(error, file, path, plan): what start() needs, and why it cannot start (None = it can)."""
         if self.busy() or self.fit_owner or self.optics or self.wifi_busy:
             return "busy", None, None, None
@@ -1803,6 +1824,8 @@ class Printer:
             return f["error"], None, None, None
         if not f or not f.get("rpm") or not path:
             return "no such video", None, None, None
+        if revision is not None and revision != f.get("revision"):
+            return self.STALE_FILE, None, None, None
         if self.warm.connected is False:
             return "projector not connected (HDMI)", None, None, None
         try:
@@ -1825,12 +1848,12 @@ class Printer:
     ASK_TIMEOUT_S = 600.0
     NO_SCREEN = "экран принтера не подключён"
 
-    def ask(self, fid, revs=None, factor=None, delay_s=None, *, per_job=False):
+    def ask(self, fid, revs=None, factor=None, delay_s=None, *, per_job=False, rpm=None, revision=None):
         with self.lock:
-            return self._ask(fid, revs, factor, delay_s, per_job)
+            return self._ask(fid, revs, factor, delay_s, per_job, rpm, revision)
 
-    def _ask(self, fid, revs, factor, delay_s, per_job):
-        err, f, _path, p = self._check(fid, revs, factor)
+    def _ask(self, fid, revs, factor, delay_s, per_job, rpm=None, revision=None):
+        err, f, _path, p = self._check(fid, revs, factor, rpm, revision)
         if err:
             return err
         if not self.esp.connected:
@@ -1840,12 +1863,13 @@ class Printer:
             need = ".".join(map(str, ASK_FIRMWARE))
             return f"прошивка платы {self.esp.version} не спрашивает «Печатать?»: прошей плату {need} или новее"
         self.expire_request(replaced=True)
-        name = screen_text(f["name"])
+        name = screen_name(f["name"])
         lines = [f"ASK {int(p['revs'])} {int(round(p['time_s']))} {name}"]
         lines += [f"ASKW {w}"[:150] for w in self.ask_warnings(f, p)[:2]]
         self.request = {"state": "waiting_confirm", "id": fid, "name": f["name"], "revs": p["revs"],
                         "time_s": p["time_s"], "error": None, "t": time.monotonic(),
-                        "args": dict(fid=fid, revs=revs, factor=p["factor"], delay_s=delay_s, per_job=per_job),
+                        "args": dict(fid=fid, revs=revs, factor=p["factor"], delay_s=delay_s, per_job=per_job,
+                                     rpm=rpm, revision=f.get("revision")),
                         "lines": lines}
         self.send_shape(fid)
         for line in lines:
@@ -1954,17 +1978,19 @@ class Printer:
                 self.on_profile()
         self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
 
-    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False):
+    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None):
         # Two starts at once (a yes on the screen and Print on the page) both found the printer idle,
         # because the job thread set "wait" only once it ran: two threads drove one motor. Now the
         # check and "wait" happen together, under the lock.
         with self.lock:
-            return self._start(fid, revs, factor, delay_s, rpm, per_job)
+            return self._start(fid, revs, factor, delay_s, rpm, per_job, revision)
 
-    def _start(self, fid, revs, factor, delay_s, rpm, per_job):
-        err, f, path, p = self._check(fid, revs, factor, rpm)
+    def _start(self, fid, revs, factor, delay_s, rpm, per_job, revision=None, resin_factor=None):
+        err, f, path, p = self._check(fid, revs, factor, rpm, revision)
         if err:
             return err
+        if resin_factor is not None and p["resin_factor"] != resin_factor:
+            return self.STALE_LIST
         delay_s = float(self.settings["delay_s"] if delay_s is None else delay_s)
         old_factor = self.settings["factor"]
         changes = {"last_id": fid}
@@ -1985,6 +2011,7 @@ class Printer:
                         delay_s=delay_s, frames_per_rev=self.frames_per_turn(f), phase=f.get("frame0_angle_deg") or 0.0,
                         format=f.get("format", "video"), plan=f.get("plan") if isinstance(f.get("plan"), dict) else None,
                         resin=f.get("resin"), printer_profile_id=f.get("printer_profile_id"),
+                        revision=f.get("revision"), setup=self.job_setup(), manual_rpm=rpm is not None,
                         offset_px=self.offset_for(f), size_mismatch=self.size_mismatch(f))
         self.job_seq += 1
         self.job["seq"] = self.job_seq
@@ -2021,6 +2048,11 @@ class Printer:
                 self.motor_requested = on
             return None
 
+    def job_setup(self):
+        """Geometry used for a job, captured on start rather than on completion."""
+        return [self.pw, self.ph, self.settings["vial_px"], self.settings["offset_px"], self.motor_dir,
+                self.settings["profile"].get("motor_gear")]
+
     def history_entry(self, j, engine):
         """One line of the print log: also what SpinSlicer reads back (GET /api/history) to tune the resin."""
         self.settings["prints"] = int(self.settings.get("prints") or 0) + 1
@@ -2031,6 +2063,8 @@ class Printer:
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "id": j["id"], "file": j["file"], "format": j.get("format", "video"),
                 "revs": j["revs"], "time_s": j["time_s"], "rpm": j["rpm"],
+                "delay_s": j.get("delay_s"), "revision": j.get("revision"), "setup": j.get("setup"),
+                "manual_rpm": j.get("manual_rpm", False), "frames_per_rev": j.get("frames_per_rev"),
                 "factor": j["factor"], "exposure_pct": round(100 * (j["factor"] - 1), 2),
                 "resin_id": j.get("resin_id"), "resin_factor": j.get("resin_factor", 1.0),
                 "plan_revs": j["plan_revs"], "tolerance_pct": j["tolerance_pct"],
@@ -2049,6 +2083,9 @@ class Printer:
         if not self.history or verdict not in ("under", "ok", "over"):
             return None
         h = self.history[-1]
+        if h.get("result") is not None:
+            # The web page and the dial may both submit feedback for this print.
+            return None
         tol = h.get("tolerance_pct") or 5.0
         step = min(0.15, max(0.02, tol / 100.0))
         k = 1 + step if verdict == "under" else (1 - step if verdict == "over" else 1.0)
@@ -2266,32 +2303,111 @@ class Printer:
                 self.esp.send(f"FIT {w} {left} {right}")
             return {"ok": True, "fit": {"width": w, "left": left, "right": right}}
 
-    def send_list(self):
+    PAGE_SIZE = 12  # fits a complete page, with metadata, in the board's 48-line queue
+    RECENT_SIZE = 8
+
+    def _replay_reason(self, h, f):
+        """0 = restorable, 1 = missing, 2 = changed file, 3 = legacy, 4 = changed setup, 5 = speed."""
+        if not f or f.get("error") or not f.get("rpm"):
+            return 1
+        if not h.get("revision") or not h.get("setup") or not _num(h.get("delay_s")):
+            return 3
+        if h["revision"] != f.get("revision"):
+            return 2
+        if h["setup"] != self.job_setup() or h.get("resin_factor", 1) != self.resin_factor(f):
+            return 4
+        if not self.angle_mode or not self.RPM_RANGE[0] <= h["rpm"] <= self.max_rpm(f):
+            return 5
+        return 0
+
+    @staticmethod
+    def _history_line(index, h, reason):
+        verdict = {"under": 1, "ok": 2, "over": 3}.get(h.get("result"), 0)
+        date = h.get("t") or ""
+        date = date[8:10] + "." + date[5:7] if re.match(r"\d{4}-\d\d-\d\d", date) else "-"
+        return (f"FL REC {index} {h.get('n') or 0} {date} {verdict} {h['revs']} {h['rpm']:.4f} "
+                f"{100 * h['factor']:.2f} {h.get('delay_s') or 0:.1f} {h['time_s']:.1f} {reason}")
+
+    def send_list(self, start=None, *, recent=False):
         every = self.lib.list()
-        good = [f for f in every if f.get("rpm") and not f.get("error")]
-        bad = [f for f in every if f.get("error")]  # shown greyed with why, not silently left out
-        files = (good + bad)[:32]  # the ESP32 keeps 32
-        self.esp_list = [f["id"] for f in files]
+        extended = recent or start is not None
+        entries = []
+        if recent:
+            by_id = {f["id"]: f for f in every}
+            for h in reversed(self.history[-self.RECENT_SIZE:]):
+                if not all(_num(h.get(k), positive=True) for k in ("rpm", "revs", "factor", "time_s")):
+                    continue
+                f = by_id.get(h.get("id"))
+                entries.append((h, self._replay_reason(h, f), f))
+            files = [f or {"id": h.get("id"), "name": h.get("file", "—"), "source": "lib"}
+                     for h, _, f in entries]
+            total, start = len(files), 0
+        else:
+            good = [f for f in every if f.get("rpm") and not f.get("error")]
+            bad = [f for f in every if f.get("error")]
+            total = len(good) + len(bad)
+            start = start if start and 0 < start < total else 0
+            files = (good + bad)[start:start + (self.PAGE_SIZE if extended else 32)]
+
         s, e = self.settings, self.esp
+        self.esp_list = [] if extended else [f["id"] for f in files]
+        self.list_generation = (self.list_generation % 2_000_000_000) + 1
+        self.list_selection = []
+        extra = f" {start} {self.list_generation} {int(recent)}" if extended else ""
         e.send(f"FL BEGIN {len(files)} {100 * (s['factor'] - 1):.0f} {s['delay_s']:.0f} {int(s['default_revs'])} "
-               f"{1 if self.angle_mode else 0} {len(good) + len(bad)}")  # speed makes up a fraction; all files
+               f"{1 if self.angle_mode else 0} {total}{extra}")
         for i, f in enumerate(files):
-            if f.get("error"):  # rpm 0 = cannot be printed; the name carries the reason
+            if extended:
+                available = not (entries[i][1] if recent else f.get("error"))
+                self.list_selection.append((f["id"], f.get("revision"), self.job_setup(), self.resin_factor(f))
+                                           if available else None)
+            if recent:
+                h, reason, _ = entries[i]
+                e.send(self._history_line(i, h, reason))
+                if reason:
+                    # An unavailable job still has a useful record. Never point it at a different file.
+                    e.send(f"FL {i} 0 0 -1 -1 0 0 " + screen_name(h.get("file") or f["name"]))
+                    continue
+            if f.get("error"):
                 why = screen_text(f"{f['name']}: {f['error']}", 63)
                 e.send(f"FL {i} 0.00 {1 if f['source'] == 'usb' else 0} -1.00 -1.0 0.000 0 {why}")
                 continue
-            name = screen_text(f["name"])
+            name = screen_name(f["name"])
             plan = (f["plan_revs"] * self.resin_factor(f)) if f.get("plan_revs") else -1
             tol = f.get("tolerance_pct") or -1
             cadence = self.plan_for(f)["cadence_ok"]
             e.send(f"FL {i} {f['rpm']:.5f} {1 if f['source'] == 'usb' else 0} {plan:.5f} {tol:.1f} "
                    f"{f['rev_s']:.3f} {int(cadence)} {name}")
-            if self.angle_mode:  # separate row so older screens still see the original file name
+            if self.angle_mode:
                 e.send(f"FL SPEED {i} {self.max_rpm(f):.4f}")
             if self.vial_mismatch(f):
                 e.send(f"FL RESLICE {i}")
-        e.send("FL EXPOSURE " + self.exposure_pct())  # also advertises per-job auto exposure
-        e.send("FL END")
+        e.send("FL EXPOSURE " + self.exposure_pct())
+        e.send(f"FL END {self.list_generation}" if extended else "FL END")
+
+    def _run_selection(self, args):
+        # A fresh page invalidates every numeric index on the previous one.
+        if len(args) != 6 or not all(v.isdecimal() for v in args[:3]):
+            return self.STALE_LIST
+        generation, index, revs = map(int, args[:3])
+        if (generation != self.list_generation or index >= len(self.list_selection)
+                or not self.list_selection[index]):
+            return self.STALE_LIST
+        try:
+            pct, delay = map(float, args[3:5])
+            rpm = None if args[5] == "auto" else float(args[5])
+            if not (1 <= revs <= 100000 and 5 <= pct <= 2000 and 0 <= delay <= 600):
+                raise ValueError
+        except ValueError:
+            return "Проверь обороты, экспозицию и задержку"
+        fid, revision, setup, resin_factor = self.list_selection[index]
+        with self.lock:
+            if setup != self.job_setup():
+                return self.STALE_LIST
+            err = self._start(fid, revs, pct / 100, delay, rpm, True, revision, resin_factor)
+            if err is None:
+                self.list_selection = []  # consume the page, including any late duplicate clicks
+            return err
 
     def wifi_event(self, args):
         # Reserve the printer atomically with start/ask/fit. Never wait for nmcli under the lock
@@ -2349,8 +2465,16 @@ class Printer:
                 self.motor_requested = p[1] == "1"
                 if self.optics and self.motor_requested:
                     self._black()
-        elif p[0] == "LIST":
+        elif p == ["LIST"]:
             self.send_list()
+        elif p[0] == "LIST" and len(p) == 2 and p[1].isdecimal():
+            self.send_list(int(p[1]))
+        elif p == ["RECENT"]:
+            self.send_list(recent=True)
+        elif p[0] == "RUN":
+            err = self._run_selection(p[1:])
+            if err:
+                self.esp.send(f"STATE ERROR {err}")
         elif p[0] == "EXPOSURE":
             if p == ["EXPOSURE", "GET"]:
                 with self.lock:
@@ -2432,10 +2556,15 @@ class Printer:
 
     def send_shape(self, fid, make=None):
         """The part's silhouette to the screen before a print (SHAPE -: none, a plain video)."""
-        if fid not in self.shapes:
-            png, kind = self.lib.thumb_file(fid)
-            self.shapes[fid] = (make or part_shape)(png) if kind == "image/png" else None
-        lines = self.shapes[fid]
+        png, kind = self.lib.thumb_file(fid)
+        try:
+            stamp = (kind, os.stat(png).st_mtime_ns) if kind == "image/png" else (kind, None)
+        except (OSError, TypeError):
+            stamp = (kind, None)
+        if fid not in self.shapes or self.shapes[fid][0] != stamp:
+            lines = (make or part_shape)(png) if kind == "image/png" else None
+            self.shapes[fid] = (stamp, lines)
+        lines = self.shapes[fid][1]
         for line in lines or ["SHAPE -"]:
             self.esp.send(line)
 
@@ -2646,7 +2775,7 @@ class Printer:
         # The first argument of TURNS stays compatible with older screens.
         e = self.esp
         self.send_shape(j["id"])
-        e.send("FILE " + screen_text(j["file"]))
+        e.send("FILE " + screen_name(j["file"]))
         e.send(f"TURNS {j['revs']} {j['time_s']:.2f} {100 * j['factor']:.2f} "
                f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
         e.send(f"RPM {j['rpm']:.4f}")
@@ -3815,7 +3944,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(per_job, bool):
                 raise BadRequest("per_job: true/false")
             submit = p.ask if b.get("confirm") else p.start
-            err = submit(*args, per_job=per_job)
+            err = submit(*args, per_job=per_job, rpm=num(b, "rpm"), revision=text(b, "revision", None))
             return self._json({"ok": err is None, "error": err, "code": error_code(err), "request": p.request_view()},
                               409 if err == p.NO_SCREEN else 200)
         if u.path == "/api/plan":  # what a print would be with these settings (for the web form)
@@ -3824,7 +3953,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "no such video"}, 404)
             if f["format"] == "video" and b.get("video_revs") is not None:
                 f = a.lib.with_video_revs(f, num(b, "video_revs", lo=0.01, hi=100000))
-            return self._json(p.plan_for(f, num(b, "revs", lo=1, hi=100000, kind=int), num(b, "factor", lo=0.05, hi=20)))
+            try:
+                plan = p.plan_for(f, num(b, "revs", lo=1, hi=100000, kind=int), num(b, "factor", lo=0.05, hi=20),
+                                  num(b, "rpm"))
+            except PrintError as error:
+                return self._json({"error": str(error)}, 400)
+            return self._json(dict(plan, revision=f.get("revision"), setup=p.job_setup(),
+                                   frames_per_rev=p.frames_per_turn(f), display_hz=p.display_hz()))
         if u.path == "/api/result":
             pct = p.result(text(b, "result"))
             return self._json({"ok": pct is not None, "factor_pct": pct})
@@ -3963,7 +4098,7 @@ def main():
                     if app.esp.pins is None and app.esp.version:
                         app.esp.pins_asked = app.esp.version
                         app.esp.send("PINS")  # until it answers; firmware before 0.8.5: "ERR unknown command"
-                    app.esp.send(sys_line(pr.system_info()) + " ver=" + VERSION)
+                    app.esp.send(sys_line(pr.system_info()) + " ver=" + VERSION + " ui=2")
                     pr.refresh_firmware()
             except Exception as e:  # noqa: BLE001 - a broken sensor must not stop the rest
                 log("system info:", e)

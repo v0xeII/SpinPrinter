@@ -68,7 +68,9 @@ enum Str {
   S_AUTO, S_EXPOSED, S_LIMIT, S_EDGE_L, S_EDGE_R, S_SAVE, S_OF_PLAN, S_FIT_ERROR, S_FIT_RANGE,
   S_RESLICE, S_SCAN, S_RESCAN, S_NO_NET, S_OPEN_NET, S_JOIN, S_JOINING, S_PASSWORD, S_ERASE,
   S_WF_UNAVAILABLE, S_WF_TIMEOUT, S_WF_BUSY, S_WF_AUTH, S_WF_FAILED, S_WF_UNSUPPORTED, S_WF_STALE,
-  S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_SHARE, S_SHARE_ASK, S_NEED_WIFI, S_AP, S_WEB, S_COUNT
+  S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_SHARE, S_SHARE_ASK, S_NEED_WIFI, S_AP, S_WEB,
+  S_RECENT, S_NEXT, S_PREV, S_AGAIN, S_NO_RECENT, S_NO_JOB, S_REVISION, S_ARCHIVE, S_CONFIG_CHANGED, S_CANNOT_RPM,
+  S_COUNT
 };
 
 static const char* const STR[2][S_COUNT] = {
@@ -133,6 +135,8 @@ static const char* const STR[2][S_COUNT] = {
         "Проверьте пароль", "Не удалось подключиться", "Тип сети не поддерживается", "Список сетей устарел",
         "Wi-Fi подключён", "Нет сетевого адреса", "Обновите ПО Raspberry Pi",
         "Передать Wi-Fi на Pi", "Дать Pi пароль сети?", "Подключи Wi-Fi ESP32", "Точка доступа", "Веб-интерфейс",
+        "Журнал печати", "Дальше", "Предыдущие файлы", "Взять настройки", "Печатей пока нет",
+        "Файл не найден", "Файл изменился", "Старая запись", "Настройки изменились", "Скорость недоступна",
     },
     {
         "Print", "Connect", "Settings",
@@ -196,5 +200,7 @@ static const char* const STR[2][S_COUNT] = {
         "Check the password", "Connection failed", "Unsupported network", "Refresh the network list",
         "Wi-Fi connected", "No network address", "Update Raspberry Pi software",
         "Share Wi-Fi with Pi", "Send Wi-Fi key to Pi?", "Connect ESP32 Wi-Fi", "Access point", "Web interface",
+        "Print history", "Next files", "Previous files", "Use settings", "No prints yet",
+        "File unavailable", "File changed", "Older record", "Setup changed", "Speed unavailable",
     },
 };
