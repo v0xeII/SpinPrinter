@@ -32,7 +32,10 @@ install: player
 angle_test: ../tests/angle_test.c player.c out.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(SP_LIBS) $(LDLIBS)
 
+failure_test: ../tests/player_failures.c player.c out.h Makefile
+	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(SP_LIBS) $(LDLIBS)
+
 clean:
-	rm -f player angle_test
+	rm -f player angle_test failure_test
 
 .PHONY: install clean
