@@ -36,6 +36,8 @@ static const char PIN_SIG[] = "SPINPINS " SS(PIN_TFT_SCL) "," SS(PIN_TFT_SDA) ",
 // release = takes the wiring the board saved (any board can get it over the air); local = sets it
 static const char BUILD_TAG[] = "SPINBUILD " SPIN_BUILD;
 #include "logo.h"
+#include "vial_art.h"
+#include "symbols.h"
 
 using namespace pal;
 
@@ -151,8 +153,6 @@ static bool editing = false;
 static bool backFocused = false;
 static ItemId editItem = I_SPEED;
 static Spring edit;
-static Spring bump;
-static int bumpDir = 0;
 static Key lastKey = K_NONE;
 static float lastKeyT = -1;
 static int fast = 0;
@@ -165,8 +165,6 @@ static Spring spS, squash;
 
 static Ease leftDial;
 static Ease spHide;  // Spinny fades out on full-width screens
-static Ease cardSel;  // how lit the PRINT card is (selected = 1)
-static Ease homeArt;  // the PRINT card on the main page
 static Ease bootHide; // Spinny waits until the logo is gone
 static Mood tempMood = MOOD_IDLE;
 static float tempMoodUntil = -1, lastInput = 0;
@@ -395,7 +393,7 @@ static Lay L;
 static void layout(int W, int H) {
   L.W = W;
   L.H = H;
-  ROW_H = 30; PILL_H = 26; ROW_PAD = 13; ROW_TY = 6;
+  ROW_H = 30; PILL_H = 28; ROW_PAD = 13; ROW_TY = 6;
   FR = &F_MD; FBIG = &F_LG; FVAL = &F_XL;
   L.artX0 = 0; L.artX1 = 122; L.artY0 = 26; L.artY1 = (float)H;
   L.artCx = 62; L.artCy = 26 + (H - 26) * 0.51f; L.dialR = 44; L.spinS = 0.8f;
@@ -436,19 +434,19 @@ static bool piOk() { return everRx && (now - lastRx) * 1000.f < PI_TIMEOUT_MS; }
 // a Raspberry that has been there a while without one SYS line runs older software
 static bool oldController() { return piOk() && !sysSeen && now - piSince > 15; }
 
-static void say(const char* txt, float secs = 1.8f) {
-  strncpy(toastText, txt, sizeof(toastText) - 1);
-  toastText[sizeof(toastText) - 1] = 0;
-  // a long text is cut on a letter, never inside one (Cyrillic letters are 2 bytes)
-  size_t n = strlen(toastText), i = n;
-  if (n == sizeof(toastText) - 1) {
-    while (i > 0 && ((unsigned char)toastText[i - 1] & 0xC0) == 0x80) i--;  // i - 1: the last letter's first byte
-    if (i > 0) {
-      unsigned char c = (unsigned char)toastText[i - 1];
-      size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-      if (n - (i - 1) < len) toastText[i - 1] = 0;  // that letter did not fit whole
-    }
+static void copyArg(char* dst, size_t n, const char* src) {
+  if (!n) return;
+  size_t end = strlen(src);
+  if (end >= n) {
+    end = n - 1;
+    while (end && ((uint8_t)src[end] & 0xC0) == 0x80) --end;
   }
+  memmove(dst, src, end);
+  dst[end] = 0;
+}
+
+static void say(const char* txt, float secs = 1.8f) {
+  copyArg(toastText, sizeof toastText, txt);
   toastUntil = now + secs;
   toast.target = 1;
 }
@@ -538,13 +536,7 @@ static float angleNow() {
 }
 // shorten a UTF-8 string with "…" until it fits maxW pixels
 static void fitText(const Font& f, const char* src, char* dst, size_t n, int maxW) {
-  strncpy(dst, src, n - 1);
-  dst[n - 1] = 0;
-  if (strlen(src) > n - 1) {  // cut by the buffer: never in the middle of a letter
-    size_t len = n - 1;
-    while (len > 0 && ((uint8_t)dst[len] & 0xC0) == 0x80) len--;
-    dst[len] = 0;
-  }
+  copyArg(dst, n, src);
   if (Canvas::textWidth(f, dst) <= maxW) return;
   size_t len = strlen(dst);
   while (len > 0) {
@@ -816,9 +808,9 @@ static int indexOf(const int* a, int n, int v) {
   return 0;
 }
 static float stepRpm(float v, int dir) {
-  static const float STEP[] = {0.5f, 1.0f, 2.0f, 5.0f};
+  static const float STEP[] = {0.1f, 0.5f, 1.0f, 5.0f};
   float st = STEP[fast < 4 ? 0 : (fast < 12 ? 1 : (fast < 24 ? 2 : 3))];
-  float r = roundf((v + st * dir) / st) * st;
+  float r = v + st * dir;
   return roundf(clampf(r, RPM_MIN, RPM_MAX) * 100.f) / 100.f;
 }
 
@@ -901,10 +893,6 @@ static void changeValue(ItemId it, int dir) {
     default: break;
   }
   if (!changed) { hop(-2); return; }
-  bumpDir = dir;
-  bump.v = 1;
-  bump.vel = 0;
-  bump.target = 0;
 }
 
 static void startEdit(ItemId it) {
@@ -1395,11 +1383,6 @@ void ui_key(Key k, uint32_t nowMs) {
   }
 }
 
-static void copyArg(char* dst, size_t n, const char* src) {
-  strncpy(dst, src, n - 1);
-  dst[n - 1] = 0;
-}
-
 void ui_line(const char* line, uint32_t nowMs) {
   now = (nowMs - bootMs) / 1000.f;
   if (!piOk()) {
@@ -1562,7 +1545,7 @@ void ui_line(const char* line, uint32_t nowMs) {
         nFiles = k;
       }
       listing = false;
-      knownVideos = nFiles;
+      knownVideos = nTotal > nFiles ? nTotal : nFiles;
     } else if (!strncmp(a, "EXPOSURE ", 9)) {
       jobExposure = readExposure(a + 9);
     } else if (!strncmp(a, "RESLICE ", 8)) {
@@ -1801,32 +1784,98 @@ static void drawQr(Canvas& c, int cx, int cy, int box, float a) {
         c.fillRect(x + (i + 4) * scale, y + (j + 4) * scale, scale, scale, INK, a);
 }
 
-// The card, across the top of the main page (shorter on 170 px high screens).
-static void cardRect(float& x, float& y, float& w, float& h) {
-  x = 8; y = 32; w = L.W - 16.f; h = 76.f;
+// Palette indices cover the full range from the card stock to a glass
+// highlight. On the light theme we reverse the ink, not the framebuffer.
+static void drawVial(Canvas& c, int x, int y, uint16_t stock, float alpha) {
+  uint16_t colors[16];
+  uint16_t accent = lightTheme ? hex(0xBC326B) : hex(0xFF699E);
+  for (int i = 0; i < 16; ++i)
+    colors[i] = i < 9 ? mix565(stock, accent, i * 28) : mix565(accent, LIGHT, (i - 9) * 43);
+  const uint32_t opacity = (uint32_t)(256 * clampf(alpha, 0, 1));
+  for (int j = 0; j < 88; ++j) {
+    if (y + j < c.cy0 || y + j >= c.cy1) continue;
+    int pos = x;
+    for (int k = VIAL_ROWS[j]; k < VIAL_ROWS[j + 1]; ++k) {
+      int end = pos + 1 + (VIAL_INK[k] >> 4), ink = VIAL_INK[k] & 15;
+      if (ink) c.fillSpan(pos, end, y + j, colors[ink], opacity);
+      pos = end;
+    }
+  }
 }
 
-// Main page with Кастомизация → Главная → Карточка: "Печать" (the first item of the main page) is
-// a big card across the top, the list under it shows the rest. sel = how selected the card is
-// (0..1, follows the pill as it slides up into the card).
-static void drawHomeCard(Canvas& c, float a, float sel) {
+static void symbol(Canvas& c, SymbolId id, int x, int cy, uint16_t color, float a) {
+  int top = cy - 9;
+  if (top >= c.cy1 || top + 18 <= c.cy0 || a <= 0) return;
+  const uint8_t* src = SYMBOLS[id];
+  uint32_t k = (uint32_t)(clampf(a, 0, 1) * 274);
+  for (int y = top; y < top + 18; y++)
+    for (int i = x; i < x + 18; i += 2) {
+      int v = *src++;
+      if (v & 15) c.blend(i, y, color, ((v & 15) * k) >> 4);
+      if (v >> 4) c.blend(i + 1, y, color, ((v >> 4) * k) >> 4);
+    }
+}
+
+static SymbolId rowIcon(ItemId item) {
+  switch (item) {
+    case I_CONNECT: return SYM_LINK;
+    case I_SETTINGS: return SYM_SETTINGS;
+    case I_G_MOTOR: return SYM_MOTOR;
+    case I_G_PROJ: return SYM_PROJECTOR;
+    case I_G_DISPLAY: return SYM_DISPLAY;
+    case I_G_SOUND: return SYM_SOUND;
+    case I_G_SYSTEM: return SYM_SYSTEM;
+    case I_P_CALIBRATION: case I_P_FOCUS: return SYM_FOCUS;
+    case I_P_FIT: return SYM_FIT;
+    case I_P_CENTER: return SYM_CENTER;
+    case I_P_COLLIMATION: return SYM_FRAME;
+    case I_P_RUNOUT: return SYM_RUNOUT;
+    case I_P_EXPOSURE: return SYM_TIMER;
+    case I_BACK: return SYM_BACK;
+    default: return SYM_HISTORY;
+  }
+}
+
+// The home drawing stays still when the dial moves. Only its selection
+// outline, action and text change, so the SPI driver can skip the artwork.
+static void drawHome(Canvas& c, const PageView& page, float dx, float a) {
   if (a <= 0.01f) return;
-  float x, y, w, h;
-  cardRect(x, y, w, h);
-  x += (1 - a) * -16;
-  float rr = 16;
-  // no pulse and no glow: a still card costs nothing over SPI (a pulsing one resent ~50 KB a frame)
-  c.fillRoundRect(x, y, w, h, rr, lerpColor(PANEL, ACT, sel), a);
-  c.strokeRoundRect(x, y, w, h, rr, 1.5f, lerpColor(EDGE, HOT, sel), a);
-  uint16_t ink = lerpColor(PINK, DARK, sel), sub = lerpColor(DIM, SUBSEL, sel);
-  char b[48], s2[48];
-  if (!piOk()) snprintf(b, sizeof b, "%s", T(S_PI_NO));
-  else if (knownVideos > 0) snprintf(b, sizeof b, "%s: %d", T(S_FILES), knownVideos);
-  else snprintf(b, sizeof b, "%s", T(S_CARD_PICK));
-  c.text(F_LG, (int)(x + 18), (int)(y + h * 0.47f), T(S_PRINT_BTN), ink, a);
-  fitText(F_SM, b, s2, sizeof s2, (int)w - 70);
-  c.text(F_SM, (int)(x + 18), (int)(y + h * 0.78f), s2, sub, a);
-  c.text(F_LG, (int)(x + w - 40), (int)(y + h * 0.62f), "→", ink, a);
+  int x = 8 + (int)dx, w = L.W - 16;
+  bool active = page.sel == 0;
+  uint16_t stock = lightTheme ? hex(0xF5E4E9) : hex(0x24151F);
+  c.fillRoundRect(x, 32, w, 96, 11, stock, a);
+  c.strokeRoundRect(x, 32, w, 96, 11, active ? 2 : 1, active ? ACT : EDGE, a);
+  drawVial(c, x + w - 134, 36, stock, a);
+  int tx = x + 16;
+  c.text(F_LG, tx, 76, T(S_PRINT), active ? LIGHT : ROWTXT, a);
+  int arrow = tx + Canvas::textWidth(F_LG, T(S_PRINT)) + 11;
+  c.text(F_MD, arrow, 74, "→", active ? PINK : DIM, a);
+  char info[72], clipped[72];
+  bool issue = !piOk() || sysHdmi == 0 || oldController();
+  if (issue) snprintf(info, sizeof info, "%s", !piOk() ? (S.lang ? "Pi offline" : "Нет связи с Pi")
+                      : sysHdmi == 0 ? (S.lang ? "No HDMI" : "Нет сигнала HDMI") : T(S_OLD_CONTROLLER));
+  else if (knownVideos > 0) snprintf(info, sizeof info, "%s  %d", T(S_FILES), knownVideos);
+  else snprintf(info, sizeof info, "%s", T(S_CARD_PICK));
+  fitText(F_SM, info, clipped, sizeof clipped, w - 156);
+  c.text(F_SM, tx, 100, clipped, issue ? WARN : DIM, a);
+
+  int n = pageCount(page), h = n == 4 ? 35 : 46;
+  for (int i = 1; i < n; ++i) {
+    int cy = 132 + h * (i - 1) + h / 2;
+    bool selected = page.sel == i;
+    ItemId item = itemAt(page, i);
+    if (selected) c.fillRoundRect(x, cy - h / 2 + 1, w, h - 2, 8, ACT, a);
+    else if (i > 1 && page.sel != i - 1) c.fillRect(x + 40, cy - h / 2, w - 55, 1, LINE, a);
+    symbol(c, rowIcon(item), x + 11, cy, selected ? DARK : DIM, a);
+    c.text(F_MD, x + 40, cy + 6, T(ITEM_NAME[item]), selected ? DARK : LIGHT, a);
+    const char* right = item == I_CONNECT ? (espIp[0] ? espSsid : apName[0] ? T(S_AP)
+                                       : ui_pi_address() && wifi[0] ? wifi : "Wi-Fi") : "";
+    if (right[0]) {
+      char value[42];
+      fitText(F_SM, right, value, sizeof value, w - 66 - Canvas::textWidth(F_MD, T(ITEM_NAME[item])));
+      c.textRight(F_SM, x + w - 14, cy + 5, value, selected ? DARK : DIM, a);
+    } else symbol(c, SYM_OUT, x + w - 28, cy, selected ? DARK : DIM, a);
+  }
 }
 
 // ================================================================ drawing pieces
@@ -1874,7 +1923,7 @@ static void backTarget(int, int, int, int, bool = false) {}
 #endif
 
 static void drawTopBar(Canvas& c) {
-  const uint16_t OK_COL = hex(0x38D97A);
+  const uint16_t OK_COL = lightTheme ? hex(0x137258) : hex(0x6ADABA);
   bool pi = piOk();
   bool hdmi = pi && sysHdmi == 1;
   float rpm = H.motorRpm();
@@ -1942,14 +1991,18 @@ static void drawTopBar(Canvas& c) {
     if (room > 16) {
       if (screen == SC_WIFI && !scanOnPi && Canvas::textWidth(F_SM, title) > room)
         title = S.lang ? "ESP32 · 2.4 GHz" : "ESP32 · 2,4 ГГц";
-      fitText(F_SM, title, tt, sizeof tt, room);
-      c.text(F_SM, 8, 18, tt, LIGHT);
+      bool home = screen == SC_MENU && pv.page == PG_MAIN;
+      int x = home ? 35 : 12;
+      if (home) drawLogo(c, 19, 14, 18, 1, 0);
+      const Font& font = Canvas::textWidth(F_MD, title) <= headerRight - x ? F_MD : F_SM;
+      fitText(font, title, tt, sizeof tt, headerRight - x);
+      c.text(font, x, &font == &F_MD ? 20 : 19, tt, LIGHT);
     }
   }
 }
 
 static void drawToast(Canvas& c) {
-  if (toast.v < 0.02f || !toastText[0] || confirm.target > 0) return;
+  if (screen == SC_BOOT || fwFlashing || updRun || toast.v < 0.02f || !toastText[0] || confirm.target > 0) return;
   float a = clampf(toast.v, 0, 1);
   // In the top bar where the title is, never over the speed and the Raspberry chip (it hid them);
   // under the bar it covered the first row of a list instead.
@@ -1966,28 +2019,46 @@ static void drawToast(Canvas& c) {
   c.text(F_SM, (int)(x + 12), (int)(y + 14.5f), t, LIGHT, a);
 }
 
-// The edit card: grows from (fx,fy,fw,26) to (tx,ty,tw,th) as e goes 0 -> 1
-static void drawEditCard(Canvas& c, float fx, float fy, float fw, float tx, float ty, float tw, float th, float alpha) {
-  float e = clampf(edit.v, 0, 1.15f);
+// Scale tracks the draft at one tick per slow detent. A fixed indicator
+// keeps the value readable even while the dial is moving quickly.
+static void drawScale(Canvas& c, int cx, int y, int value, int lo, int hi, ItemId it, float a) {
+  const int pitch = (it == I_MICRO || it == I_STEPS) ? 58 : 10;
+  char label[20];
+  for (int d = -13; d <= 13; d++) {
+    int t = value + d, x = cx + d * pitch;
+    if (t < lo || t > hi || x < cx - 133 || x > cx + 133) continue;
+    bool major = pitch == 58 || d % 5 == 0;
+    c.fillRect(x, y, d == 0 ? 2 : 1, d == 0 ? 21 : major ? 14 : 7,
+               d == 0 ? PINK : major ? DIM : FAINT, a);
+    if (!major || abs(d * pitch) > 118) continue;
+    if (it == I_SPEED) snprintf(label, sizeof label, "%.1f", t * .1);
+    else if (it == I_GEAR) snprintf(label, sizeof label, "%.2f", t * .01);
+    else if (it == I_MICRO) snprintf(label, sizeof label, "1/%d", MICRO_OPTS[t]);
+    else if (it == I_STEPS) snprintf(label, sizeof label, "%d", STEPS_OPTS[t]);
+    else snprintf(label, sizeof label, "%d", t);
+    c.textCentered(F_SM, x, y + 37, label, d == 0 ? PINK : DIM, a);
+  }
+  c.fillRect(cx - 3, y - 4, 8, 3, PINK, a);
+}
+
+static void drawEditCard(Canvas& c, float tx, float ty, float tw, float th, float alpha) {
+  float e = clampf(edit.v, 0, 1);
   if (e < 0.01f) return;
-  float x = fx + (tx - fx) * e, y = fy + (ty - fy) * e, w = fw + (tw - fw) * e, h = PILL_H + (th - PILL_H) * e;
   int ocx0 = c.cx0, ocy0 = c.cy0, ocx1 = c.cx1, ocy1 = c.cy1;
   c.noClip();
-  c.fillRect(0, 25, L.W, L.H - 25, BG, 0.72f * alpha * clampf(e, 0, 1));
-  float rr = PILL_H / 2.f + 5 * clampf(e, 0, 1);
-  c.fillRoundRect(x, y, w, h, rr, ACT, alpha);
-  int txw = (int)w - 12;  // text width
-  int t0 = 20;           // the title's baseline below the top
-  float ia = alpha * clampf((e - 0.55f) / 0.45f, 0, 1);
-  if (ia < 0.01f) { c.clip(ocx0, ocy0, ocx1, ocy1); return; }
+  const int x = (int)tx, y = (int)ty + (int)(12 * (1 - e)), cx = x + (int)tw / 2;
+  float ia = alpha * e;
+  c.fillRect(0, 26, L.W, L.H - 26, BG, ia);
+  c.fillRoundRect(x, y, tw, th, 9, PANEL, ia);
   ItemId it = editItem;
-  int cx = (int)(x + w / 2);
-  c.textCentered(F_SM, cx, (int)(y + t0), T(ITEM_NAME[it]), DARK, ia * 0.7f);
+  c.textCentered(F_MD, cx, y + 26, T(ITEM_NAME[it]), LIGHT, ia);
+  int tick = 0, low = 0, high = 0;
   char v[20], sub[48] = "";
   const char* unit = "";
   switch (it) {
     case I_SPEED: {
       float r = draft.rpm;
+      tick = lroundf(r * 10); low = (int)(RPM_MIN * 10); high = (int)(RPM_MAX * 10);
       fmt2(v, sizeof v, r);
       unit = T(S_RPM);
       snprintf(sub, sizeof sub, "%.1f %s  ·  %.2f %s", (double)(r * 6.f), T(S_DEG_S), (double)(60.f / r), T(S_SEC_REV));
@@ -1998,30 +2069,36 @@ static void drawEditCard(Canvas& c, float fx, float fy, float fw, float tx, floa
       fmtExposure(pct, sizeof pct, exposureDraft);
       snprintf(v, sizeof v, "%s%%", pct);
       unit = T(S_OF_PLAN);
+      tick = lroundf(exposureDraft); low = 30; high = 300;
+      fmtExposure(pct, sizeof pct, exposurePct);
+      snprintf(sub, sizeof sub, "%s  %s%%", S.lang ? "Saved" : "Сохранено", pct);
       break;
     }
-    case I_ACCEL: snprintf(v, sizeof v, "%.0f", (double)draft.accel); unit = T(S_RPM_S); break;
+    case I_ACCEL:
+      tick = (int)draft.accel; low = 1; high = 60;
+      snprintf(v, sizeof v, "%.0f", (double)draft.accel);
+      unit = T(S_RPM_S);
+      break;
     case I_MICRO:
+      tick = indexOf(MICRO_OPTS, PG_N(MICRO_OPTS), draft.micro); high = PG_N(MICRO_OPTS) - 1;
       snprintf(v, sizeof v, "1/%d", draft.micro);
       snprintf(sub, sizeof sub, "%d %s", (int)(draft.stepsRev * draft.micro * draft.gear), T(S_STEPS));
       break;
-    case I_STEPS: snprintf(v, sizeof v, "%d", draft.stepsRev); snprintf(sub, sizeof sub, "%.1f°", 360.0 / draft.stepsRev); break;
+    case I_STEPS:
+      tick = indexOf(STEPS_OPTS, PG_N(STEPS_OPTS), draft.stepsRev); high = PG_N(STEPS_OPTS) - 1;
+      snprintf(v, sizeof v, "%d", draft.stepsRev); snprintf(sub, sizeof sub, "%.1f°", 360.0 / draft.stepsRev); break;
     case I_GEAR:
+      tick = lroundf(draft.gear * 100); low = 10; high = 5000;
       snprintf(v, sizeof v, "%.2f", (double)draft.gear);
       snprintf(sub, sizeof sub, "%d %s", (int)(draft.stepsRev * draft.micro * draft.gear), T(S_STEPS));
       break;
-    default: snprintf(v, sizeof v, "%d", draft.bright); unit = "%"; break;
+    default: tick = draft.bright; low = 10; high = 100; snprintf(v, sizeof v, "%d", draft.bright); unit = "%"; break;
   }
-  float off = bump.v * 14 * bumpDir;
-  float va = ia * clampf(1 - fabsf(bump.v) * 0.8f, 0, 1);
-  float vy = y + h * 0.52f;  // proportions of the card, so it fits any screen
-  c.clip((int)x, (int)y + t0 + 4, (int)(x + w), (int)(y + h * 0.64f));
-  c.textCentered(*FVAL, cx, (int)(vy + off), v, DARK, va);
-  c.noClip();
-  c.textCentered(F_SM, cx, (int)(y + h * 0.65f), unit, DARK, ia * 0.8f);
-  char sb[48];
-  fitText(F_SM, sub, sb, sizeof sb, txw);
-  if (sb[0]) c.textCentered(F_SM, cx, (int)(y + h * 0.78f), sb, DARK, ia * 0.75f);
+  const Font& valueFont = (it == I_MICRO || Canvas::textWidth(*FVAL, v) > (int)tw - 16) ? F_LG : *FVAL;
+  c.textCentered(valueFont, cx, y + 78, v, PINK, ia);
+  c.textCentered(F_SM, cx, y + 100, unit, DIM, ia);
+  drawScale(c, cx, y + 119, tick, low, high, it, ia);
+  if (sub[0]) c.textCentered(F_SM, cx, y + 188, sub, LIGHT, ia);
   c.clip(ocx0, ocy0, ocx1, ocy1);
 }
 
@@ -2034,14 +2111,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
   float listA = alpha * clampf(1 - e * 1.6f, 0, 1);
   int clipB = listFooter(p) ? L.H - ROW_H : L.H;
   c.clip((int)LIST_X - 6, (int)LIST_CLIP, L.W, clipB);
-  int skip = (p.page == PG_MAIN && !SHOW_MASCOT) ? 1 : 0;  // "Печать" is the card
   float listTop = LIST_TOP;
-  if (skip) {  // the rest of the main page goes under the card
-    float cx, cy, cw, ch;
-    cardRect(cx, cy, cw, ch);
-    listTop = cy + ch + ROW_H * 0.5f + 8;
-    c.clip((int)LIST_X - 6, (int)(cy + ch + 4), L.W, L.H);
-  }
   if (p.page == PG_FILES && nFiles == 0) {  // loading / empty / no Pi
     bool loading = listing && now - listAskedT < 15;  // the Pi may be reading a big USB stick
     int x = (int)(LIST_X + 8 + dx);
@@ -2058,14 +2128,13 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
     }
     listTop += 3 * ROW_H;  // leave the only row, Back, below the empty-state text
   }
-  float py = listTop + p.pill.v - skip * ROW_H - p.scroll.v;
+  float py = listTop + p.pill.v - p.scroll.v;
   if (listA > 0.01f) {
     float stretch = clampf(fabsf(p.pill.vel) * 0.012f, 0, 5);
-    float pillA = skip ? clampf(p.pill.v / ROW_H, 0, 1) : 1;  // melts into the card on the way up
-    c.fillRoundRect(LIST_X + dx, py - PILL_H / 2.f - stretch / 2, LIST_W, PILL_H + stretch, PILL_H / 2.f, ACT, listA * pillA);
+    c.fillRoundRect(LIST_X + dx, py - PILL_H / 2.f - stretch / 2, LIST_W, PILL_H + stretch, 7, ACT, listA);
     int n = pageCount(p);
-    for (int i = skip; i < n; i++) {
-      float ry = listTop + rowPos(p, i) - skip * ROW_H - p.scroll.v;
+    for (int i = 0; i < n; i++) {
+      float ry = listTop + rowPos(p, i) - p.scroll.v;
       if (ry < LIST_CLIP - 16 || ry > L.H + 16) continue;
       float k = clampf(1 - fabsf(ry - py) / ROW_H, 0, 1);
       ItemId it = itemAt(p, i);
@@ -2121,10 +2190,16 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         int bottom = (int)fmn(clipB, ry + ROW_H / 2);
         backTarget((int)(LIST_X + dx), top, (int)LIST_W, bottom - top);
       }
-      uint16_t base = it == I_PRINT ? PINK : ROWTXT;
+      bool icon = p.page == PG_SETTINGS || p.page == PG_CALIBRATION || p.page == PG_PROJ || it == I_BACK;
+      bool arrow = !infoRow(it) && it != I_BACK;
+      int iconW = icon ? 26 : 0;
+      uint16_t base = it == I_BACK ? DIM : ROWTXT;
+      if (icon) symbol(c, rowIcon(it), (int)(LIST_X + ROW_PAD - 2 + dx), (int)ry, lerpColor(DIM, DARK, k), listA);
       if (it == I_POWEROFF || it == I_REBOOT) base = WARN;
       char v[32];
       itemValue(it, v, sizeof v);
+      if (it == I_BACK) v[0] = 0;
+      arrow = arrow && !strcmp(v, "→");
       const char* nm = T(ITEM_NAME[it]);
       // beside Spinny "Перезагрузить Raspberry" is too long: the row says just the verb
       // (the "Точно?" card still names the Raspberry)
@@ -2140,7 +2215,13 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       if ((it == I_REBOOT || it == I_POWEROFF) &&  // both or neither, so the pair reads alike
           fmaxf(Canvas::textWidth(*FR, T(S_REBOOT)), Canvas::textWidth(*FR, T(S_POWEROFF))) > room)
         nm = T(it == I_REBOOT ? S_REBOOT_SHORT : S_POWEROFF_SHORT);
-      c.text(*FR, (int)(LIST_X + ROW_PAD + dx + k * 2), ty, nm, lerpColor(base, DARK, k), listA);
+      char label[80];
+      fitText(*FR, nm, label, sizeof label, room - iconW);
+      c.text(*FR, (int)(LIST_X + ROW_PAD + dx) + iconW, ty, label, lerpColor(base, DARK, k), listA);
+      if (arrow) {
+        symbol(c, SYM_OUT, (int)(LIST_X + LIST_W - ROW_PAD - 13 + dx), (int)ry, vc, listA);
+        continue;
+      }
       if (it == I_UPD && updState == UPD_CHECKING) {  // a turning dot: it is working
         float sx = LIST_X + LIST_W - ROW_PAD - 7 + dx, sy = ry, ang = now * 7;
         uint16_t col = lerpColor(PINK, DARK, k);
@@ -2163,13 +2244,14 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
   if (active) {
     float x, y, w, h;
     editTarget(x, y, w, h);
-    drawEditCard(c, LIST_X + dx, py - PILL_H / 2.f, LIST_W, x + dx, y, w, h, alpha);
+    drawEditCard(c, x + dx, y, w, h, alpha);
   }
   c.noClip();
 }
 
 static void drawPage(Canvas& c, PageView& p, float dx, float alpha, bool active) {
-  drawList(c, p, dx, alpha, active);
+  if (p.page == PG_MAIN) drawHome(c, p, dx, alpha);
+  else drawList(c, p, dx, alpha, active);
 }
 
 static void drawMenu(Canvas& c, float dx, float ca) {
@@ -2834,6 +2916,10 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
 
   bool pressed = H.pressed && H.pressed();
   pal::theme(S.theme);
+  if (!S.theme) {
+    BG = hex(0x0C0D12); PANEL = hex(0x1B1D25); LINE = hex(0x30313B);
+    DIM = hex(0xB7B6C2); FAINT = hex(0x868594); ROWTXT = hex(0xF5F3FA);
+  }
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
   if (screen == SC_WIFI) {
     if ((scanOnPi && !piOk()) || now - lastInput > 180) go(sharing ? SC_MENU : SC_CONNECT);
@@ -2884,13 +2970,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   bool dial = screen == SC_CONNECT && qrOk;
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
-  bool artOn = !SHOW_MASCOT && screen == SC_MENU && pv.page == PG_MAIN;
-  homeArt.target = artOn ? 1 : 0;
-  homeArt.step(dt, artOn ? 10 : 45);  // leaves fast, so it never ghosts through the next page
-  // the card lights up quickly (a few frames): its whole area changes while it fades, and on a
-  // slow SPI bus every one of those frames is expensive
-  cardSel.target = (pv.page == PG_MAIN && pv.sel == 0) ? 1 : 0;
-  cardSel.step(dt, 28);
   wide.target = (!SHOW_MASCOT && !dial) ? 1 : 0;
   wide.step(dt, 9);
   float w = wide.v;
@@ -2904,7 +2983,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   int selected = fitRequested >= 0 && backFocused ? pageCount(pv) - 1 : pv.sel;
   float top = rowPos(pv, selected);
   float edge = rowEdge(pv, selected), selH = rowHt(pv, selected);
-  if (pv.page == PG_MAIN && !SHOW_MASCOT) edge = fmx(edge - ROW_H, 0);  // rows under the card
   {  // the list starts to move one row before the selection reaches the edge: no sudden jumps
     float view = VISIBLE * ROW_H, all = pageHt(pv);
     float maxS = all > view ? all - view : 0;
@@ -2921,8 +2999,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if (fabsf(pv.pill.v - top) < 0.01f && fabsf(pv.pill.vel) < 0.1f) pv.pill.snap(top);
   if (fabsf(pv.scroll.v - pv.scroll.target) < 0.01f) pv.scroll.v = pv.scroll.target;
   nav.step(dt, 16);
-  edit.step(dt, 260, 24);
-  bump.step(dt, 500, 34);
+  edit.step(dt, 540, 43);
   toast.step(dt, 300, 22);
   confirm.step(dt, 300, 24);
   squash.step(dt, 400, 16);
@@ -2968,7 +3045,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
 #endif
 
   if (screen == SC_DONE) updateConfetti(dt);
-  float ce = easeOut((now - enterT) / 0.4f);
+  float ce = easeOut((now - enterT) / 0.24f);
   if (stripRows <= 0 || !flush) stripRows = c.H;
   for (int y = 0; y < c.H; y += stripRows) {
     c.band(y, stripRows < c.H - y ? stripRows : c.H - y);
@@ -2997,8 +3074,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
       case SC_BOOT: {
         float pop = easeOut(now / 0.6f), fade = 1 - clampf((now - 2.3f) / 0.3f, 0, 1);
         float sz = 84.f;
-        float cy = (L.H - 34) / 2.f;
-        int ty = L.H - 24, sy = L.H - 6;
+        float cy = 90.f;
+        int ty = 173, sy = 195;
         drawLogo(c, L.W / 2.f, cy, sz * (0.7f + 0.3f * pop), pop * fade, (easeOut(now / 1.8f) - 1) * 6.2832f);
         float a = easeOut((now - 0.9f) / 0.6f) * fade;
         char tl[64];
@@ -3008,7 +3085,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
         break;
       }
       case SC_MENU:
-        if (homeArt.v > 0.08f) drawHomeCard(c, homeArt.v * ca, cardSel.v);
         drawMenu(c, dx, ca);
         if (pv.page == PG_MOTOR && edit.v < 0.5f)
           drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
