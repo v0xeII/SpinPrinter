@@ -24,9 +24,9 @@ jobs:
           projector/angle_test
           projector/failure_test
           make -C firmware/sim virtual_esp web_test dial_test step_clock_test setup_test
-      - name: Firmware tests (encoder, step clock, print and fit screens)
+      - name: Firmware tests (encoder, step clock, print, alignment, Wi-Fi and USB)
         run: |
-          make -C firmware/sim pin_test
+          make -C firmware/sim pin_test link_test
           firmware/sim/dial_test
           firmware/sim/step_clock_test
           firmware/sim/setup_test
