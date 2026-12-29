@@ -431,5 +431,13 @@ int main(int argc, char** argv) {
   line("STATE DONE 15 358 360");
   frames(900);
   shot("incomplete");
+  line("FILE Helix.spin");
+  line("TURNS 6 214 100 0 1200 1.6822");
+  line("RPM 1.6822");
+  line("SPIN 1");
+  line("STATE PRINT");
+  line("WAIT 0 frames 390");
+  frames(900);
+  shot("preparing");
   return 0;
 }

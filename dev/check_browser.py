@@ -104,8 +104,20 @@ def verify_interruption(page, url, pr):
     loc("#shFrames").click()
     expect(loc("#film")).to_be_visible()
     with pr.lock:
-        pr.job = dict(file="С экрана.spin", time_s=30, rpm=4, revs=2, progress=.27)
+        pr.job = dict(file="С экрана.spin", time_s=30, rpm=4, revs=2, progress=0,
+                      frames_per_rev=1200, decoded_frames=390)
+        pr.state, pr.wait = "wait", (0, "frames")
+    expect(loc("#context")).to_have_text("Подготовка кадров")
+    expect(loc("#sheet")).to_be_hidden()
+    expect(loc("#leftTime")).to_have_text("390 / 1200")
+    expect(loc("#fraction")).to_have_text("32%")
+    expect(loc("#turn")).to_be_hidden()
+    expect(loc("#track")).to_have_attribute("aria-label", "Подготовка кадров")
+    with pr.lock:
+        pr.wait, pr.job["progress"] = None, .27
         pr.state = "print"
+    expect(loc("#fraction")).to_have_text("27%")
+    expect(loc("#turn")).to_be_visible()
     expect(loc('#heroBtns [data-act="stop"]')).to_have_count(1)
     expect(loc("#sheet")).to_be_hidden()
     expect(loc('[data-act="stop"]')).to_be_in_viewport()
@@ -458,7 +470,7 @@ def verify_comparison(page, path):
     loc("#webTab").click()
     for version in ("base", "next"):
         loc(f'#webVersions [data-value="{version}"]').click()
-        for state in ("ready", "print", "incomplete", "ap", "offline"):
+        for state in ("ready", "preparing", "print", "incomplete", "ap", "offline"):
             loc("#webState").select_option(state)
             frame = page.frames[-1]
             frame.wait_for_function("v=>window.__scenario===v && typeof wifi!=='undefined' && !!wifi", arg=state)
@@ -466,6 +478,12 @@ def verify_comparison(page, path):
                 expect(frame.locator("#printer")).to_be_visible()
             assert frame.locator("#wifi").is_visible() == (state in ("ap", "offline"))
             assert frame.locator("#printer").is_visible() == (state != "offline")
+            if state == "preparing" and version=="next":
+                expect(frame.locator("#context")).to_have_text("Подготовка кадров")
+                expect(frame.locator("#leftTime")).to_have_text("120 / 360")
+                expect(frame.locator("#fraction")).to_have_text("33%")
+                frame.locator('[data-act="stop"]').click()
+                expect(frame.locator("#state")).to_have_text("Готов к печати")
             if state == "incomplete" and version=="next":
                 expect(frame.locator("#notice")).to_contain_text("358 / 360")
                 frame.locator('[data-tab="log"]').click()
@@ -493,6 +511,9 @@ def verify_comparison(page, path):
                 frame.locator("#seek").press("ArrowRight")
                 expect(frame.locator("#counter")).to_have_text("Кадр 11 / 360")
                 frame.locator("#frameBack").click()
+                frame.locator("#shRpm").fill("5")
+                expect(frame.locator("#shTurns")).to_have_value("8")
+                expect(frame.locator("#shGo")).to_be_enabled()
                 frame.locator("#shBack").click()
             if state == "offline":
                 if version == "next":
