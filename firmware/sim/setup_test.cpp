@@ -1206,6 +1206,22 @@ static void motorInterlocks() {
   ui_frame(canvas, nowMs);
   assert(motorRpm == 0);
   EXPECT(nullptr);
+  for (const char* end : {"STATE ERROR link", "STATE IDLE", "STATE DONE 1"}) {
+    ui_line("FILE interrupted.spin", nowMs);
+    ui_line("RPM 5", nowMs);
+    ui_line("SPIN 1", nowMs);
+    ui_line("STATE PRINT", nowMs);
+    assert(motorRpm == 5);
+    ui_line(end, nowMs);  // the preceding SPIN 0 was lost
+    assert(motorRpm == 0);
+    keys({K_BACK});
+    EXPECT(nullptr);
+  }
+  ui_line("RPM 4", nowMs);
+  ui_line("SPIN 1", nowMs);
+  ui_line("STATE IDLE", nowMs);
+  assert(motorRpm == 4);  // the manual motor does not belong to a print
+  ui_line("SPIN 0", nowMs);
 }
 
 static void backlightSleep() {

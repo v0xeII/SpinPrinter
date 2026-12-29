@@ -149,6 +149,10 @@ Otherwise it changes the general setting.
 - If angle samples stop for one second, the projector program blanks the image. Loss of
   communication with the ESP32 or a speed error over 5% stops the print. If the Raspberry Pi
   stops responding, the board stops the motor.
+- After sending a stop, the controller polls the board for speed. It retries the command
+  if the link drops or the motor keeps running at the requested speed. While `GET /api/state`
+  reports `motor_stopping:true`, Stop remains available and a new print must wait until
+  the ESP32 reports zero speed.
 - In the print log, `missed_vsync` counts missed display refreshes. A `dose_min` of zero
   means at least one of the loaded projections never appeared on screen.
 
@@ -200,7 +204,7 @@ the existing service name and file paths.
 | `POST /api/revs` `{"id":"lib/print.mp4","revs":1.5}` | Store the MP4 turn count in the library. The video file stays unchanged. |
 | `POST /api/result` `{"result":"under"}` | Rate the last print as `under`, `ok` or `over`. |
 | `POST /api/settings` `{"factor":1.05,"warmup_min":5,"delay_s":3}` | Store the exposure default (`factor` from 0.3 to 3), warm-up in minutes and delay in seconds. All fields are optional. |
-| `POST /api/stop` `{}` | Stop printing or cancel a request in `waiting_confirm`. A pending request becomes `cancelled` and a late confirmation cannot start it. |
+| `POST /api/stop` `{}` | Stop a print or manual rotation. A request in `waiting_confirm` becomes `cancelled` and a late confirmation cannot start it. |
 | `POST /api/request/cancel` `{}` | Cancel a pending request only. Returns `{"ok":false}` if none is pending. |
 | `POST /api/motor` `{"on":true,"rpm":4.0}` | Test rotation outside a print. |
 | `POST /api/fit` | Fit the projection to the vial edges. See the actions below. |
