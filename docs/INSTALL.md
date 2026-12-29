@@ -109,6 +109,17 @@ Wire everything with the power off.
 
 ## 4. Connect to the network
 
+Open **Connect → Wi-Fi** on the printer, choose a 2.4 GHz network and enter the password once.
+After the ESP32 gets an IP address, it asks the Pi to find the same network. The ESP32 sends
+the key over USB only if the name and security mode match and the Pi is not already connected.
+The Pi saves the profile after getting an IP. Use a trusted network because the printer page
+has no password.
+
+The Pi needs Wi-Fi, NetworkManager and printer service 0.8.12 or later. If the service starts
+later, the ESP32 waits for it. To retry after an error or ESP32 restart, select the active
+network on the screen. The ESP32 can reuse the saved key. For SSH, enable the SSH server on
+the Pi and use the Pi address under **Connect**.
+
 When both boards are offline, open **Connect** and scan the QR code to join the printer's
 `Spin-…` access point. Stay on that network even if your phone warns that it has no internet.
 A second code appears on the display. Scan it to open the [printer page](http://192.168.4.1/).
@@ -120,16 +131,13 @@ Choose **Connect to Wi-Fi** on the printer page to join your home network. Once 
 connects, the access point shuts down. Rejoin your home network on the phone and scan the
 new code under **Connect**.
 
-**Settings → System → Share Wi-Fi with Pi** asks for confirmation, then sends the key over USB
-only if the Pi sees the same SSID and security mode. The Pi needs Wi-Fi, NetworkManager and
-service 0.8.12 or later. For SSH, use the Pi address under **System → Network** with SSH enabled on the Pi.
+Setup through the access point page connects the ESP32 only. To connect both boards,
+select the same network under **Connect → Wi-Fi** on the printer screen.
+
 **System → Check for updates** installs both components without SSH if the Pi has internet access.
 An installed 0.8.12 or 0.8.13 service can also be [updated offline via microSD](OFFLINE_UPDATE.ru.md).
 
-Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. Use a trusted network since the
-printer page has no password. The ESP32 scans and saves the last working profile locally.
-**Wi-Fi Pi** sets up the Pi's own connection and requires NetworkManager on the Pi.
-To change the language, open **Settings → Display → Language**.
+To change the language, open **Settings → Display & input → Language**.
 
 To upload jobs via the ESP32, update both boards to 0.8.13 or later and connect them with a
 USB data cable. The Pi needs internet access for installation from GitHub, for example over
@@ -142,15 +150,15 @@ to the Pi. Large uploads via the ESP32 are slower than a direct connection to th
 
 ## 5. Fit the projection and print
 
-Open **Settings → Projector → Calibration** on the printer. The menu offers five visual
-checks. For **Focus**, project the grid onto a screen and bring the fine lines into focus.
+Open **Settings → Projector** on the printer. Choose **Focus**, project the grid onto a screen
+and bring the fine lines into focus.
 
 1. Install an **empty vial with no resin**. Select **Fit to vial** on the printer or the web
    page. Align the bright lines with the edges of the vial.
-   **Save** stores the width and offset in the profile. To leave without saving, use **Back**
-   on the printer. On the web page, collapse **Fit to vial** or press `Esc`.
-   After saving, you can check [centering, collimation and vial runout](../firmware/README.en.md#projector)
-   from the printer screen.
+   Choose **Save**. The printer calculates the width and midpoint from those two edges.
+   Use **Back** to leave without saving. The web panel also accepts `Esc`.
+   You can check [collimation and vial runout](../firmware/README.en.md#projector) on the printer.
+   The **Projector** tab in the web panel includes fitting, exposure, warm-up and the optics profile.
 2. In SpinSlicer, open **Settings → Printer**, connect to the printer and load the updated
    profile. If an older `.spin` file uses a different vial width, the printer shows a warning.
    Slice the model again using the new width. An offset change alone needs no new slice.

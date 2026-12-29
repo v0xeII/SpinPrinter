@@ -53,9 +53,10 @@ See the **[installation guide](docs/INSTALL.md)** for Windows, macOS and Linux.
 3. Connect the board to the Pi over USB and the projector over HDMI. Switch on the printer
    and wait for the screen to connect to the Pi.
 
-Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. The ESP32 stores the password locally.
-To upload jobs via the ESP32, update both the firmware and the Raspberry Pi service to 0.8.13 or later
-and connect the boards by USB. **Wi-Fi Pi** configures the Pi's own connection separately.
+Connect the boards by USB. Under **Connect → Wi-Fi**, choose a 2.4 GHz network and enter the
+password once. After the ESP32 gets an IP address, it connects the Raspberry Pi to the same
+network. The Pi needs Wi-Fi, NetworkManager and the printer service. The ESP32 waits if the Pi
+boots later. To retry, select the active network on the printer screen.
 
 When offline, open **Connect**. Scan the first QR code to join the printer’s access point.
 Scan the next code to open the usual printer page with a **Connect to Wi-Fi** button.
@@ -64,9 +65,9 @@ Scan the next code to open the usual printer page with a **Connect to Wi-Fi** bu
 
 ## Printing
 
-1. Install an **empty vial**. Open **Settings → Projector → Calibration** on the printer
+1. Install an **empty vial**. Open **Settings → Projector** on the printer
    and select **Fit to vial**. Align the bright lines with the vial edges and select **Save**.
-   The web page also offers fitting. Start the other [optical checks](firmware/README.en.md#projector)
+   The web panel offers fitting under **Projector**. Start the other [optical checks](firmware/README.en.md#projector)
    on the printer screen.
 2. In SpinSlicer, open **Settings → Printer** and load the printer profile. The printer warns
    if an older `.spin` file uses a different vial width. Slice that model again with the updated

@@ -46,18 +46,19 @@ the printer service and projector player on first boot. This takes 10–20 minut
 The Raspberry Pi needs internet access over Wi-Fi or Ethernet for installation and updates.
 The ESP32 relays printer web and API requests over USB. It does not provide internet access to the Pi.
 
-Choose a 2.4 GHz network under **Connect → Wi-Fi ESP32**. The ESP32 stores the password locally.
-To upload jobs via the ESP32, update both the firmware and the Raspberry Pi service to 0.8.13 or later
-and connect the boards by USB. **Wi-Fi Pi** configures the Pi's own connection separately.
+Connect the boards by USB. Under **Connect → Wi-Fi**, choose a 2.4 GHz network and enter the
+password once. After the ESP32 gets an IP address, it connects the Raspberry Pi to the same
+network. The Pi needs Wi-Fi, NetworkManager and the printer service. The ESP32 waits if the Pi
+boots later. To retry, select the active network on the printer screen.
 
 ## Fit to vial
 
-Install an **empty vial with no resin**. Open **Settings → Projector → Calibration** on the
-printer and select **Fit to vial**. The web page also offers this adjustment.
+Install an **empty vial with no resin**. Open **Settings → Projector** on the
+printer and select **Fit to vial**. The web panel offers it under **Projector**.
 Align the bright lines with the vial edges.
-The dim dashed line marks the centre. **Save** writes the width and offset to the profile.
-To leave without saving, use **Back** on the printer. On the web page, collapse **Fit to vial**
-or press `Esc`. After five minutes without changes the controller blanks the projector and
+The dashed line marks the midpoint. The controller calculates the width and offset when you save.
+Use **Back** to leave without saving. The web panel also accepts `Esc`.
+After five minutes without changes the controller blanks the projector and
 keeps the previous calibration.
 
 Start the other [projector checks](../firmware/README.en.md#projector) on the printer screen.
