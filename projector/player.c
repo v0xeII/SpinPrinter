@@ -375,15 +375,19 @@ static void command(char* line) {
   } else if (!strncmp(line, "OFFSET ", 7)) {
     S.offset = atoi(line + 7);
   } else if (!strncmp(line, "PHASE ", 6)) {
-    S.phase = atof(line + 6);
+    double phase = atof(line + 6);
+    if (busy) emit("ERR идёт печать");
+    else if (!isfinite(phase)) emit("ERR PHASE");
+    else S.phase = fmod(phase, 360.0);
   } else if (!strncmp(line, "REVERSE ", 8)) {
     if (busy) emit("ERR идёт печать");
     else S.reverse = atoi(line + 8) != 0;
   } else if (!strncmp(line, "ARM ", 4)) {
     double t = atof(line + 4);
-    if (!S.fr) emit("ERR нет кадров (сначала LOAD)");
+    if (busy) emit("ERR идёт печать");
+    else if (!S.fr) emit("ERR нет кадров (сначала LOAD)");
     else if (S.loading) emit("ERR кадры ещё грузятся");
-    else if (t <= 0) emit("ERR ARM: число оборотов");
+    else if (!isfinite(t) || t <= 0) emit("ERR ARM: число оборотов");
     else if (!S.m.have || rx - S.m.rx > ANGLE_LOST_NS) emit("ERR нет угла от ESP (A …)");
     else {
       S.turns = t;
@@ -469,6 +473,18 @@ static void realtime(int cpu) {
 typedef struct { int kind, id, idx, off; } Content;  // what a back buffer holds
 enum { C_NONE, C_BLACK, C_IMAGE, C_FRAME };
 
+// Frames own half-open angular intervals. Dividing by 360 first used to put
+// e.g. 13.0 degrees in slot 12 of a 360-frame file. POS, A and PHASE carry
+// four decimals. Within half their resolution, resolve to the boundary in
+// either direction. This covers ns rounding of the 60 Hz clock as well.
+static int frame_index(double forward, int n, int reverse, double phase) {
+  double a = fmod(reverse ? phase - forward : forward - phase, 360.0);
+  if (a < 0) a += 360.0;
+  double eps = fmin(0.001, 0.00005 * n / 360.0);
+  double index = a * n / 360.0 + eps;
+  return index >= n ? 0 : (int)index;
+}
+
 static int run(Out* o) {
   int64_t period = (int64_t)(1e9 / o->hz + 0.5);
   Content have[4] = {{0}};
@@ -516,11 +532,7 @@ static int run(Out* o) {
         S.mode = M_BLACK;  // the turn boundary: this vsync is already dark
         ended = 1;
       } else {
-        // reversed: the angle the video counts runs against the motor, frame 0 still at PHASE
-        double u = fmod((S.reverse ? -1.0 : 1.0) * (f - S.phase), 360.0);
-        if (u < 0) u += 360.0;
-        int idx = (int)(u / 360.0 * nfr);
-        if (idx >= nfr) idx = nfr - 1;
+        int idx = frame_index(f, nfr, S.reverse, S.phase);
         want = (Content){C_FRAME, S.fr_id, idx, S.offset};
       }
       if (now - last_stat > STAT_EVERY_NS) {

@@ -54,6 +54,24 @@ int main(void) {
   }
 
   for (int reverse = 0; reverse < 2; reverse++) {
+    // At the refresh limit a single rounding error misses an entire
+    // projection. Count actual buffer flips, then check every exact boundary.
+    assert(capture(10, reverse ? -13 : 13, 1, reverse, 0) == 13);
+    for (int i = 0; i < 360; i++) assert(exposure[i] == 1);
+    const int counts[] = {7, 360, 600, 720, 750, 1200, 1440, 1600, 2000, 3600};
+    for (int k = 0; k < (int)(sizeof counts / sizeof counts[0]); ++k) {
+      int n = counts[k], sign = reverse ? -1 : 1;
+      double phase = 23.625;
+      for (int i = 0; i <= n; ++i) {
+        double a = phase + sign * i * 360.0 / n;
+        assert(frame_index(a, n, reverse, phase) == i % n);
+        assert(frame_index(a + 360.0 * 99999, n, reverse, phase) == i % n);
+        assert(frame_index(a - 360.0 * 99999, n, reverse, phase) == i % n);
+        assert(frame_index(a - sign * .00004, n, reverse, phase) == i % n);
+        assert(frame_index(a - sign * .00006, n, reverse, phase) == (i + n - 1) % n);
+        assert(frame_index(a + sign * .00006, n, reverse, phase) == i % n);
+      }
+    }
     assert(capture(5, 30, 1, reverse, 30) == 0);
     assert(capture(5, 390, 1, reverse, 30) == 0);
     assert(capture(5, 31.25, 1, reverse, 30) == (reverse ? 358 : 1));
