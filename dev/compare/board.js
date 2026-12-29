@@ -11,6 +11,17 @@ function decode64(s) {
   return Uint8Array.from(atob(s), c => c.charCodeAt(0));
 }
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+function trialPlan(f,b={}) {
+  const factor=b.factor??1, need=f.plan_revs*factor, cap=f.limit??10;
+  const exact=n=>{
+    const r=f.rpm*n/need;
+    return need && Math.abs(r/f.rpm-1)<=.200000001 && r>=1 && r<=30 ? r : 0;
+  };
+  const near=Math.max(1,Math.ceil((need||5)-.5));
+  const best=Math.min(Math.max(near,Math.ceil(need/f.rpm-1e-9)),Math.floor(need*cap/f.rpm+1e-9));
+  const revs=b.revs||(exact(best)?best:near), rpm=b.rpm||exact(revs)||f.rpm;
+  return {revs,rpm,factor,cap,need};
+}
 // Orthographic line integrals of three tiny solids. Used by both simulated
 // controllers only; these intensity values are illustrations, never print data.
 function sampleProjection(model, sample, left, right) {
@@ -56,6 +67,12 @@ class VirtualBoard {
     this.wasm = new WebAssembly.Instance(module, imports).exports;
     this.wasm._initialize();
     this.proposed = proposed;
+    this.film = openedFilm;
+    this.library = demoFiles.slice();
+    if (this.film) {
+      const r = this.film.row;
+      this.own = this.library.push([shortName(r.name),r.rpm,r.plan_revs||-1,1]) - 1;
+    }
     this.english = english;
     this.time = this.ping = this.page = 0;
     this.left = 440;
@@ -101,22 +118,25 @@ class VirtualBoard {
   files(offset, recent, paged) {
     this.page++;
     this.records = recent ? this.log.slice(0, 8) : null;
-    this.rows = recent ? this.records.map(item => item.id)
-      : demoFiles.map((_, i) => i).slice(offset, offset + (paged ? 12 : 32));
-    const total = recent ? this.records.length : demoFiles.length;
+    const list=demoFiles.map((_,i)=>i);
+    if(this.film) list.unshift(this.own);
+    this.rows = recent ? this.records.map(item => item.id) : list.slice(offset, offset + (paged ? 12 : 32));
+    const total = recent ? this.records.length : list.length;
     const suffix = paged ? " " + offset + " " + this.page + " " + Number(recent) : "";
     this.send("FL BEGIN " + this.rows.length + " 0 3 5 1 " + total + suffix);
     this.rows.forEach((id, i) => {
-      const [name, rpm, plan, usb] = demoFiles[id];
+      const [name, rpm, plan, usb] = this.library[id];
+      const f = id===this.own ? this.film.row : null;
       if (recent) {
         const h = this.records[i];
         this.send(["FL REC", i, h.n, h.date, h.verdict, h.turns, h.rpm, h.pct, h.delay,
           (60 * h.turns / h.rpm).toFixed(1), h.reason || 0].join(" "));
         if (h.reason) { this.send("FL " + i + " 0 0 -1 -1 0 0 " + name); return; }
       }
-      this.send(["FL", i, rpm, usb, plan, 4, (60 / rpm).toFixed(3), 1, name].join(" "));
-      this.send("FL SPEED " + i + " 10.0000");
-      if (paged && name.endsWith(".spin")) this.send("FL VIEWS " + i + " 360");
+      this.send(["FL", i, rpm.toFixed(5), usb, plan.toFixed(5), f?.tolerance_pct??4, (60 / rpm).toFixed(3), 1, name].join(" "));
+      this.send("FL SPEED " + i + " " + (f?.limit??10).toFixed(4));
+      if (f?.vial && f.vial!==this.right-this.left) this.send("FL RESLICE " + i);
+      if (paged && /\.spin$/i.test(name)) this.send("FL VIEWS " + i + " " + (f?.frames_per_rev||360));
     });
     this.send("FL EXPOSURE " + this.exposure);
     this.send(paged ? "FL END " + this.page : "FL END");
@@ -134,23 +154,46 @@ class VirtualBoard {
     this.send("SHAPE END");
   }
   start(id = 0, turns = 6, pct = 100, delay = 3, speed = 4, skip = 0) {
-    const [name, nominal, plan] = demoFiles[id];
+    const [name, nominal, plan] = this.library[id];
+    const file = id===this.own ? this.film.row : null;
     let rpm = Number(speed);
     if (!rpm || !Number.isFinite(rpm)) {
       const calculated = nominal * turns / (plan * pct / 100);
-      rpm = Math.abs(calculated / nominal - 1) <= .2001 ? calculated : nominal;
+      rpm = Math.abs(calculated / nominal - 1) <= .2001 && calculated>=1 && calculated<=30 ? calculated : nominal;
+    }
+    if (rpm<1 || rpm>(file?.limit??10)+1e-8) {
+      this.send(this.english?"STATE ERROR Speed out of range":"STATE ERROR Проверь скорость печати");
+      return;
     }
     const duration = 60 * turns / rpm;
     this.job = {id, turns, pct, delay, rpm, duration, at: this.time - skip * duration * 1000};
-    if (name.endsWith(".spin")) this.shape();
+    if (file) this.localShape();
+    else if (name.endsWith(".spin")) this.shape();
     else this.send("SHAPE -");
     this.send("FILE " + name);
-    this.send(["TURNS", turns, duration.toFixed(2), pct, delay, 360, rpm.toFixed(4)].join(" "));
+    this.send(["TURNS", turns, duration.toFixed(2), pct, delay, file?.frames_per_rev||360, rpm.toFixed(4)].join(" "));
     this.send("RPM " + rpm.toFixed(4));
     this.send("SPIN 1");
     this.send("STATE PRINT");
     this.nextData = 0;
     if (skip) this.job.at -= delay * 1000;
+  }
+  localShape() {
+    const bits=this.film.picture?.bits;
+    if (!bits) return this.send("SHAPE -");
+    this.send("SHAPE BEGIN 56 56");
+    for (let y=0;y<56;y+=8) this.send("SHAPE "+y+" "+bits.slice(14*y,14*(y+8)));
+    this.send("SHAPE END");
+  }
+  projection(prefix,v) {
+    this.send(prefix+"BEGIN "+v.left+" "+v.right);
+    let chunk="", n=0;
+    for(let y=0;y<120;y+=2) for(let x=0;x<192;x+=2) {
+      const i=y*192+x, g=v.gray;
+      chunk+=Math.round((g[i]+g[i+1]+g[i+192]+g[i+193])/68).toString(16);
+      if(chunk.length===128) {this.send(prefix+(n++)+" "+chunk);chunk="";}
+    }
+    this.send(prefix+"END");
   }
   tickJob() {
     const j = this.job;
@@ -176,17 +219,17 @@ class VirtualBoard {
       case "LIST": this.files(Number(verb || 0), false, verb !== undefined); break;
       case "RECENT": this.files(0, true, true); break;
       case "VIEW": {
+        this.ticket = args[2];
         if (Number(verb)!==this.page || verb==="CLOSE") break;
         const prefix="VIEW "+args[2]+" ";
-        const v=sampleProjection(this.rows[+p], +args[3], this.left, this.right);
-        this.send(prefix+"BEGIN "+v.left+" "+v.right);
-        let chunk="", n=0;
-        for(let y=0;y<120;y+=2) for(let x=0;x<192;x+=2) {
-          const i=y*192+x, g=v.gray;
-          chunk+=Math.round((g[i]+g[i+1]+g[i+192]+g[i+193])/68).toString(16);
-          if(chunk.length===128) {this.send(prefix+(n++)+" "+chunk);chunk="";}
+        if (this.rows[+p]===this.own && this.film) {
+          const current=()=>this.film===openedFilm && this.ticket===args[2] && boards.includes(this);
+          this.film.frame(+args[3],this.left,this.right,current)
+            .then(v=>{if(current()) this.projection(prefix,v);})
+            .catch(()=>{if(current()) this.send(prefix+"ERROR");});
+        } else {
+          this.projection(prefix, sampleProjection(this.rows[+p], +args[3], this.left, this.right));
         }
-        this.send(prefix+"END");
         break;
       }
       case "RUN":
@@ -196,7 +239,7 @@ class VirtualBoard {
       case "PRINT": case "PRINT_JOB": case "PRINT_RPM":
         this.start(this.rows[Number(verb)], +p, 100 + (+args[2]), +args[3], args[4] || "auto");
         break;
-      case "GO": this.start(); break;
+      case "GO": this.trialJob(); break;
       case "NO": this.send("ASK END"); break;
       case "STOP": this.job = null; this.send("SPIN 0"); this.send("STATE IDLE"); break;
       case "RESULT": this.log[0].verdict = {ok:2, under:1, over:3}[verb]; break;
@@ -257,8 +300,13 @@ class VirtualBoard {
     }
     this.ctx.putImageData(this.image, 0, 0);
   }
+  trialJob(skip=0) {
+    if (!this.film) return this.start(0,6,100,3,4,skip);
+    const {rpm,revs}=trialPlan(this.film.row);
+    this.start(this.own,revs,100,3,rpm,skip);
+  }
   scene(name) {
-    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouod":"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
+    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
       calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
       connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", pins:this.proposed?"ddoddddoddo":"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",
@@ -269,16 +317,22 @@ class VirtualBoard {
       this.advance(360);
     }
     if (["print","detail","done"].includes(name)) {
-      this.start(0, 6, 100, 3, 4, name === "done" ? 1 : .41);
+      this.trialJob(name === "done" ? 1 : .41);
       this.advance(850);
       if (name === "detail") this.key(3);
     }
     if (name === "ask") {
-      this.shape(); this.send("ASK 6 90 Решётка.spin");
+      if (this.film) {
+        this.localShape();
+        const {rpm,revs}=trialPlan(this.film.row);
+        this.send("ASK "+revs+" "+Math.round(60*revs/rpm)+" "+shortName(this.film.row.name));
+      } else {
+        this.shape(); this.send("ASK 6 90 Решётка.spin");
+      }
       this.send(this.english ? "ASKW Sliced for a different printer" : "ASKW Файл для другого принтера");
     }
     if (name === "warmup") {
-      this.start(); this.job = null; this.send("WAIT 124 warm");
+      this.trialJob(); this.job = null; this.send("WAIT 124 warm");
     }
     if (name === "error") this.send(this.english ? "STATE ERROR Projector disconnected" : "STATE ERROR Нет сигнала HDMI. Проверь подключение проектора.");
     this.advance(700);

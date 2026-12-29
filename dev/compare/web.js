@@ -17,7 +17,9 @@
     views:i===3?0:36, preview:i!==3, tolerance_pct:5, resin:i===3?null:{name:"OpenCAL"}, other_printer:i===2, warnings:[]
   }));
   window.__demoThumb = id => {
-    const i=files.findIndex(f=>f.id===decodeURIComponent(id));
+    const file=files.find(f=>f.id===decodeURIComponent(id));
+    if(file?.revision===window.__local?.row.revision && file) return window.__local.thumbnail||"data:,";
+    const i=Number(file?.revision.at(-1))||0;
     const svg='<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 100 100"><rect width="100" height="100" rx="5" fill="#26262e"/><g stroke="#e9e9ef" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'+shapes[Math.max(0,i)%4]+'</g></svg>';
     return "data:image/svg+xml;base64,"+btoa(svg);
   };
@@ -27,6 +29,26 @@
     time_s:(i?5:6)*60/(i?f.rpm:3.8),result:["ok","under",null][i],factor:[1.04,.93,1][i],resin_factor:1,
     t:["2026-12-29 12:48","2026-12-27 21:15","2026-12-23 09:40"][i],manual_rpm:!i,plan_revs:f.plan_revs,resin:f.resin,frames_per_rev:360
   })).reverse();
+  if(window.__local) files.unshift(window.__local.row);
+  let latest=0;
+  function localFrame(f,sample,fit) {
+    const ticket=++latest;
+    return new Promise(resolve=>{
+      function finish(result) {
+        window.removeEventListener("message",receive);
+        clearTimeout(timer);
+        resolve(result);
+      }
+      function receive(event) {
+        const d=event.data;
+        if(event.source===parent && d?.action==="frameResult" && d.revision===f.revision && d.ticket===ticket)
+          finish(d.frame);
+      }
+      const timer=setTimeout(()=>finish(null),13000);
+      window.addEventListener("message",receive);
+      parent.postMessage({action:"frame",ticket,revision:f.revision,sample,left:fit.left,right:fit.right},"*");
+    });
+  }
   const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
     settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,prints:14},motor_rpm:0,motor_angle:0,history,drops:0};
   const profile={id:"lab-42",name:"Мастерская",projector:{hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
@@ -34,16 +56,10 @@
   let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
   let memory=[{left:395,right:885,date:"28.12 14:31"},{left:208,right:798,date:"21.12 10:14"}];
   function plan(f,b) {
-    const factor=b.factor??1, need=f.plan_revs*factor, cap=f.limit??10;
-    const exact=n=>{
-      const r=f.rpm*n/need;
-      return need && Math.abs(r/f.rpm-1)<=.200000001 && r>=1 && r<=30 ? r : 0;
-    };
-    const near=Math.max(1,Math.ceil((need||5)-.5));
-    const best=Math.min(Math.max(near,Math.ceil(need/f.rpm-1e-9)),Math.floor(need*cap/f.rpm+1e-9));
-    const revs=b.revs||(exact(best)?best:near), rpm=b.rpm||exact(revs)||f.rpm;
+    const {factor,need,cap,revs,rpm}=trialPlan(f,b);
     return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
-      resin_factor:1, tolerance_pct:5, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
+      resin_factor:1, tolerance_pct:f.tolerance_pct, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
+      reversed:f.reversed,vial_mismatch:!!f.vial && f.vial!==setup[2],warnings:f.warnings,
       cadence_ok:true, other_printer:f.other_printer, max_rpm:cap, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:f.frames_per_rev||360,display_hz:60};
   }
   function begin(f,b,progress=0) {
@@ -54,7 +70,7 @@
     status.state="print";
     status.settings.last_id=f.id;
   }
-  if(window.__scenario==="print") begin(files[0],{revs:6,rpm:4},.41);
+  if(window.__scenario==="print") begin(files[0],{},.41);
   function emit() {
     const j=status.job;
     if(j && status.state==="print") {
@@ -103,7 +119,10 @@
       case "/api/frame": {
         const f=files.find(v=>v.id===searchParams.get("id"));
         if(!f || f.revision!==searchParams.get("rev")) return json({error:"unavailable"},409);
-        const frame=sampleProjection(Number(f.revision.at(-1)),+searchParams.get("sample"),savedFit.left,savedFit.right);
+        const sample=Number(searchParams.get("sample"));
+        const frame=f.revision===window.__local?.row.revision ? await localFrame(f,sample,savedFit) :
+          sampleProjection(Number(f.revision.at(-1)),sample,savedFit.left,savedFit.right);
+        if(!frame) return json({error:"unavailable"},409);
         frame.gray=btoa(String.fromCharCode(...frame.gray));
         return json(frame);
       }
@@ -131,11 +150,17 @@
     emit();
     return json({ok:true,settings:status.settings});
   };
-  // Drop input without reading a file. Show a clear message instead of uploading.
+  // Show the same local-only picker when a .spin is dropped into the web UI.
   window.XMLHttpRequest=class {
     constructor(){this.upload={};}
     open(){}
-    send(){this.responseText='{"ok":false,"error":"Загрузка отключена в демонстрации"}';this.onload?.();}
+    send(file){
+      if(file instanceof File && /\.spin$/i.test(file.name)) {
+        parent.postMessage({action:"tryFile",file},"*");
+        this.responseText='{"ok":true}';
+      } else this.responseText='{"ok":false,"error":"В эмуляторе доступны файлы .spin"}';
+      this.onload?.();
+    }
   };
   document.addEventListener("click",event=>{
     if(!event.target.closest("a")) return;
