@@ -173,6 +173,15 @@ class SpinFormat(Tmp):
         self.assertEqual(server.safe_name("part%20one.spin"), "part one.spin")
         self.assertEqual(server.safe_name("../../etc/x.spin"), "x.spin")
         self.assertEqual(server.safe_name("clip"), "clip.mp4")
+        name = server.safe_name("Пример" * 50 + "-03164b2a1fe9.spin")
+        self.assertTrue(name.endswith("-03164b2a1fe9.spin"))
+        self.assertLessEqual(len(name), 120)
+        self.assertEqual(server.safe_name(name), name)
+
+    def test_metadata_size_limit_matches_slicer(self):
+        blob = json.dumps(spin_meta(note=" " * (4 << 20)))
+        with self.assertRaisesRegex(server.SpinError, "spin.json"):
+            server.read_spin(make_spin(self.path("oversize.spin"), meta=blob))
 
 
 # ------------------------------------------------------------------------------------------ library
@@ -245,6 +254,57 @@ class LibraryTest(Tmp):
         f = self.lib.list()[0]
         self.assertIn("SHA-256", f["error"])
         self.assertIsNone(f.get("rpm"))
+
+    def test_replacing_usb_file_does_not_inherit_the_old_picture(self):
+        path = make_spin(os.path.join(self.usb, "x.spin"))
+        fid = self.lib.list()[0]["id"]
+        self.assertEqual(self.lib.thumb_file(fid)[1], "image/png")
+        make_spin(path, video=b"new", preview=None, slicer=False)
+        with mock.patch.object(self.lib, "_thumb_from_video") as generate:
+            row, _ = self.lib.resolve(fid)
+            generate.assert_called_once()
+        self.assertFalse(row.get("preview"))
+        self.assertEqual(self.lib.thumb_file(fid)[1], "image/jpeg")
+        self.assertFalse(os.path.exists(os.path.join(self.lib.spin_dir(fid), "slicer.json")))
+
+    def test_parallel_readers_share_one_extract(self):
+        path = make_spin(os.path.join(self.usb, "sample.spin"))
+        first, release = threading.Event(), threading.Event()
+        unpack = server.extract_spin
+        rows = []
+
+        def delayed(*args):
+            first.set()
+            release.wait(3)
+            return unpack(*args)
+
+        def read():
+            rows.extend(self.lib.list())
+
+        with mock.patch.object(server, "extract_spin", side_effect=delayed) as extractor:
+            readers = [threading.Thread(target=read) for _ in range(5)]
+            for worker in readers:
+                worker.start()
+            self.assertTrue(first.wait(2))
+            release.set()
+            for worker in readers:
+                worker.join(3)
+        self.assertEqual(extractor.call_count, 1)
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(r["revision"] == rows[0]["revision"] for r in rows))
+        self.assertEqual(rb(self.lib.resolve(rows[0]["id"])[1]), VIDEO)
+        self.assertTrue(os.path.isfile(path))
+
+    def test_planning_checks_only_the_selected_file_and_the_current_mount(self):
+        path = make_spin(os.path.join(self.usb, "x.spin"))
+        make_spin(os.path.join(self.usb, "y.spin"))
+        row = self.lib.list()[0]
+        with mock.patch.object(self.lib, "list", side_effect=AssertionError("unexpected full scan")):
+            self.assertEqual(self.lib.resolve(row["id"])[0]["revision"], row["revision"])
+            make_spin(path, video=b"new file")
+            self.assertNotEqual(self.lib.resolve(row["id"])[0]["revision"], row["revision"])
+            self.lib.usb_dirs_fn = lambda: []
+            self.assertEqual(self.lib.resolve(row["id"]), (None, None))
 
     def test_spin_without_numbers_asks_ffprobe(self):
         meta = spin_meta()
@@ -912,9 +972,44 @@ class Api(Tmp):
         self.assertEqual(sorted(os.listdir(self.pr.lib.root)), [])
 
     def test_upload_same_name_twice(self):
-        self.req("PUT", "/api/files/c.spin", spin_bytes())
+        first = self.req("PUT", "/api/files/c.spin", spin_bytes())[1]["info"]
         code, r, _ = self.req("PUT", "/api/files/c.spin", spin_bytes(meta=spin_meta(plan={"revolutions": 9.0})))
         self.assertEqual(r["info"]["plan_revs"], 9.0)
+        url = "/api/files?id=lib/c.spin&rev="
+        self.assertEqual(self.req("DELETE", url + first["revision"])[1]["code"], "stale")
+        self.assertEqual(self.pr.lib.list()[0]["plan_revs"], 9)
+        self.assertTrue(self.req("DELETE", url + r["info"]["revision"])[1]["ok"])
+
+    def test_bad_replacement_leaves_the_previous_job_intact(self):
+        src = spin_bytes()
+        status, reply, _ = self.req("PUT", "/api/files/keep.spin", src)
+        self.assertEqual(status, 200)
+        before = reply["info"]
+        bad = spin_bytes(meta=spin_meta(video=b"wrong"), video=b"damaged")
+        self.assertEqual(self.req("PUT", "/api/files/keep.spin", bad)[0], 400)
+        self.assertEqual(rb(self.pr.lib.lib_path("keep.spin")), src)
+        after, play = self.pr.lib.resolve(before["id"])
+        self.assertEqual(before["revision"], after["revision"])
+        self.assertEqual(rb(play), VIDEO)
+        self.assertEqual(os.listdir(self.pr.lib.root), ["keep.spin"])
+
+    def test_active_file_is_protected_but_another_upload_can_finish(self):
+        self.req("PUT", "/api/files/c.spin", spin_bytes())
+        self.assertIsNone(self.pr.ask("lib/c.spin"))
+        for state in ("waiting_confirm", "print"):
+            if state == "print":
+                self.pr.cancel_request()
+                self.pr.job = {"id": "lib/c.spin"}
+                self.pr.state = "print"
+            for method, url, data in [("PUT", "/api/files/c.spin", spin_bytes(video=b"new")),
+                                      ("DELETE", "/api/files?id=lib/c.spin", None)]:
+                code, r, _ = self.req(method, url, data)
+                self.assertEqual((code, r.get("code")), (409, "busy"))
+            self.assertEqual(self.req("PUT", "/api/files/other.spin", spin_bytes())[0], 200)
+            self.assertEqual(rb(self.pr.lib.resolve("lib/c.spin")[1]), VIDEO)
+        self.pr.state = "idle"
+        self.assertFalse(self.req("DELETE", "/api/files?id=lib/nested/c.spin")[1]["ok"])
+        self.assertTrue(self.req("DELETE", "/api/files?id=lib/c.spin")[1]["ok"])
 
     def test_printer_profile(self):
         code, p, _ = self.req("GET", "/api/printer")
