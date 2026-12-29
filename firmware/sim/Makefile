@@ -36,9 +36,9 @@ idle_test: bench
 	  cmp "$$dir"/full "$$dir"/cached; echo "Retained and redrawn panel traces match."
 
 clean:
-	rm -f virtual_esp web_test sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
+	rm -f virtual_esp web_test station_test usb_test sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
 
-.PHONY: all clean pin_test idle_test
+.PHONY: all clean pin_test idle_test link_test
 
 pin_test: pin_test.cpp ../board/board.h ../board/config.h
 	@set -e; out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
@@ -48,6 +48,17 @@ pin_test: pin_test.cpp ../board/board.h ../board/config.h
 
 web_test: web_test.cpp ../board/board.h ../board/config.h ../board/web_link.h ../board/setup_portal.cpp ../board/setup_portal.h ../board/web_page.h
 	$(CXX) $(CXXFLAGS) web_test.cpp ../board/setup_portal.cpp -o $@
+
+station_test: station_test.cpp ../board/station.cpp ../board/station.h ../board/wifi_menu.h ../board/setup_portal.h
+	$(CXX) $(CXXFLAGS) station_test.cpp -o $@
+
+usb_test: usb_test.cpp ../board/usb_tx.h
+	$(CXX) $(CXXFLAGS) usb_test.cpp -o $@
+
+link_test: web_test station_test usb_test
+	./web_test --self-test
+	./station_test
+	./usb_test
 
 dial_test: dial_test.cpp ../board/dial.h
 	$(CXX) $(CXXFLAGS) dial_test.cpp -o $@

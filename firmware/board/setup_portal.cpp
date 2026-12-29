@@ -11,6 +11,7 @@ uint32_t millis();
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -209,6 +210,20 @@ void forward(bool web) {
   done();
 }
 
+// Phones can send a form's headers and body separately. Closing on an early
+// reply with unread bytes resets TCP and the browser loses the actual error.
+// Coalesce small POSTs before local dispatch or the first USB packet. Leave
+// uploads, Expect: 100-continue and length validation to the normal handlers.
+bool waitingForBody(const char* end) {
+  if (strncmp(buf, "POST ", 5)) return false;
+  size_t head = end + 4 - buf, size = 0;
+  for (const char* row = strstr(buf, "\r\n") + 2; row < end; row = strstr(row, "\r\n") + 2) {
+    if (!strncasecmp(row, "Expect:", 7)) return false;
+    if (!strncasecmp(row, "Content-Length:", 15)) size = strtoul(row + 15, nullptr, 10);
+  }
+  return size <= 2048 - head && used < head + size;
+}
+
 void receive(bool idle, const char* token, bool web, const char* state) {
   int n = recv(client, buf + used, 2048 - used, MSG_DONTWAIT);
   if (n <= 0) {
@@ -223,6 +238,7 @@ void receive(bool idle, const char* token, bool web, const char* state) {
       if (used == 2048 || memchr(buf, 0, used)) done();
       return;
     }
+    if (waitingForBody(end)) return;
     body = end + 4 - buf;
     char* path = strchr(buf, ' ');
     if (!path || path >= strstr(buf, "\r\n")) return done();

@@ -16,7 +16,7 @@ class PrinterWeb {
   struct Client {
     int fd = -1;
     unsigned id = 0, tx = 0, rx = 0, touched = 0;
-    bool waiting = false;
+    bool waiting = false, answered = false;
     unsigned char buf[64];
     int pos = 0, end = 0;
     unsigned char* prefix = nullptr;
@@ -27,6 +27,7 @@ class PrinterWeb {
   // The AP front end consumes headers before deciding whether the Pi is needed.
   // Single producer (UI), single consumer (serial). Publish the fd last.
   std::atomic<int> incoming{-1};
+  std::atomic<bool> full{false};
   unsigned char* prefix = nullptr;
   size_t prefixSize = 0;
   bool ap = false;
@@ -53,6 +54,7 @@ class PrinterWeb {
     free(c.prefix);
     close(c.fd);
     c = Client{};
+    full.store(false);
   }
   void start(unsigned port) {
     sockaddr_in addr{};
@@ -80,7 +82,9 @@ class PrinterWeb {
   bool available() const { return ready.load(); }
 
   bool forward(int fd, const char* data, size_t length) {
-    if (!available() || incoming.load() != -1 || length > 2200) return false;
+    // Never queue a fourth AP request behind a set of long-lived event
+    // streams. The caller can return 503 while the browser is still waiting.
+    if (!available() || incoming.load() != -1 || full.load() || length > 2200) return false;
     auto* p = static_cast<unsigned char*>(malloc(length));
     if (!p) return false;
     memcpy(p, data, length);
@@ -113,6 +117,7 @@ class PrinterWeb {
       }
       c.rx = seq;
       c.end = n / 2;
+      c.answered = true;
       c.touched = now;
       return;
     }
@@ -152,6 +157,7 @@ class PrinterWeb {
         c.fd = fd;
         c.prefix = prefix;
         c.length = prefixSize;
+        full.store(clients[0].fd >= 0 && clients[1].fd >= 0 && clients[2].fd >= 0);
         incoming.store(-1);
       } else {
         int fd = accept(listener, nullptr, nullptr);
@@ -162,7 +168,11 @@ class PrinterWeb {
       c.id = ++next;
       c.touched = now;
     }
-    if (now - c.touched > (c.tx ? 90000u : 3000u)) { drop(c); return; }
+    // The Pi may restart between two WEB? polls. Bound lost ACKs and stale
+    // sockets (panel events have a 5 s heartbeat), but allow slow requests
+    // such as indexing a USB drive to finish before sending their first byte.
+    unsigned timeout = !c.tx ? 3000u : c.waiting ? 6000u : c.answered ? 15000u : 90000u;
+    if (now - c.touched > timeout) { drop(c); return; }
     if (c.end) {
       int n = send(c.fd, c.buf + c.pos, c.end - c.pos, MSG_DONTWAIT);
       if (n <= 0) { if (!n || !again()) drop(c); return; }
@@ -193,6 +203,7 @@ class PrinterWeb {
     line[i] = 0;
     c.touched = now;
     c.waiting = true;
+    c.answered = false;
     output(line);
   }
 };

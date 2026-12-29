@@ -12,6 +12,7 @@
 #include "motor.h"
 #include "ui.h"
 #include "usb_identity.h"
+#include "usb_tx.h"
 #include "station.h"
 #include "setup_portal.h"
 #include "web_link.h"
@@ -55,61 +56,10 @@ static uint32_t buzzerPins(const Board& b) {
 static MotorConfig toMotor(const Settings& s) {
   return MotorConfig{s.stepsRev, s.micro, s.gear, s.accel, s.dirInv != 0};
 }
-// The Pi is on the USB cable.
-// A line and its "\n" into b. A line too long for b is cut, but it always ends with "\n": without
-// it the Raspberry would read it glued to the next line.
-static int lineOut(char* b, size_t size, const char* line) {
-  int n = snprintf(b, size - 1, "%s", line);
-  if (n < 0) n = 0;
-  if (n > (int)size - 2) n = (int)size - 2;
-  b[n++] = '\n';
-  b[n] = 0;
-  return n;
-}
 static char rxBuf[160];  // = Line::s: a longer line is dropped, never cut
 static int rxN = 0;
 static bool rxJunk = false;  // this line had bytes no Pi sends: dropped
 
-// One line at a time, whole, from the serial task only (so lines never interleave).
-//
-// On the chip's own USB port (HWCDC) a line goes straight into the 64-byte USB buffer here. The
-// core's Serial.write() hands it to an interrupt that copies chunks into that buffer without
-// checking how much fitted: when the buffer had not been picked up yet, the rest of the line was
-// lost. The controller saw a quarter of the PONGs as "PONG ...OK", and an "EV UPDATE" cut the same way
-// was a press on the screen that did nothing. Here every byte waits for room instead.
-#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
-#include "hal/usb_serial_jtag_ll.h"
-static bool usbStalled = false;  // nobody picks the lines up (the controller stopped): drop them, do not wait
-
-static void sendLine(const char* line) {
-  static char b[812];
-  int n = lineOut(b, sizeof b, line);
-  const uint8_t* p = (const uint8_t*)b;
-  if (usbStalled && !usb_serial_jtag_ll_txfifo_writable()) return;  // a whole line, not a cut one
-  uint32_t t0 = micros();
-  while (n > 0) {
-    if (usb_serial_jtag_ll_txfifo_writable()) {
-      uint32_t w = usb_serial_jtag_ll_write_txfifo(p, n);
-      usb_serial_jtag_ll_txfifo_flush();  // send it now (one USB packet)
-      p += w;
-      n -= (int)w;
-      usbStalled = false;
-      t0 = micros();
-    } else if (micros() - t0 > 20000) {  // the computer takes a packet every 1 ms when it reads
-      usbStalled = true;
-      return;
-    } else {
-      delayMicroseconds(20);
-    }
-  }
-}
-#else
-static void sendLine(const char* line) {
-  static char b[812];
-  int n = lineOut(b, sizeof b, line);
-  Serial.write((const uint8_t*)b, n);
-}
-#endif
 static PrinterWeb printerWeb(sendLine);
 bool portal_forward(int fd, const char* data, size_t length) {
   return printerWeb.forward(fd, data, length);
@@ -166,6 +116,7 @@ static QueueHandle_t lines;
 static volatile uint32_t linesDropped = 0;  // lines lost because the UI did not drain in time
 struct Line { char s[160]; };
 static void hSend(const char* line) {
+  if (queueStop(line)) return;
   Line l;
   strncpy(l.s, line, sizeof l.s);
   l.s[sizeof l.s - 1] = 0;
@@ -222,6 +173,7 @@ static void handleLine(const char* buf) {
 
 static void serialTask(void*) {
   for (;;) {
+    pollStop();
     Line out;
     while (xQueueReceive(txq, &out, 0) == pdTRUE) sendLine(out.s);
     while (Serial.available()) {
