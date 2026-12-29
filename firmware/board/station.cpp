@@ -3,8 +3,10 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <Preferences.h>
-#include <atomic>
 #include <esp_random.h>
+#endif
+#if defined(ARDUINO) || defined(SPIN_STATION_TEST)
+#include <atomic>
 #include "setup_portal.h"
 #include "ui.h"
 #include "usb_identity.h"
@@ -25,7 +27,7 @@ bool initialized, loaded, storePending;
 std::atomic<LinkMode> linkMode{LinkMode::Offline};
 const char* portalState = "idle";
 std::atomic<int> reason{0};
-bool apRunning, portalAttempt;
+bool apRunning, portalAttempt, apClient;
 char apName[20], apKey[13], formToken[17];
 uint32_t offlineSince, nextAP, stopAfter;
 
@@ -45,7 +47,7 @@ void connectProfile(const Profile& p, Phase action) {
   phase = action;
   started = millis();
   reason.store(0);
-  WiFi.setMinSecurity(p.mode == 3 ? WIFI_AUTH_WPA3_PSK : WIFI_AUTH_WPA2_PSK);
+  WiFi.setMinSecurity(!p.mode ? WIFI_AUTH_OPEN : p.mode == 3 ? WIFI_AUTH_WPA3_PSK : WIFI_AUTH_WPA2_PSK);
   WiFi.begin(p.name, p.mode ? p.key : nullptr);
 }
 
@@ -89,7 +91,7 @@ void finishScan(int count) {
   ui_radio_reply("BEGIN");
   for (int i = 0; i < n; ++i) {
     char line[80];
-    snprintf(line, sizeof line, "AP %d %d %d %d %s", i, list[i].strength, list[i].mode, list[i].active, list[i].name);
+    snprintf(line, sizeof line, "AP %d %d %d %d %.32s", i, list[i].strength, list[i].mode, list[i].active, list[i].name);
     ui_radio_reply(line);
   }
   ui_radio_reply("END");
@@ -104,10 +106,10 @@ void randomString(char* out, size_t n) {
 void updateAccessPoint(uint32_t t, bool up) {
   const bool needed = !up && !ui_pi_address();
   if (!needed) offlineSince = t;
-  if (apRunning && !needed && ui_radio_idle() && (int32_t)(t - stopAfter) >= 0) {
+  if (apRunning && !needed && !portalAttempt && ui_radio_idle() && (int32_t)(t - stopAfter) >= 0) {
     portal_tick(false, false, "192.168.4.1", formToken, false);
     if (!WiFi.softAPdisconnect(true)) return;
-    apRunning = false;
+    apRunning = apClient = false;
     memset(apKey, 0, sizeof apKey);
     memset(formToken, 0, sizeof formToken);
     ui_access_point("", "", false);
@@ -123,8 +125,18 @@ void updateAccessPoint(uint32_t t, bool up) {
     portalState = "idle";
     apRunning = WiFi.softAP(apName, apKey, 1, false, 3);
     if (!apRunning) WiFi.softAPdisconnect(true);
+    else ui_access_point(apName, apKey, false);
   }
-  if (apRunning) ui_access_point(apName, apKey, WiFi.softAPgetStationNum() != 0);
+  if (apRunning) {
+    bool client = WiFi.softAPgetStationNum() != 0;
+    if (client != apClient) {
+      apClient = client;
+      ui_access_point(apName, apKey, apClient);
+    }
+    // The router can disappear during the grace period after DHCP. Unlock
+    // the phone's form again instead of reporting "connected" indefinitely.
+    if (!up && !strcmp(portalState, "connected")) portalState = "failed";
+  }
 }
 
 void forgetAttempt() {
@@ -149,12 +161,13 @@ void station_scan() {
 void station_join(const char* ssid, int mode, const char* password) {
   if (phase == START_SCAN || phase == SCAN || phase == START_JOIN || phase == JOIN) { ui_radio_reply("ERROR BUSY"); return; }
   if (!enable()) { ui_radio_reply("ERROR UNAVAILABLE"); return; }
-  if (phase == RESTORE) WiFi.disconnectAsync();
+  bool switching = phase == RESTORE || WiFi.isConnected();
+  if (switching) WiFi.disconnectAsync();
   snprintf(attempt.name, sizeof attempt.name, "%s", ssid);
   snprintf(attempt.key, sizeof attempt.key, "%s", password);
   attempt.mode = mode;
-  if (portalAttempt) {
-    // Let the phone receive the HTTP reply before the shared radio changes channel.
+  if (portalAttempt || switching) {
+    // Let the phone receive the reply, or the previous association stop.
     started = millis();
     phase = START_JOIN;
   } else connectProfile(attempt, JOIN);
@@ -185,6 +198,8 @@ void station_tick(bool webReady) {
     pollAt = t + 12;
     portal_tick(true, phase == IDLE && ui_radio_idle() && !WiFi.isConnected(),
                 "192.168.4.1", formToken, webReady, portalState);
+    // A submitted form can have set started after the tick's first millis().
+    t = millis();
   }
   if ((int32_t)(t - checkAt) < 0) return;
   checkAt = t + 125;
@@ -199,15 +214,18 @@ void station_tick(bool webReady) {
     }
     loaded = true;
   }
-  if (phase == START_JOIN && t - started >= 750) {
-    if (ui_radio_idle()) connectProfile(attempt, JOIN);
-    else {
-      forgetAttempt();
+  if (phase == START_JOIN && t - started >= (portalAttempt ? 750u : 250u)) {
+    if (ui_radio_idle()) {
+      connectProfile(attempt, JOIN);
+      return;  // the new started can be newer than t
+    }
+    forgetAttempt();
+    phase = IDLE;
+    if (portalAttempt) {
       portalAttempt = false;
-      phase = IDLE;
       portalState = "failed";
       ui_portal_status("ERROR BUSY");
-    }
+    } else ui_radio_reply("ERROR BUSY");
   } else if (phase == START_SCAN && t - started >= 250) {
     phase = SCAN;
     int n = WiFi.scanNetworks(true, false, false, 220);
@@ -223,6 +241,7 @@ void station_tick(bool webReady) {
     int error = reason.load();
     if (up && WiFi.SSID() == wanted.name) {
       phase = IDLE;
+      retryAt = t + 1500;
       if (manual) {
         saved = attempt;
         storePending = true;
@@ -268,11 +287,12 @@ void station_tick(bool webReady) {
     }
   }
   updateAccessPoint(t, up);
-  linkMode.store(apRunning ? LinkMode::AccessPoint : up ? LinkMode::Network : LinkMode::Offline);
+  LinkMode mode = apRunning ? LinkMode::AccessPoint : up ? LinkMode::Network : LinkMode::Offline;
+  bool web = mode == LinkMode::Network && station_link() == mode && webReady;
+  linkMode.store(mode);
   static uint32_t lastIp;
   static bool lastWeb;
   uint32_t ip = up ? (uint32_t)WiFi.localIP() : 0;
-  bool web = up && webReady && !apRunning;
   static char lastName[33];
   if (ip != lastIp || web != lastWeb || (up && strcmp(lastName, saved.name))) {
     snprintf(lastName, sizeof lastName, "%s", up ? saved.name : "");
