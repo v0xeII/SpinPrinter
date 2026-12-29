@@ -79,7 +79,7 @@ header{height:76px;border-bottom:1px solid var(--line);gap:14px}
 .row,.section-head,#heroBtns,.toolbar,.wifi-top,.metric-row,.result-set{gap:12px;flex-wrap:wrap}
 .meta,.note,.plan,footer,.small,.empty,.loading{color:var(--dim);font-size:14px}
 #notice{color:var(--warn);padding:10px 0 0}
-.hero{min-height:188px;padding:23px 4px;gap:18px}
+.hero{min-height:142px;padding:23px 4px;gap:18px}
 .info{flex:1;min-width:0}
 .eyebrow{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dim);font-weight:500;line-height:1.2;margin-bottom:9px}
 #meta{margin-top:11px;overflow-wrap:anywhere;font-size:15px}
@@ -89,7 +89,9 @@ header{height:76px;border-bottom:1px solid var(--line);gap:14px}
 #heroBtns button{font-size:14px}
 #heroBtns .rose{min-height:36px;margin:-5px 0 0 -8px;max-width:100%;padding:0 8px;justify-content:flex-start}
 #heroBtns .rose span{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-#vial{width:250px;max-width:37%;color:var(--pink);margin-right:12px}
+#heroBtns .recent{max-width:100%;display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px}
+#heroBtns .recent span{white-space:nowrap}
+#heroBtns .recent .rose{min-width:0;margin:0;padding:0 3px}
 .hero.active{gap:23px}
 .active h1{font-size:clamp(20px,3vw,30px)}
 #progress{margin-top:14px;max-width:730px}
@@ -285,6 +287,13 @@ body:has(.sheet.open){overflow:hidden}
   .active .info{display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 40px}
   .active #heroBtns{margin:0;grid-column:2;grid-row:1/4}
   .active #progress{grid-column:1;max-width:none}
+  .info:has(.recent){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,40%);align-items:center;column-gap:24px}
+  .info:has(.recent)>:not(#heroBtns){grid-column:1}
+  #heroBtns:has(.recent){margin:0;grid-column:2;grid-row:1/5;justify-content:flex-end}
+  #heroBtns .recent{width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);justify-items:end;gap:2px}
+  #heroBtns .recent .rose{font-size:17px;font-weight:600;justify-content:flex-end;width:fit-content;padding:0}
+  #heroBtns .recent .rose svg{flex-shrink:0}
+  #heroBtns .rose span{min-width:0}
   .active #notice{grid-column:1/-1}
 }
 @media(min-width:861px){
@@ -298,8 +307,7 @@ body:has(.sheet.open){overflow:hidden}
   .file-head span:nth-child(4),.file-main .size{display:none}
   .logrow{grid-template-columns:1fr 1fr 95px 130px}
   .wifi form{grid-template-columns:1fr 1fr}
-  .hero{min-height:164px}.metric-row{gap:16px}
-  #vial{width:210px;margin-right:0}
+  .hero{min-height:130px}.metric-row{gap:16px}
 }
 @media(max-width:700px){
   .cards{grid-template-columns:1fr}
@@ -315,7 +323,8 @@ body:has(.sheet.open){overflow:hidden}
   .source-label{position:relative}
   .source-label .icon{display:block;color:var(--dim);position:absolute;pointer-events:none;left:11px;top:11px}
   .source-label.filtered .icon{color:var(--pink)}
-  .hero{gap:10px;min-height:145px;padding:21px 0}
+  .hero{gap:10px;min-height:112px;padding:20px 0}
+  #heroBtns:has(.recent){margin:6px 0 -7px}
   .hero.active{align-items:flex-start;display:grid;grid-template-columns:1fr auto;gap:8px}
   .hero.active .info{display:contents}
   .active h1,.active .eyebrow{grid-column:1}
@@ -356,8 +365,7 @@ body:has(.sheet.open){overflow:hidden}
   #cProj{margin-right:auto}
   h1{font-size:26px}.eyebrow,#heroBtns button{font-size:13px}
   .nav button{font-size:14px}.nav button svg{display:none}
-  #vial{max-width:32%;min-width:0}
-  .hero:has(.row) #vial{display:none}
+  #heroBtns .recent{font-size:13px;gap:5px}
   .eyebrow{overflow-wrap:anywhere}
   .mobile-data{font-size:12px}.resolution{display:none}
   .n{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -473,29 +481,6 @@ body:has(.sheet.open){overflow:hidden}
         <p id="notice"></p>
         <div id="heroBtns"></div>
       </div>
-      <svg id="vial" viewBox="0 0 240 136" fill="none" aria-hidden="true">
-        <defs>
-          <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r=".7" fill="var(--dim)" opacity=".34"/></pattern>
-          <linearGradient id="glass"><stop stop-color="currentColor" stop-opacity=".38"/><stop offset=".08" stop-color="currentColor" stop-opacity=".06"/><stop offset=".16" stop-color="currentColor" stop-opacity=".22"/><stop offset=".28" stop-color="currentColor" stop-opacity=".04"/><stop offset=".78" stop-color="currentColor" stop-opacity=".07"/><stop offset=".92" stop-color="currentColor" stop-opacity=".2"/><stop offset=".98" stop-color="currentColor" stop-opacity=".06"/></linearGradient>
-          <linearGradient id="beam"><stop stop-color="currentColor" stop-opacity="0"/><stop offset="1" stop-color="currentColor" stop-opacity=".26"/></linearGradient>
-        </defs>
-        <rect x="28" width="198" height="130" fill="url(#grid)"/>
-        <path d="M5 61 153 28V102L5 74z" fill="url(#beam)"/>
-        <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M8 61 128 34M8 74 128 96M5 68H116M29 65 116 49M29 70 116 84" opacity=".55" stroke-width=".8"/>
-          <path opacity=".5" d="M96 35V20h15m78 0h15v15m0 52v13h-15m-78 0H96V87"/>
-          <path d="M150 3v125M67 68h152" opacity=".4" stroke-dasharray="3 5"/>
-          <ellipse cx="150" cy="108" rx="57" ry="17" fill="var(--bg)"/>
-          <path d="M93 108v5a57 17 0 0 0 114 0v-5m-114 3a57 17 0 0 0 114 0" opacity=".65"/>
-          <ellipse cx="150" cy="108" rx="51" ry="14" opacity=".65" stroke-dasharray="2 3"/>
-          <path d="M112 21V104a38 12 0 0 0 76 0V21" fill="url(#glass)" stroke-width="1.5"/>
-          <ellipse cx="150" cy="21" rx="38" ry="11" stroke-width="2"/>
-          <ellipse cx="150" cy="21" rx="35" ry="9" opacity=".52"/>
-          <path d="M112 101a38 11 0 0 0 76 0M115 26v77M186 29v74" opacity=".65"/>
-          <path d="M187 40h-7m7 7h-5m5 7h-7m7 7h-5m5 7h-7m7 7h-5m5 7h-7m7 7h-5"/>
-          <g id="knot"></g>
-        </g>
-      </svg>
     </section>
     <nav class="nav" data-label="controls">
       <button data-tab="library" aria-controls="library" aria-pressed="true"><i data-icon="folder"></i><span data-i="videos"></span></button>
@@ -778,7 +763,7 @@ const I18N = {
     "del": "Удалить?",
     "uploaded": "Загружено",
     "busy": "Принтер занят",
-    "printLast": "Недавний",
+    "printLast": "Недавний файл",
     "stopPrint": "Остановить",
     "again": "Ещё раз",
     "frames": "кадров",
@@ -1001,7 +986,7 @@ const I18N = {
     "del": "Delete?",
     "uploaded": "Uploaded",
     "busy": "Printer is busy",
-    "printLast": "Reopen",
+    "printLast": "Recent file",
     "stopPrint": "Stop",
     "again": "Print again",
     "frames": "frames",
@@ -1140,17 +1125,6 @@ const icons={
 };
 const icon=(name,cls="")=>`<svg class="icon ${cls}" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`;
 document.querySelectorAll("[data-icon]").forEach(el=>el.outerHTML=icon(el.dataset.icon,el.className));
-// Small isometric drawing in the idle state. Sort tube segments once by depth.
-(()=>{
-  const point=a=>[150+10*(Math.sin(a)+2*Math.sin(2*a)),66-10*(Math.cos(a)-2*Math.cos(2*a)),-Math.sin(3*a)];
-  const line=(d,w,c)=>`<path d="${d}" stroke-width="${w}" stroke="${c}"/>`;
-  const segments=Array.from({length:96},(_,i)=>{
-    const [x,y,z]=point(i*Math.PI/48), [u,v]=point((i+1)*Math.PI/48);
-    const d=`M${x.toFixed(1)} ${y.toFixed(1)}L${u.toFixed(1)} ${v.toFixed(1)}`;
-    return [z,line(d,7,"currentColor")+line(d,3,"var(--ink)")];
-  });
-  $("knot").innerHTML=segments.sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join("");
-})();
 let S=null, FILES=[], filesReady=false, sel=null, tab="library";
 function setText(el,txt){if(el.textContent!==txt) el.textContent=txt;}
 function setHTML(el,txt){if(el._markup!==txt) {el.innerHTML=txt;el._markup=txt;}}
@@ -1223,7 +1197,6 @@ function render(){
   $("cMotor").classList.toggle("quiet",active);
   hero.classList.toggle("attention",st==="error" || !!issue);
   $("progress").hidden=!active;
-  $("vial").toggleAttribute("hidden",active);
   if(running && !j){
     title=t("sWait");
     btns=stop;
@@ -1270,7 +1243,10 @@ function render(){
     if(!notice) notice=issue || (S.warmup_left_s>0?t("warmLeft")+" "+fmtT(S.warmup_left_s):"");
     if(last && !btns && !issue && !projectorBusy()){
       const label=st==="done"?t("last"):t("printLast");
-      btns=`<button class="rose" data-act="prepare" data-id="${esc(encodeURIComponent(last.id))}"><span>${label} · ${esc(last.name)}</span>${icon("arrow")}</button>`;
+      btns=`<div class="recent"><span>${label}</span>
+        <button class="rose" data-act="prepare" data-id="${esc(encodeURIComponent(last.id))}" title="${esc(last.name)}">
+          <span>${esc(last.name)}</span>${icon("arrow")}
+        </button></div>`;
     }
   }
   setText($("context"),context);setText($("state"),title);
