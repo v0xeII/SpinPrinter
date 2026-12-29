@@ -793,6 +793,27 @@ class Api(Tmp):
         self.assertEqual(self.pr.lib.list()[0]["frames_per_rev"], 80)
         self.assertEqual(self.req("POST", "/api/plan", body)[1], plan)
 
+    def test_plan_guard_blocks_changed_file_geometry_and_speed(self):
+        make_spin(os.path.join(self.usb, "cube.spin"))
+        self.pr.angle_mode = True
+        body = {"id": self.pr.lib.list()[0]["id"], "factor": 1.05, "revs": 4, "rpm": 1.8, "delay_s": 0}
+        plan = self.req("POST", "/api/plan", body)[1]
+        args = dict(body, revision=plan["revision"], plan_id=plan["plan_id"])
+        self.assertEqual(self.req("POST", "/api/print", dict(args, rpm=1.6))[1]["code"], "stale")
+        self.pr.settings["offset_px"] += 1
+        self.assertEqual(self.req("POST", "/api/print", args)[1]["code"], "stale")
+        self.pr.settings["offset_px"] -= 1
+        self.assertEqual(self.req("POST", "/api/print", dict(args, revision="old"))[1]["code"], "stale")
+        self.assertEqual(self.pr.state, "idle")
+        self.assertEqual(self.pr.history, [])
+        self.assertTrue(self.req("POST", "/api/print", args)[1]["ok"])
+        self.assertEqual(job_over(self.pr), "done")
+        entry = self.pr.history[-1]
+        self.assertEqual(entry["rpm"], 1.8)
+        self.assertFalse(self.req("POST", "/api/result", {"result": "under", "n": entry["n"] + 1})[1]["ok"])
+        self.assertIsNone(entry["result"])
+        self.assertTrue(self.req("POST", "/api/result", {"result": "ok", "n": entry["n"]})[1]["ok"])
+
     def test_video_turns_do_not_override_spin_manifest(self):
         make_spin(os.path.join(self.usb, "cube.spin"))
         body = {"id": self.pr.lib.list()[0]["id"]}
@@ -1409,17 +1430,17 @@ class DisplayLibrary(Tmp):
         self.assertTrue(any("куб.spin" in row for row in last))
         self.assertLessEqual(max(map(lambda s: len(s.encode()), last)), 158)
         self.assertNotEqual(token, last[-1].split()[-1])
-        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto end")[0])
         self.assertTrue(self.send("PRINT_JOB 0 2 0 0")[0].startswith("STATE ERROR"))
         self.assertEqual(self.pr.state, "idle")
 
     def test_history_preview_then_restore_exact_settings(self):
         token = self.send("LIST 0")[-1].split()[-1]
-        self.send(f"RUN {token} 0 3 107.25 0 1.7777")
+        self.send(f"RUN {token} 0 3 107.25 0 1.7777 end")
         self.assertEqual(job_over(self.pr), "done")
         self.assertTrue(any(row.startswith("TURNS 3 ") and row.endswith("1200 1.7777")
                             for row in self.pr.esp.sent))
-        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 3 107.25 0 1.7777")[0])
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 3 107.25 0 1.7777 end")[0])
         self.assertEqual(self.pr.history[-1]["delay_s"], 0)
         self.assertEqual(self.pr.result("ok"), 0)
         self.assertIsNone(self.pr.result("under"))  # no second correction
@@ -1428,7 +1449,7 @@ class DisplayLibrary(Tmp):
         self.assertEqual(info[5:], ["2", "3", "1.7777", "107.25", "0.0", "101.3", "0"])
         self.assertEqual(len(self.pr.history), 1)
         self.assertFalse(any(row.startswith(("SPIN", "RPM", "STATE")) for row in recent))
-        self.send(f"RUN {recent[-1].split()[-1]} 0 3 107.25 0 1.7777")
+        self.send(f"RUN {recent[-1].split()[-1]} 0 3 107.25 0 1.7777 end")
         self.assertEqual(job_over(self.pr), "done")
         self.assertEqual(len(self.pr.history), 2)
         for key in ("rpm", "revs", "factor", "time_s", "delay_s", "setup"):
@@ -1457,13 +1478,15 @@ class DisplayLibrary(Tmp):
 
     def test_current_page_changed_after_opening(self):
         token = self.send("LIST 0")[-1].split()[-1]
-        for opts in ["0 1 100 0", "0 1 100 0 nan", "0 0 100 0 auto", "0 1 100 0 99", "2 4 100 0 auto"]:
+        for opts in ["0 1 100 0", "0 1 100 0 1.7", "0 1 100 0 auto", "0 1 100 0 1.7 en",
+                     "0 1 100 0 nan end", "0 0 100 0 auto end", "0 1 100 0 99 end",
+                     "2 4 100 0 auto end", "0 1 100 0 1e0 end", "0 1 100 0 auto end extra"]:
             self.assertTrue(self.send(f"RUN {token} " + opts)[0].startswith("STATE ERROR"))
         self.pr.settings["vial_px"] += 1
-        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.assertIn(self.pr.STALE_LIST, self.send(f"RUN {token} 0 1 100 0 auto end")[0])
         self.pr.settings["vial_px"] -= 1
         make_spin(self.path, spin_meta(name="replacement"))
-        self.assertIn(self.pr.STALE_FILE, self.send(f"RUN {token} 0 1 100 0 auto")[0])
+        self.assertIn(self.pr.STALE_FILE, self.send(f"RUN {token} 0 1 100 0 auto end")[0])
         self.assertEqual(self.pr.state, "idle")
         self.assertFalse(self.pr.history)
 

@@ -142,7 +142,7 @@ class VirtualBoard {
       case "LIST": this.files(Number(verb || 0), false, verb !== undefined); break;
       case "RECENT": this.files(0, true, true); break;
       case "RUN":
-        if (Number(verb) === this.page)
+        if (Number(verb) === this.page && args[6] === "end")
           this.start(this.rows[Number(p)], +args[2], +args[3], +args[4], args[5]);
         break;
       case "PRINT": case "PRINT_JOB": case "PRINT_RPM":

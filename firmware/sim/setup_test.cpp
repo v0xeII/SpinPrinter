@@ -660,7 +660,7 @@ static void pagedLibrary() {
   ui_line("FL EXPOSURE 100", nowMs);
   ui_line("FL END 102", nowMs);
   keys({K_OK, K_OK});
-  EXPECT("EV RUN 102 0 6 100.00 3.0 auto");
+  EXPECT("EV RUN 102 0 6 100.00 3.0 auto end");
   returnHome();
 
   keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
@@ -682,7 +682,7 @@ static void pagedLibrary() {
   keys({K_BACK, K_BACK, K_OK, K_OK});
   EXPECT(nullptr);
   keys({K_OK});
-  EXPECT("EV RUN 103 0 6 104.25 3.5 3.8000");
+  EXPECT("EV RUN 103 0 6 104.25 3.5 3.8000 end");
   returnHome();
   keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
   EXPECT("EV RECENT");
