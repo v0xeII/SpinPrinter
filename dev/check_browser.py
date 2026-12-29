@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 from unittest import mock
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -249,7 +249,7 @@ def verify_web(page, url, pr):
     expect(loc("#shGo")).to_be_enabled()
     expect(loc("#shTurns")).to_have_value("6")
     expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "false")
-    expect(loc("#shRpm")).to_have_value("1.8")
+    expect(loc("#shRpm")).to_have_value("1,8")
     loc("#shTurns").fill("4")
     loc("#shFactor").fill("110")
     expect(loc("#shTurns")).to_have_value("7")
@@ -264,7 +264,7 @@ def verify_web(page, url, pr):
     expect(loc("#shGo")).to_be_hidden()
     loc("#frameBack").click()
     expect(loc("#shTurns")).to_have_value("4")
-    expect(loc("#shRpm")).to_have_value("1.8")
+    expect(loc("#shRpm")).to_have_value("1,8")
     loc("#delay").fill("")
     expect(loc("#shGo")).to_be_disabled()
     loc("#delay").fill("0")
@@ -293,7 +293,7 @@ def verify_web(page, url, pr):
     expect(loc("#hist .w").first).to_contain_text("Задержки HDMI 2")
     loc("#hist button").first.click()
     expect(loc("#shGo")).to_be_enabled()
-    expect(loc("#shRpm")).to_have_value("1.8")
+    expect(loc("#shRpm")).to_have_value("1,8")
     expect(loc("#shTurns")).to_have_value("4")
     expect(loc("#fromLog")).to_contain_text("#1")
     assert len(pr.history) == 1 and pr.state == "done"
@@ -498,7 +498,7 @@ def verify_comparison(page, path):
                 recent = frame.locator("#heroBtns .recent button")
                 expect(recent.locator("b")).to_have_text("Решётка.spin")
                 expect(recent.locator("small")).to_contain_text("OpenCAL")
-                assert recent.locator("span").evaluate("e => e.scrollWidth <= e.clientWidth")
+                assert recent.locator(":scope > span").evaluate("e => e.scrollWidth <= e.clientWidth")
                 recent.click()
                 expect(frame.locator("#shName")).to_have_text("Решётка.spin")
                 expect(frame.locator("#state")).to_have_text("Готов к печати")
@@ -608,6 +608,91 @@ def verify_type(frame):
     assert frame.locator("#state").evaluate("h=>getComputedStyle(h).fontFamily").startswith("Onest")
 
 
+def verify_edits(page):
+    """Check what is actually sent to the printer, not just the input labels."""
+    with local_printer() as (url, pr):
+        loc = page.locator
+        viewport(page, 1340, 830)
+        page.goto(url)
+        expect(loc("#files .go")).to_have_count(2)
+        loc("#files .go").first.hover()
+        metric = loc(".file-main .metric").first
+        assert metric.evaluate("m=>getComputedStyle(m).color===getComputedStyle(m.closest('button').querySelector('.n')).color")
+        for width in (1340, 1201, 1150, 840, 720):
+            viewport(page, width, 830)
+            for index in (1, 2, 3):
+                label = loc("#headings span").nth(index).bounding_box()
+                value = loc(".file-main").first.locator(".metric,.size").nth(index-1).bounding_box()
+                if label or value:
+                    assert label and value and abs(label["x"]+label["width"]-value["x"]-value["width"]) < .1, (
+                        width, index, label, value)
+        viewport(page)
+        loc("#source [data-src=usb]").click()
+        loc("#query").fill("Решёт")
+        expect(page).to_have_url(url + "#" + urlencode({"source":"usb","q":"Решёт"}))
+        page.reload()
+        expect(loc("#files .go")).to_have_count(1)
+        expect(loc("#query")).to_have_value("Решёт")
+        expect(loc("#source [data-src=usb]")).to_have_attribute("aria-pressed","true")
+        loc("#query").fill("")
+        loc('#source [data-src=""]').click()
+        expect(page).to_have_url(url)
+        expect(loc("#files .go")).to_have_count(2)
+        loc("#files .go").last.click()
+        expect(loc("#shGo")).to_be_enabled()
+        rpm = loc("#shRpm")
+        for typed in ("2,1", "2.1"):
+            with page.expect_request(lambda r:r.url.endswith("/api/plan") and
+                                     r.post_data_json.get("rpm") == 2.1):
+                rpm.focus()
+                rpm.press("Control+a")
+                rpm.press_sequentially(typed)
+            expect(rpm).to_have_value("2,1")
+            expect(loc("#shGo")).to_be_enabled()
+        for bad in ("2,,1", "3,75.2", "30,1", "0.999", "6e999", " "):
+            rpm.fill(bad)
+            expect(loc("#shGo")).to_be_disabled()
+            expect(rpm).to_have_attribute("aria-invalid","true")
+        rpm.fill("1,8")
+        expect(loc("#shGo")).to_be_enabled()
+        assert pr.lib.remove(page.evaluate("sel"))
+        expect(loc("#blockReason")).to_contain_text("изменились")
+        expect(loc("#shGo")).to_be_disabled()
+        expect(loc("#shFrames")).to_be_hidden()
+        rpm.fill("2,1")
+        expect(loc("#shGo")).to_be_disabled()
+        loc("#shBack").click()
+        loc("[data-tab=projector]").click()
+        # Several rapid changes on a slow link must save the final value.
+        base = pr.settings["warmup_min"]
+        page.evaluate("""() => {
+          const up=id=>document.querySelector('[aria-controls="'+id+'"][data-jog="1"]').click();
+          up("warmN");up("warmN");up("expN");up("warmN");
+        }""")
+        page.wait_for_function("() => !writingSettings && S.settings.factor===1.01")
+        assert pr.settings["warmup_min"] == base + 3 and pr.settings["factor"] == 1.01
+        loc("[data-tab=settings]").click()
+        expect(loc("#mOff")).to_be_disabled()
+        loc("#rpmSet").fill("2,1")
+        with page.expect_request("**/api/motor") as motor:
+            loc("#mOn").click()
+        assert motor.value.post_data_json == dict(on=True, rpm=2.1)
+        expect(loc("#mOn")).to_have_text("Изменить скорость")
+        loc("#mOff").click()
+        expect(loc("#mOff")).to_be_disabled()
+        loc("#lang").click()
+        expect(loc("#rpmSet")).to_have_value("2.1")
+        loc("#pWall").fill("1,25")
+        expect(loc("#pWall")).to_have_value("1.25")
+        loc("#pSave").click()
+        expect(loc("#pSave")).to_have_text("Saved")
+        assert pr.profile()["vial"]["wall_mm"] == 1.25
+        loc("#lang").click()
+        expect(loc("#pWall")).to_have_value("1,25")
+        assert not pr.history
+    print("Web: aligned metrics, persistent filters, decimal entry, motor, warmup and stale file OK")
+
+
 def verify_board_queue(page):
     """Keep control of the printer while the ESP relay is busy with a preview."""
     import base64
@@ -681,13 +766,13 @@ def verify_controls(page):
         loc("#theme").click()
         loc("#files .go").first.click()
         expect(loc("#shGo")).to_be_enabled()
-        value = float(loc("#shRpm").input_value())
+        value = float(loc("#shRpm").input_value().replace(",", "."))
         loc('[aria-controls="shRpm"][data-jog="-1"]').click()
         expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "false")
-        assert abs(float(loc("#shRpm").input_value()) - (value - .1)) < .000001
+        assert abs(float(loc("#shRpm").input_value().replace(",", ".")) - (value - .1)) < .000001
         expect(loc("#shGo")).to_be_enabled()
         loc("#shRpm").press("ArrowUp")
-        assert abs(float(loc("#shRpm").input_value()) - value) < .000001
+        assert abs(float(loc("#shRpm").input_value().replace(",", ".")) - value) < .000001
         loc("#autoRpm").click()
         expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "true")
         loc("#shTurns").fill("1")
@@ -698,7 +783,7 @@ def verify_controls(page):
         loc("#shBack").click()
         loc('[data-tab="projector"]').click()
         loc('[aria-controls="expN"][data-jog="1"]').click()
-        page.wait_for_function("() => !savingExposure && S.settings.factor===1.01")
+        page.wait_for_function("() => !writingSettings && S.settings.factor===1.01")
         assert pr.settings["factor"] == 1.01
         loc('[data-tab="settings"]').click()
         expect(loc("#pSave")).to_be_disabled()
@@ -796,6 +881,7 @@ def main():
             page.on("request", lambda r: errors.append(r.url[:100]) if urlparse(r.url).scheme in
                     ("http", "https") and urlparse(r.url).hostname!="127.0.0.1" else None)
             page.set_default_timeout(6500)
+            verify_edits(page)
             verify_board_queue(page)
             verify_controls(page)
             if args.slicer:
