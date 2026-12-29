@@ -1067,6 +1067,7 @@ const I18N = {
     "stopPrint": "Остановить",
     "again": "Ещё раз",
     "frames": "кадров",
+    "fps": "кадр/с",
     "rev": "оборот",
     "uploading": "Загрузка",
     "turns": "Обороты",
@@ -1084,7 +1085,7 @@ const I18N = {
     "decoded": "Кадры",
     "wwarm": "Прогрев проектора",
     "wdark": "Пауза до засветки",
-    "planOf": "По расчёту",
+    "planOf": "План засветки",
     "noPlan": "В файле нет расчёта экспозиции",
     "turnsOf": "оборот",
     "of": "из",
@@ -1139,7 +1140,6 @@ const I18N = {
     "auto": "Авто",
     "autoSpeed": "Автоматическая скорость",
     "autoTurns": "Автоматическое число оборотов",
-    "manualDose": "При ручной скорости время задают скорость и обороты.",
     "stale": "Файл или настройки изменились. Открой файл ещё раз.",
     "fromLog": "Параметры печати",
     "missingJob": "Нет файла",
@@ -1158,8 +1158,8 @@ const I18N = {
     "warmupTime": "Прогрев",
     "validPlan": "По расчёту",
     "preparing": "Подготовка",
-    "above": "Дольше цели на",
-    "below": "Короче цели на",
+    "above": "На {n}% дольше, чем в плане",
+    "below": "На {n}% меньше времени, чем в плане",
     "planLimit": "Экспозиция за пределами допуска.",
     "feedbackAlready": "Оценка уже записана",
     "fitRestore": "Вернуть границы",
@@ -1319,6 +1319,7 @@ const I18N = {
     "stopPrint": "Stop",
     "again": "Print again",
     "frames": "frames",
+    "fps": "fps",
     "rev": "rev",
     "uploading": "Uploading",
     "turns": "Turns",
@@ -1391,7 +1392,6 @@ const I18N = {
     "auto": "Auto",
     "autoSpeed": "Automatic speed",
     "autoTurns": "Automatic turns",
-    "manualDose": "Manual speed and turns determine exposure time.",
     "stale": "File or settings changed. Open the file again.",
     "fromLog": "Settings from print",
     "missingJob": "Missing file",
@@ -1410,8 +1410,8 @@ const I18N = {
     "warmupTime": "Warming up",
     "validPlan": "On target",
     "preparing": "Preparing",
-    "above": "Longer than target by",
-    "below": "Shorter than target by",
+    "above": "{n}% longer than planned",
+    "below": "{n}% shorter than planned",
     "planLimit": "Outside the exposure tolerance.",
     "feedbackAlready": "Already rated",
     "fitRestore": "Restore edges",
@@ -2320,9 +2320,7 @@ function openSheet(n,h=null){
     else img.src=thumbSrc(f);
   }
   scheduleArt();
-  $("shMeta").innerHTML=facts(f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" fps");
-  $("shPlan").innerHTML=f.plan_revs?
-    facts(t("planOf")+" "+sec(f.plan_revs*f.rev_s),f.tolerance_pct&&t("tol")+" ±"+fixed(f.tolerance_pct)+"%"):esc(t("noPlan"));
+  $("shMeta").innerHTML=facts(f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" "+t("fps"));
   $("fromLog").textContent=h?t("fromLog")+" #"+h.n+"  "+dateLabel(h.t):"";
   setNumber($("shFactor"),percent(h?.factor??S.settings.factor??1));
   $("shFactor").closest(".field").hidden=!f.plan_revs;
@@ -2359,6 +2357,11 @@ function stopPlan(){
   clearTimeout(recalc);
   pendingPlan?.abort();pendingPlan=null;
 }
+function showTarget(f,factor,resinFactor=1){
+  const seconds=f.plan_revs*(60/f.rpm)*factor*resinFactor;
+  $("shPlan").innerHTML=f.plan_revs?
+    facts(t("planOf")+" "+sec(seconds),f.tolerance_pct&&t("tol")+" ±"+fixed(f.tolerance_pct)+"%"):esc(t("noPlan"));
+}
 function updatePlan(defer=false){
   stopPlan();
   updatePrintButton();
@@ -2370,10 +2373,12 @@ function updatePlan(defer=false){
      (turnsManual && !$("shTurns").validity.valid) || (speedManual && !$("shRpm").validity.valid) ||
      (f.format!=="spin" && !$("revs").validity.valid)){
     const bad=[$("shRpm"),$("shTurns"),$("shFactor"),$("revs")].find(el=>!el.validity.valid && el.offsetWidth);
+    $("shPlan").textContent="";
     $("shSum").textContent=bad?.validationMessage||t("invalid");
     return;
   }
   const body={id:sel,factor:numberOf($("shFactor"))/100};
+  showTarget(f,body.factor,f.suggested?.resin_factor??1);
   if(turnsManual) body.revs=numberOf($("shTurns"));
   if(speedManual) body.rpm=numberOf($("shRpm"));
   if(f.format!=="spin" && Math.abs(numberOf($("revs"))-(f.revs||1))>1e-8) body.video_revs=numberOf($("revs"));
@@ -2393,6 +2398,9 @@ async function calculate(version,f,body){
     if(speedManual && (!p.plan_id || Math.abs(p.rpm-body.rpm)>1e-6)) throw new Error(t("stale"));
     if(restored && (restored.revision!==p.revision || JSON.stringify(restored.setup)!==JSON.stringify(p.setup) ||
       (restored.resin_factor??1)!==(p.resin_factor??1))) throw new Error(t("changedSetup"));
+    // The target includes both the per-job percentage and the current resin
+    // multiplier. The rounded whole turns determine the actual light time.
+    showTarget(f,p.factor??body.factor,p.resin_factor??1);
     if(!turnsManual) setNumber($("shTurns"),p.revs);
     if(!speedManual) setNumber($("shRpm"),Number(p.rpm.toFixed(4)));
     let html=`<div class="section-head"><b>${t("exposure")}</b><b>${sec(p.time_s)}</b></div>`;
@@ -2400,7 +2408,7 @@ async function calculate(version,f,body){
     html+='<div class="facts">'+facts(p.revs+" "+t("tshort"),fixed(p.rpm,4)+" "+t("rpm"),
       offset!=null && Math.abs(offset)<.05 && t("validPlan"))+'</div>';
     if(offset!=null && Math.abs(offset)>=.05)
-      html+='<div class="d">'+t(offset>0?"above":"below")+" "+fixed(Math.abs(offset),1)+"%</div>";
+      html+='<div class="d">'+t(offset>0?"above":"below").replace("{n}",fixed(Math.abs(offset),1))+"</div>";
     if(p.plan_revs && p.resin_factor && p.resin_factor!==1) html+=t("resinFactor")+" "+fixed(percent(p.resin_factor))+"%";
     const warn=msg=>{html+='<span class="w">'+esc(msg)+'</span>';};
     const delta=Math.abs(p.dose_dev_pct||0), tolerance=p.tolerance_pct||5;
