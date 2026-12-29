@@ -34,11 +34,17 @@
   let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
   let memory=[{left:395,right:885,date:"28.12 14:31"},{left:208,right:798,date:"21.12 10:14"}];
   function plan(f,b) {
-    const factor=b.factor??1, need=f.plan_revs*factor, revs=b.revs||Math.max(1,Math.round(need||5));
-    const r=f.rpm*revs/need, rpm=b.rpm||(need && Math.abs(r/f.rpm-1)<.2001?r:f.rpm);
+    const factor=b.factor??1, need=f.plan_revs*factor, cap=f.limit??10;
+    const exact=n=>{
+      const r=f.rpm*n/need;
+      return need && Math.abs(r/f.rpm-1)<=.200000001 && r>=1 && r<=30 ? r : 0;
+    };
+    const near=Math.max(1,Math.ceil((need||5)-.5));
+    const best=Math.min(Math.max(near,Math.ceil(need/f.rpm-1e-9)),Math.floor(need*cap/f.rpm+1e-9));
+    const revs=b.revs||(exact(best)?best:near), rpm=b.rpm||exact(revs)||f.rpm;
     return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
       resin_factor:1, tolerance_pct:5, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
-      cadence_ok:true, other_printer:f.other_printer, max_rpm:10, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:360,display_hz:60};
+      cadence_ok:true, other_printer:f.other_printer, max_rpm:cap, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:f.frames_per_rev||360,display_hz:60};
   }
   function begin(f,b,progress=0) {
     const p=plan(f,b);

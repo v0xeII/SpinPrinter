@@ -283,14 +283,19 @@ static float speedFor(const FileEntry& f, int turns, float need) {
   if (fabsf(r / f.rpm - 1.f) > 0.2001f || r < RPM_MIN || r > RPM_MAX) return 0;
   return r;
 }
-// whole turns for the plan: the nearest that the speed can make exact, else simply the nearest
+// Same interval as Printer.best_turns(). At a tie prefer the slower of the two.
 static int bestTurns(const FileEntry& f, float need) {
-  int near = (int)lroundf(need);
-  if (near < 1) near = 1;
-  int cand[3] = {near, near - 1, near + 1};
-  if (fabsf(cand[2] - need) < fabsf(cand[1] - need)) { cand[1] = near + 1; cand[2] = near - 1; }
-  for (int t : cand)
-    if (t >= 1 && speedFor(f, t, need) > 0) return t;
+  if (!(need > 0) || !(f.rpm > 0)) return 1;
+  int near = (int)clampf(ceilf(need - 0.5f), 1, 100001);
+  if (speedFix) {
+    float limit = f.maxRpm > 0 ? f.maxRpm : RPM_MAX;
+    float low = ceilf(need * RPM_MIN / f.rpm - 1e-6f);
+    float high = floorf(need * limit / f.rpm + 1e-6f);
+    if (low <= high && low <= 100000 && high >= 1) {
+      int t = (int)clampf(near, low, high);
+      if (speedFor(f, t, need) > 0) return t;
+    }
+  }
   return near;
 }
 static float needTurns(const FileEntry& f, float factorPct) { return f.planRevs * (1 + factorPct / 100.f); }

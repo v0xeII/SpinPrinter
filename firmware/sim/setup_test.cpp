@@ -715,6 +715,27 @@ static void radioSetup() {
 
 static void pagedLibrary() {
   ui_line("SYS ip=- wifi=- hdmi=1 ver=0.8.14 ui=2", nowMs);
+  const char* autoPlan[] = {
+    "FL 0 3.00000 1 5.55000 4.0 20.000 1 near.spin",
+    "FL 0 3.30000 1 32.40000 4.0 18.182 1 many.spin",
+    "FL 0 2.00000 1 4.50000 4.0 30.000 1 tie.spin",
+    "FL 0 1.00000 1 5.50000 4.0 60.000 1 slow.spin",
+  };
+  const int turns[] = {5, 29, 4, 6};
+  for (int i = 0; i < 4; ++i) {
+    keys({K_OK});
+    EXPECT("EV LIST 0");
+    ui_line("FL BEGIN 1 0 3 5 1 1 0 100 0", nowMs);
+    ui_line(autoPlan[i], nowMs);
+    ui_line("FL SPEED 0 3.0000", nowMs);
+    ui_line("FL EXPOSURE 100", nowMs);
+    ui_line("FL END 100", nowMs);
+    keys({K_OK, K_OK});
+    char expected[80];
+    snprintf(expected, sizeof expected, "EV RUN 100 0 %d 100.00 3.0 auto end", turns[i]);
+    EXPECT(expected);
+    returnHome();
+  }
   keys({K_OK});
   EXPECT("EV LIST 0");
   ui_line("FL BEGIN 1 0 3 5 1 33 0 101 0", nowMs);
