@@ -5178,10 +5178,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    @property
+    def via_board(self):
+        return self.client_address[0] == "esp32"
+
     def end_headers(self):
-        # The AP dispatches each request locally or to the Pi. Advertise the
-        # requested close so browsers do not reuse that socket for Wi-Fi setup.
-        if self.close_connection and self.client_address[0] == "esp32":
+        # A browser's idle keep-alives can occupy all three board sockets.
+        # SSE remains open as long as it streams, then releases its slot too.
+        if self.via_board:
+            self.close_connection = True
             self.send_header("Connection", "close")
         super().end_headers()
 
@@ -5196,6 +5201,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(data) >= 1024 and any(enc.strip() == "gzip" for enc in accepted):
                 data = gzip.compress(data, compresslevel=4, mtime=0)
                 self.send_header("Content-Encoding", "gzip")
+        elif self.via_board and ctype in ("image/png", "image/jpeg") and "&v=" in self.path:
+            # Revisioned previews are shared between the list and the print dialog.
+            self.send_header("Cache-Control", "private, max-age=120")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -5254,20 +5262,26 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         panel = q.get("view") == ["panel"]
-        if u.path in ("/", "/index.html"):
-            return self._file(os.path.join(HERE, "web", "index.html"), "text/html; charset=utf-8")
-        if u.path == "/api/type.css":
-            # A single HTML file also supports old offline SD updaters. The
-            # ESP copy omits just the body font. Never stream a whole page as CSS.
+        if u.path in ("/", "/index.html", "/api/type.css"):
+            # Keep the one-file SD update. On the board, the UI and live
+            # status should arrive before the optional body font in either mode.
+            font = u.path == "/api/type.css"
             try:
                 with open(os.path.join(HERE, "web", "index.html"), "rb") as src:
-                    css, end, _ = src.read().partition(b'<style id="onest">')[2].partition(b"</style>")
+                    page = src.read()
             except OSError:
-                end = None
-            return self._content(css if end else b"", "text/css; charset=utf-8", 200 if end else 404)
+                return self._json({"error": "not found"}, 404)
+            if font or self.via_board:
+                before, _, style = page.partition(b'<style id="onest">')
+                css, end, rest = style.partition(b"</style>")
+                if font:
+                    return self._content(css if end else b"", "text/css; charset=utf-8", 200 if end else 404)
+                if end:
+                    page = before + rest.lstrip(b"\r\n")
+            return self._content(page, "text/html; charset=utf-8")
         if u.path == "/api/wifi":
             # Credentials are accepted only by the board on its own access point.
-            return self._json({"ap": False})
+            return self._json({"ap": False, "bridge": True} if self.via_board else {"ap": False})
         if u.path == "/api/pins":
             board = a.printer.esp
             pins = getattr(board, "pins", None)
@@ -5309,7 +5323,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
-            if not self.close_connection:
+            if not self.close_connection and not self.via_board:
                 self.send_header("Connection", "keep-alive")
             self.end_headers()
             previous, sent = None, 0

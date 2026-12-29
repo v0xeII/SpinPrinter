@@ -311,6 +311,7 @@ button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
 .remove .icon{width:18px;height:18px}
 .item{display:flex;gap:15px;align-items:center;min-width:0}
 .pic{height:60px;width:60px;justify-content:center;flex:none;background:var(--field);border-radius:8px;overflow:hidden;position:relative;color:var(--muted)}
+img[data-thumb]:not([src]){visibility:hidden}
 .pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--field)}
 .pic img:not(.pv){object-fit:cover}
 .pic .icon{height:27px;width:27px}
@@ -1520,6 +1521,16 @@ function toast(msg){
   clearTimeout(el._timer);
   el._timer=setTimeout(()=>el.classList.remove("show"),3100);
 }
+// Only three HTTP streams fit on the ESP. Keep one for live status, one
+// for reads (including pictures) and leave the third free for commands.
+const viaBoard=()=>!!(wifi?.ap || wifi?.bridge);
+let lastRead=Promise.resolve();
+function readSlot(fn){
+  if(!viaBoard()) return fn();
+  const next=lastRead.then(fn);
+  lastRead=next.catch(()=>{});
+  return next;
+}
 const requests=new Set();
 async function api(path,body,method,signal){
   if(!serviceOn || (!S && (body || method))) return {ok:false,error:t("disconnected")};
@@ -1527,11 +1538,13 @@ async function api(path,body,method,signal){
   // Long lists over the serial bridge can take significantly longer than commands.
   const timer=owned && setTimeout(()=>owned.abort(),body?15000:45000);
   if(owned) requests.add(owned);
-  try{
+  const run=async()=>{
     const r=await fetch(path,{signal:signal||owned.signal,method:method||(body?"POST":"GET"),
       headers:{"Content-Type":"application/json"},cache:"no-store",body:body?JSON.stringify(body):undefined});
-    return await r.json();
-  }finally{clearTimeout(timer);requests.delete(owned);}
+    return r.json();
+  };
+  try{return await (!body && (!method || method==="GET")?readSlot(run):run());}
+  finally{clearTimeout(timer);requests.delete(owned);}
 }
 function message(r){
   return r?.code==="store"?t("store"):r?.code==="stale"?t("stale"):r?.code==="busy"||r?.error==="busy"?t("busy"):r?.error || t("failed");
@@ -1559,6 +1572,52 @@ function showTab(next){
 for(const btn of tabs) btn.onclick=()=>showTab(btn.dataset.tab);
 
 const thumbSrc=f=>"/api/thumb?id="+encodeURIComponent(f.id)+"&v="+encodeURIComponent(f.revision||f.size);
+const queuedThumb=f=>viaBoard() && !thumbSrc(f).startsWith("data:");
+const thumbAttr=f=>(queuedThumb(f)?"data-thumb":"src")+'="'+esc(thumbSrc(f))+'"';
+let drawing=false,artTick,abortArt;
+function scheduleArt(){
+  if(!viaBoard() || artTick) return;
+  artTick=requestAnimationFrame(()=>{
+    artTick=null;
+    if(!S || projectorBusy() || uploading){abortArt?.();return;}
+    if(drawing) return;
+    const img=[...document.querySelectorAll(sheet.hidden?"#printer img[data-thumb]":"#sheet img[data-thumb]")].find(el=>{
+      const r=el.getBoundingClientRect();
+      return r.height && r.bottom>=-80 && r.top<=innerHeight+120;
+    });
+    if(!img) return;
+    drawing=true;
+    const url=img.dataset.thumb;
+    readSlot(async()=>{
+      const wanted=()=>S && !projectorBusy() && !uploading && img.isConnected && img.dataset.thumb===url;
+      if(!wanted()) return;
+      const request=new AbortController();
+      const timeout=setTimeout(()=>request.abort(),25000);
+      abortArt=()=>request.abort();
+      try{
+        let reply=await fetch(url,{signal:request.signal});
+        if(reply.status===503){
+          // A previous connection may still be draining its last USB ACK.
+          await new Promise(resolve=>setTimeout(resolve,300));
+          if(!wanted()) return;
+          reply=await fetch(url,{signal:request.signal});
+        }
+        if(!reply.ok) throw new Error();
+        const data=await reply.blob();
+        if(!wanted()) return;
+        const src=URL.createObjectURL(data);
+        img.loading="eager";
+        img.src=src;
+        delete img.dataset.thumb;
+        img.decode().catch(()=>{}).finally(()=>URL.revokeObjectURL(src));
+      }catch{
+        if(wanted()){img.hidden=true;delete img.dataset.thumb;}
+      }finally{clearTimeout(timeout);abortArt=null;}
+    }).finally(()=>{drawing=false;scheduleArt();});
+  });
+}
+addEventListener("scroll",scheduleArt,{passive:true,capture:true});
+addEventListener("resize",scheduleArt);
 let skippedRating=null, received=null;
 function render(){
   if(!S) return;
@@ -1640,7 +1699,7 @@ function render(){
       const detail=[last.resin?.name,last.suggested?.time_s?fmtT(last.suggested.time_s):"",fixed(last.suggested?.rpm||last.rpm)+" "+t("rpm")];
       btns=`<div class="recent"><span>${label}</span>
         <button data-act="prepare" data-id="${esc(encodeURIComponent(last.id))}" title="${esc(last.name)}">
-          ${last.preview?'<img alt="" src="'+esc(thumbSrc(last))+'" onerror="this.hidden=true">':""}
+          ${last.preview?'<img alt="" '+thumbAttr(last)+' onerror="this.hidden=true">':""}
           <span><b>${esc(last.name)}</b><small>${esc(detail.filter(Boolean).join(" · "))}</small></span>${icon("arrow")}
         </button></div>`;
     }
@@ -1648,6 +1707,7 @@ function render(){
   setText($("context"),context);setText($("state"),title);
   setText($("meta"),meta);setText($("notice"),notice);
   setHTML($("heroBtns"),btns);
+  scheduleArt();
   const locked=projectorBusy() || calibrating(), fileLock=editorBusy();
   if($("files")._locked!==fileLock){
     $("files")._locked=fileLock;
@@ -1714,7 +1774,7 @@ function renderFiles(){
     const warn=[f.other_printer&&t("otherPrinter"),f.reversed&&t("reversed"),...(f.warnings||[])].filter(Boolean).map(esc).join(" · ");
     const time=f.suggested?.time_s?fmtT(f.suggested.time_s):f.plan_revs && f.rev_s?fmtT(f.plan_revs*f.rev_s):"—";
     const speed=f.rpm?fixed(f.suggested?.rpm||f.rpm)+" "+t("rpm"):"—";
-    const thumb=valid?`<img loading="lazy" class="${f.preview?"pv":""}" src="${esc(thumbSrc(f))}" alt="" onerror="this.hidden=true">`:"";
+    const thumb=valid?`<img loading="lazy" class="${f.preview?"pv":""}" ${thumbAttr(f)} alt="" onerror="this.hidden=true">`:"";
     return `<div class="file">
       <button class="file-main go" data-id="${esc(n)}" ${valid?"":"data-bad=1 disabled"}>
         <span class="item"><span class="pic">${icon(f.format==="spin"?"cube":"video")}${thumb}</span>
@@ -1819,7 +1879,7 @@ async function enqueue(files){
     if(errors.length) toast(errors[0]);
     else if(done) toast(t("uploaded")+" · "+done);
     if(done) { $("query").value=fileSource=""; await loadFiles(); }
-  }finally{uploading=false;uploadQueue=[];$("bar").hidden=true;}
+  }finally{uploading=false;uploadQueue=[];$("bar").hidden=true;scheduleArt();}
 }
 let hoverDepth=0;
 const drop=$("library");
@@ -2147,9 +2207,16 @@ function openSheet(n,h=null){
   $("shFrames").hidden=!(f.views>0 && f.revision);
   $("toast").classList.remove("show");
   $("shName").textContent=f.name;
-  $("shPv").hidden=!f.preview;
-  $("shPv").onerror=()=>{$("shPv").hidden=true;};
-  if(f.preview) $("shPv").src=thumbSrc(f);
+  const img=$("shPv");
+  img.hidden=!f.preview;
+  delete img.dataset.thumb;
+  img.removeAttribute("src");
+  img.onerror=()=>{img.hidden=true;};
+  if(f.preview){
+    if(queuedThumb(f)) img.dataset.thumb=thumbSrc(f);
+    else img.src=thumbSrc(f);
+  }
+  scheduleArt();
   $("shMeta").textContent=[f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" fps"].filter(Boolean).join(" · ");
   $("shPlan").textContent=f.plan_revs?
     t("planOf")+" · "+sec(f.plan_revs*f.rev_s)+(f.tolerance_pct?" · "+t("tol")+" ±"+fixed(f.tolerance_pct)+"%":""):t("noPlan");
@@ -2261,6 +2328,7 @@ function closeSheet(force=false){
   stopPlan();
   sectionMode(false);
   sheet.hidden=true;sheet.classList.remove("open");
+  scheduleArt();
   document.querySelector(".wrap").inert=false;
   if(sheetTrigger?.isConnected) sheetTrigger.focus({preventScroll:true});
   else if(sheetTrigger) document.querySelector('[data-tab][aria-pressed="true"]').focus({preventScroll:true});
@@ -2671,8 +2739,10 @@ async function loadPins(){
   const timeout=setTimeout(()=>request.abort(),6000);
   $("wireError").textContent=t("loading");
   try{
-    const reply=await fetch("/api/pins",{cache:"no-store",signal:request.signal});
-    const {pins:p,buzzer}=await reply.json();
+    const {pins:p,buzzer}=await readSlot(async()=>{
+      const reply=await fetch("/api/pins",{cache:"no-store",signal:request.signal});
+      return reply.json();
+    });
     if(request!==pinRequest) return;
     if(!Array.isArray(p)||p.length!==20||!p.every(Number.isInteger)) throw new Error();
     const groups=[
@@ -2710,6 +2780,7 @@ function showPrinter(visible){
   for(const id of ["printer","printerNav","cEsp","cProj","cMotor"]) $(id).hidden=!visible;
   if(visible) return;
   if(activeUpload){activeUpload.abort();toast(t("cutUpload"));}
+  abortArt?.();
   for(const req of requests) req.abort();
   S=PROF=sel=null;profileRequest++;received=null;
   $("wiring").open=false;
@@ -2766,14 +2837,18 @@ function connect(){
     drawWifi();
     reconnect=setTimeout(connect,2000);
   };
-  Promise.allSettled([loadFiles(),loadProfile()]).then(()=>{
+  Promise.allSettled([loadProfile(),loadFiles()]).then(()=>readSlot(()=>{
     if(es!==live || $("onest")) return;
-    const link=document.createElement("link");
-    link.rel="stylesheet";link.href="/api/type.css";link.id="onest";
-    link.fetchPriority="low";
-    link.onerror=()=>link.remove();
-    document.head.append(link);
-  });
+    return new Promise(done=>{
+      const link=document.createElement("link");
+      link.rel="stylesheet";link.href="/api/type.css";link.id="onest";
+      link.fetchPriority="low";
+      const timer=setTimeout(()=>link.onerror(),20000);
+      link.onload=()=>{clearTimeout(timer);done();};
+      link.onerror=()=>{link.remove();link.onload();};
+      document.head.append(link);
+    });
+  }));
 }
 function setService(on){
   if(serviceOn===on) return;

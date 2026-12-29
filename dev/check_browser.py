@@ -608,6 +608,55 @@ def verify_type(frame):
     assert frame.locator("#state").evaluate("h=>getComputedStyle(h).fontFamily").startswith("Onest")
 
 
+def verify_board_queue(page):
+    """Keep control of the printer while the ESP relay is busy with a preview."""
+    import base64
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    with local_printer() as (url, pr):
+        for i in range(5):
+            make_spin(Path(pr.lib.lib_path(f"Кольцо {i}.spin")), preview=png)
+        viewport(page, 1260, 960)
+        for ap in (True, False):
+            before = []
+            release = threading.Event()
+            started = threading.Event()
+
+            def preview(handler, path, mime):
+                if not release.is_set():
+                    before.append(path)
+                    started.set()
+                    release.wait(5)
+                handler._content(png, mime)
+
+            def connection(route):
+                route.fulfill(json=({"ap": True, "token": "test", "web": True, "state": "idle"}
+                                    if ap else {"ap": False, "bridge": True}))
+
+            page.route(url+"api/wifi", connection)
+            try:
+                with mock.patch.object(server.Handler, "_file", preview):
+                    page.goto(url, wait_until="domcontentloaded")
+                    expect(page.locator("#files .go")).to_have_count(7)
+                    assert started.wait(2)
+                    with pr.lock:
+                        pr.job = dict(file="Из слайсера.spin", time_s=30, rpm=4, revs=2, progress=.2)
+                        pr.state = "print"
+                    page.locator('[data-act="stop"]').click()
+                    assert pr.stop_flag.wait(1), "Stop queued behind a thumbnail"
+                    assert len(before) == 1, before
+                    release.set()
+                    with pr.lock:
+                        pr.state, pr.job = "idle", None
+                        pr.stop_flag.clear()
+                    page.wait_for_function("""() => [...document.querySelectorAll('#files img')]
+                        .filter(i=>i.complete && i.naturalWidth===1).length===7""")
+            finally:
+                release.set()
+                page.unroute(url+"api/wifi", connection)
+                page.goto("about:blank")
+    print("Web: thumbnails use one relay slot and never block Stop in AP or station mode")
+
+
 def verify_controls(page):
     # Exercise the actual copy sent by the ESP. Only the optional text face should
     # be obtained from the Pi after the two initial API requests.
@@ -747,6 +796,7 @@ def main():
             page.on("request", lambda r: errors.append(r.url[:100]) if urlparse(r.url).scheme in
                     ("http", "https") and urlparse(r.url).hostname!="127.0.0.1" else None)
             page.set_default_timeout(6500)
+            verify_board_queue(page)
             verify_controls(page)
             if args.slicer:
                 verify_slicer_handoff(page, args.slicer, args.sample)
