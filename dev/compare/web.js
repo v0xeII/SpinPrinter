@@ -1,0 +1,128 @@
+// Sandboxed copy of the real web page, inside Compare.html. CSP also blocks
+// all outbound connections. Every reload drops the in-memory demonstration.
+(() => {
+  const values = {"spinprinter-lang":"ru", "spinprinter-theme":"dark"};
+  Object.defineProperty(window, "localStorage", {value:{
+    getItem: k => values[k] ?? null, setItem: (k, v) => {values[k] = String(v);}
+  }});
+  const shapes = [
+    '<path d="M22 30l35 18 21-14m-21 14v33M22 30v34l35 17 21-14V34L44 17zM30 34v34m9-29v34m9-29v33m16-34v33m7-38v33M22 41l35 18 21-14M22 52l35 18 21-14M29 26l35 17M37 21l35 17M32 35l22-13M44 41l21-13"/>',
+    '<g transform="rotate(-32 50 50)"><ellipse cx="50" cy="50" rx="38" ry="20"/><ellipse cx="50" cy="50" rx="26" ry="10"/><path d="M12 50v8a38 20 0 0 0 76 0v-8M31 67v8M67 68v8"/></g>',
+    '<path d="M17 60l35 20 32-19v-8L51 34 17 52zm0-8 35 20 32-19M52 72v8M28 52V32l28 16v19zM56 48l19-11v20L56 67M28 32l18-11 29 16M38 52v-8l9 5v8z"/>',
+    '<path d="M49 42Q37 17 19 24q-7 6 8 14l15 11Q16 58 22 78q9 7 28-20Q69 88 82 73q4-9-24-24Q81 27 66 17q-7-2-17 25z"/><circle cx="50" cy="50" r="8"/>'
+  ];
+  const files = [["Решётка.spin",4,6.4],["Кольцо 04.spin",4,5.35],["Опора для колбы, версия 12.spin",3,5],["Лопасти 9rpm.mp4",9,null]].map(([name,rpm,plan],i)=>({
+    name, id:(i===3?"usb:":"lib:")+name, revision:"demo"+i, format:i===3?"video":"spin", source:i===3?"usb":"lib",
+    rpm, width:1280, height:800, frames:360, fps:rpm*6, rev_s:60/rpm, revs:1, plan_revs:plan, size:6231533-i*385164,
+    preview:i!==3, tolerance_pct:5, resin:i===3?null:{name:"OpenCAL"}, other_printer:i===2, warnings:[]
+  }));
+  window.__demoThumb = id => {
+    const i=files.findIndex(f=>f.id===decodeURIComponent(id));
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 100 100"><rect width="100" height="100" rx="5" fill="#26262e"/><g stroke="#e9e9ef" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'+shapes[Math.max(0,i)%4]+'</g></svg>';
+    return "data:image/svg+xml;base64,"+btoa(svg);
+  };
+  const setup=[1280,800,400,0,"cw_from_top",1];
+  const history=files.slice(0,3).map((f,i)=>({
+    n:14-i,id:f.id,file:f.name,revision:i===2?"old":f.revision,setup:setup.slice(),revs:i?5:6,rpm:i?f.rpm:3.8,delay_s:i?2:3,
+    time_s:(i?5:6)*60/(i?f.rpm:3.8),result:["ok","under",null][i],factor:[1.04,.93,1][i],resin_factor:1,
+    t:["2026-12-29 12:48","2026-12-27 21:15","2026-12-23 09:40"][i],manual_rpm:!i,plan_revs:f.plan_revs,resin:f.resin,frames_per_rev:360
+  })).reverse();
+  const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
+    settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,prints:14},motor_rpm:0,motor_angle:0,history,drops:0};
+  const profile={id:"lab-42",name:"Мастерская",projector:{hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
+  const wifi={ap:["ap","offline"].includes(window.__scenario), web:window.__scenario!=="offline", token:"demo",state:"idle"};
+  let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
+  function plan(f,b) {
+    const factor=b.factor??1, need=f.plan_revs*factor, revs=b.revs||Math.max(1,Math.round(need||5));
+    const r=f.rpm*revs/need, rpm=b.rpm||(need && Math.abs(r/f.rpm-1)<.2001?r:f.rpm);
+    return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
+      resin_factor:1, tolerance_pct:5, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
+      cadence_ok:true, other_printer:f.other_printer, max_rpm:10, revision:f.revision,setup:setup.slice(),frames_per_rev:360,display_hz:60};
+  }
+  function begin(f,b,progress=0) {
+    const p=plan(f,b);
+    start=performance.now()-p.time_s*1000*progress;
+    status.job={...p,id:f.id,file:f.name,delay_s:b.delay_s??3,manual_rpm:!!b.rpm,progress,left_s:p.time_s*(1-progress),turn:1};
+    status.motor_rpm=p.rpm;
+    status.state="print";
+    status.settings.last_id=f.id;
+  }
+  if(window.__scenario==="print") begin(files[0],{revs:6,rpm:4},.41);
+  function emit() {
+    const j=status.job;
+    if(j && status.state==="print") {
+      const t=(performance.now()-start)/1000;
+      j.progress=Math.min(1,t/j.time_s);
+      j.turn=Math.min(j.revs,1+Math.floor(j.progress*j.revs));
+      j.left_s=Math.max(0,j.time_s-t);
+      status.motor_angle=(t*j.rpm*6)%360;
+      if(j.progress===1) {
+        status.state="done";
+        status.motor_rpm=0;
+        history.push({...j,n:++status.settings.prints,result:null,t:"2026-12-29 14:36"});
+      }
+    }
+    source?.onmessage?.({data:JSON.stringify(status)});
+  }
+  window.EventSource=class {
+    constructor(){source=this;setTimeout(emit,1);this.timer=setInterval(emit,450);}
+    close(){clearInterval(this.timer); if(this===source) source=null;}
+  };
+  const json=(obj,code=200)=>new Response(JSON.stringify(obj),{status:code,headers:{"Content-Type":"application/json"}});
+  window.fetch=async (path,options={})=>{
+    if(options.signal?.aborted) throw new DOMException("Aborted","AbortError");
+    const {pathname,searchParams}=new URL(path,"https://demo.invalid");
+    if(pathname==="/api/wifi"){
+      if(options.method!=="POST") return json(wifi);
+      wifi.state="joining";
+      setTimeout(()=>wifi.state="connected",1200);
+      return json({},202);
+    }
+    const b=options.body ? JSON.parse(options.body) : {};
+    const file=files.find(f=>f.id===b.id);
+    switch(pathname) {
+      case "/api/files":
+        if(options.method!=="DELETE") return json(files);
+        { const i=files.findIndex(f=>f.id===searchParams.get("id")); if(i>=0) files.splice(i,1); }
+        break;
+      case "/api/history": return json({prints:history});
+      case "/api/printer":
+        if(!options.body) return json(profile);
+        Object.assign(profile,{name:b.name,motor:{direction:b.motor_dir,gear:b.motor_gear},
+          vial:{diameter_mm:b.vial_diameter_mm,wall_mm:b.vial_wall_mm,n_glass:b.vial_n}});
+        Object.assign(profile.projector,{contrast:b.contrast,irradiance_mw_cm2:b.irradiance_mw_cm2});
+        return json({ok:true,printer:profile});
+      case "/api/plan": return file?json(plan(file,b)):json({error:"Файл не найден"},404);
+      case "/api/revs": if(file) file.revs=b.revs; break;
+      case "/api/print": if(!file) return json({error:"Файл не найден"},404); begin(file,b);break;
+      case "/api/stop": Object.assign(status,{job:null,state:"idle",motor_rpm:0,optics:null}); break;
+      case "/api/result": history.at(-1).result=b.result;emit();return json({ok:true,factor_pct:0});
+      case "/api/motor": status.motor_rpm=b.on?b.rpm:0;break;
+      case "/api/settings": Object.assign(status.settings,b);break;
+      case "/api/fit":
+        if(b.action==="start") draft={...savedFit};
+        if(["preview","save"].includes(b.action)) Object.assign(draft,{left:b.left,right:b.right});
+        if(b.action==="save"){
+          if(draft.right-draft.left<128) return json({ok:false,code:"fit_range"});
+          savedFit={...draft};setup[2]=draft.right-draft.left;setup[3]=draft.left-Math.floor((draft.width-setup[2])/2);
+        }
+        if(["save","cancel"].includes(b.action)) draft=null;
+        status.fit=draft?"web":null;
+        emit();return json({ok:true,fit:draft});
+      default: return json({ok:false,error:"Недоступно в демонстрации"},404);
+    }
+    emit();
+    return json({ok:true,settings:status.settings});
+  };
+  // Drop input without reading a file. Show a clear message instead of uploading.
+  window.XMLHttpRequest=class {
+    constructor(){this.upload={};}
+    open(){}
+    send(){this.responseText='{"ok":false,"error":"Загрузка отключена в демонстрации"}';this.onload?.();}
+  };
+  document.addEventListener("click",event=>{
+    if(!event.target.closest("a")) return;
+    event.preventDefault();
+    window.alert("Ссылки отключены в демонстрации");
+  });
+})();

@@ -1,0 +1,231 @@
+// No network, USB, serial port or storage. The C++ program supplies every
+// LCD pixel. This object only plays the role of the other end of the cable.
+const demoFiles = [
+  ["Решётка.spin", 4, 6.4, 1],
+  ["Кольцо 04.spin", 4, 5.35, 0],
+  ["Опора для колбы, версия 12.spin", 3, 5, 0],
+  ["Лопасти 9rpm.mp4", 9, -1, 1],
+  ...Array.from({length: 12}, (_, i) => ["Образец " + String(5 + i).padStart(2, "0") + ".spin", 4, 4, 0])
+];
+function decode64(s) {
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+const encoder = new TextEncoder(), decoder = new TextDecoder();
+class VirtualBoard {
+  constructor(module, canvas, proposed, theme, english) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d", {alpha: false});
+    this.image = this.ctx.createImageData(320, 240);
+    const imports = {wasi_snapshot_preview1: {random_get: (p, len) => {
+      // Fixed seed for repeatable comparison. No secrets exist in this demo.
+      new Uint8Array(this.wasm.memory.buffer, p, len).fill(37);
+      return 0;
+    }}};
+    this.wasm = new WebAssembly.Instance(module, imports).exports;
+    this.wasm._initialize();
+    this.proposed = proposed;
+    this.english = english;
+    this.time = this.ping = this.page = 0;
+    this.left = 440;
+    this.right = 840;
+    this.exposure = 100;
+    this.outputs = [];
+    this.log = [
+      {n: 14, id: 0, date:"29.12", rpm:3.8, turns:6, pct:104, delay:3, verdict:2},
+      {n: 13, id: 1, date:"27.12", rpm:4, turns:5, pct:93, delay:2, verdict:1},
+      {n: 12, id: 2, date:"23.12", rpm:3, turns:5, pct:100, delay:3, verdict:0, reason:1}
+    ];
+    this.wasm.init(theme === "light", english);
+    this.wasm.radio(0);
+    this.send("URL http://192.168.1.42");
+    this.send("NET Workshop");
+    this.send("HOST spinprinter.local");
+    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2");
+    this.advance(3600);
+  }
+  send(line) {
+    const bytes = encoder.encode(line);
+    if (bytes.length >= 384) throw new RangeError("Serial input overflow");
+    const buffer = new Uint8Array(this.wasm.memory.buffer, this.wasm.input(), 384);
+    buffer.set(bytes);
+    buffer[bytes.length] = 0;
+    this.wasm.receive();
+  }
+  drain() {
+    for (let i = 0; i < 80; i++) {
+      const p = this.wasm.readLine();
+      if (!p) return;
+      const buffer = new Uint8Array(this.wasm.memory.buffer, p, 256);
+      const line = decoder.decode(buffer.subarray(0, buffer.indexOf(0)));
+      if (line.startsWith("EV ")) {
+        this.outputs.push(line.split(" ").slice(1, 3).join(" "));
+        if (this.outputs.length > 32) this.outputs.shift();
+        this.onEvent(line.slice(3).split(" "));
+      }
+    }
+    throw new Error("Too many serial replies");
+  }
+  files(offset, recent, paged) {
+    this.page++;
+    this.records = recent ? this.log.slice(0, 8) : null;
+    this.rows = recent ? this.records.map(item => item.id)
+      : demoFiles.map((_, i) => i).slice(offset, offset + (paged ? 12 : 32));
+    const total = recent ? this.records.length : demoFiles.length;
+    const suffix = paged ? " " + offset + " " + this.page + " " + Number(recent) : "";
+    this.send("FL BEGIN " + this.rows.length + " 0 3 5 1 " + total + suffix);
+    this.rows.forEach((id, i) => {
+      const [name, rpm, plan, usb] = demoFiles[id];
+      if (recent) {
+        const h = this.records[i];
+        this.send(["FL REC", i, h.n, h.date, h.verdict, h.turns, h.rpm, h.pct, h.delay,
+          (60 * h.turns / h.rpm).toFixed(1), h.reason || 0].join(" "));
+        if (h.reason) { this.send("FL " + i + " 0 0 -1 -1 0 0 " + name); return; }
+      }
+      this.send(["FL", i, rpm, usb, plan, 4, (60 / rpm).toFixed(3), 1, name].join(" "));
+      this.send("FL SPEED " + i + " 10.0000");
+    });
+    this.send("FL EXPOSURE " + this.exposure);
+    this.send(paged ? "FL END " + this.page : "FL END");
+  }
+  shape() {
+    this.send("SHAPE BEGIN 56 56");
+    for (let y = 0; y < 56; y += 8) {
+      let bits = "";
+      for (let j = y; j < y + 8; j++) {
+        const bar = ((j - 5) % 14 < 4 || j > 46);
+        bits += j < 5 || j >= 51 ? "00000000000000" : bar ? "07FFFFFFFFFFE0" : "07801E007801E0";
+      }
+      this.send("SHAPE " + y + " " + bits);
+    }
+    this.send("SHAPE END");
+  }
+  start(id = 0, turns = 6, pct = 100, delay = 3, speed = 4, skip = 0) {
+    const [name, nominal, plan] = demoFiles[id];
+    let rpm = Number(speed);
+    if (!rpm || !Number.isFinite(rpm)) {
+      const calculated = nominal * turns / (plan * pct / 100);
+      rpm = Math.abs(calculated / nominal - 1) <= .2001 ? calculated : nominal;
+    }
+    const duration = 60 * turns / rpm;
+    this.job = {id, turns, pct, delay, rpm, duration, at: this.time - skip * duration * 1000};
+    if (name.endsWith(".spin")) this.shape();
+    else this.send("SHAPE -");
+    this.send("FILE " + name);
+    this.send(["TURNS", turns, duration.toFixed(2), pct, delay, 360, rpm.toFixed(4)].join(" "));
+    this.send("RPM " + rpm.toFixed(4));
+    this.send("SPIN 1");
+    this.send("STATE PRINT");
+    this.nextData = 0;
+    if (skip) this.job.at -= delay * 1000;
+  }
+  tickJob() {
+    const j = this.job;
+    if (!j || this.nextData > this.time) return;
+    this.nextData = this.time + 300;
+    const elapsed = (this.time - j.at) / 1000 - j.delay;
+    if (elapsed < 0) this.send("WAIT " + Math.ceil(-elapsed) + " dark");
+    else if (elapsed < j.duration) {
+      const ratio = elapsed / j.duration;
+      this.send(["PROG", (ratio * 100).toFixed(1), Math.ceil(j.duration - elapsed),
+        Math.floor(ratio * j.turns) + 1].join(" "));
+    } else {
+      this.send("PROG 100 0");
+      this.send("SPIN 0");
+      this.send("STATE DONE");
+      this.log.unshift({...j, n:this.log[0].n + 1, date:"29.12", verdict:0});
+      this.job = null;
+    }
+  }
+  onEvent([command, ...args]) {
+    const [verb, p] = args;
+    switch (command) {
+      case "LIST": this.files(Number(verb || 0), false, verb !== undefined); break;
+      case "RECENT": this.files(0, true, true); break;
+      case "RUN":
+        if (Number(verb) === this.page)
+          this.start(this.rows[Number(p)], +args[2], +args[3], +args[4], args[5]);
+        break;
+      case "PRINT": case "PRINT_JOB": case "PRINT_RPM":
+        this.start(this.rows[Number(verb)], +p, 100 + (+args[2]), +args[3], args[4] || "auto");
+        break;
+      case "GO": this.start(); break;
+      case "NO": this.send("ASK END"); break;
+      case "STOP": this.job = null; this.send("SPIN 0"); this.send("STATE IDLE"); break;
+      case "RESULT": this.log[0].verdict = {ok:2, under:1, over:3}[verb]; break;
+      case "EXPOSURE":
+        if (verb === "SET") this.exposure = +p;
+        this.send("EXPOSURE " + (verb === "SET" ? "SAVED " : "") + this.exposure);
+        break;
+      case "FIT":
+        if (verb === "START") this.send("FIT 1280 " + this.left + " " + this.right);
+        if (verb === "CANCEL") this.send("FIT END");
+        if (verb === "SAVE") {
+          if (+args[2] - +p < 128) this.send("FIT RANGE");
+          else {this.left = +p; this.right = +args[2]; this.send("FIT SAVED");}
+        }
+        break;
+      case "OPTICS": this.send(verb === "START" ? "OPTICS START " + p : "OPTICS END"); break;
+      case "WIFI":
+        if (verb === "SCAN") {
+          ["BEGIN", "AP 0 95 1 1 Workshop", "AP 1 75 1 0 Studio", "AP 2 58 0 0 Guest", "END"]
+            .forEach(item => this.send("WIFI " + item));
+        } else this.send("WIFI OK 192.168.1.42");
+        break;
+      case "UPDCHECK": this.send("UPD NONE"); break;
+      case "REBOOT": case "POWEROFF": this.send(this.english ? "MSG Simulation" : "MSG Демонстрация"); break;
+    }
+  }
+  key(k) {
+    this.wasm.press(k);
+    this.drain();
+  }
+  advance(ms) {
+    do {
+      const step = Math.min(42, ms);
+      this.time += step;
+      if (this.time >= this.ping) { this.send("PING"); this.ping = this.time + 1000; }
+      this.tickJob();
+      this.ptr = this.wasm.frame(step);
+      this.drain();
+      ms -= step;
+    } while (ms > 0);
+  }
+  paint() {
+    const fb = new Uint16Array(this.wasm.memory.buffer, this.ptr, 320 * 240);
+    const out = this.image.data;
+    for (let i = 0, j = 0; i < fb.length; i++) {
+      const p = fb[i];
+      out[j++] = ((p >> 11) << 3) | (p >> 13);
+      out[j++] = ((p >> 5 & 63) << 2) | (p >> 9 & 3);
+      out[j++] = ((p & 31) << 3) | (p >> 2 & 7);
+      out[j++] = 255;
+    }
+    this.ctx.putImageData(this.image, 0, 0);
+  }
+  scene(name) {
+    const paths = {files:"o", setup:"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
+      calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
+      connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", history:this.proposed?"dddo":"o",
+      record:this.proposed?"dddoo":"oo", input:"ddoddo"};
+    if (name === "ap") {this.wasm.radio(1); this.send("URL http://127.0.0.1");}
+    for (const action of paths[name] || "") {
+      this.key({o:3, d:2, u:1, b:4}[action]);
+      this.advance(360);
+    }
+    if (["print","detail","done"].includes(name)) {
+      this.start(0, 6, 100, 3, 4, name === "done" ? 1 : .41);
+      this.advance(850);
+      if (name === "detail") this.key(3);
+    }
+    if (name === "ask") {
+      this.shape(); this.send("ASK 6 90 Решётка.spin");
+      this.send(this.english ? "ASKW Sliced for a different printer" : "ASKW Файл для другого принтера");
+    }
+    if (name === "warmup") {
+      this.start(); this.job = null; this.send("WAIT 124 warm");
+    }
+    if (name === "error") this.send(this.english ? "STATE ERROR Projector disconnected" : "STATE ERROR Нет сигнала HDMI. Проверь подключение проектора.");
+    this.advance(700);
+    this.paint();
+  }
+}
