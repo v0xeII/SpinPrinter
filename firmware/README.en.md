@@ -13,9 +13,8 @@ the pin assignments and motor defaults.
 
 The board opens the main menu at startup. The top bar shows the Raspberry Pi connection,
 projector HDMI status and rotation speed. **Connect** displays a QR code for the printer page.
-**Wi-Fi ESP32** lists up to 16 networks on 2.4 GHz even without the Pi.
-**Wi-Fi Pi** configures the Pi separately via NetworkManager. The password field masks
-printable ASCII input.
+Under **Wi-Fi**, select one 2.4 GHz network for both boards. The ESP32 scans even when the Pi
+is offline. The password field masks printable ASCII input.
 
 [Screens in English](screens/screens_320x240_en.png) · [In Russian](screens/screens_320x240.png) · [Light theme](screens/screens_320x240_light.png)
 
@@ -50,7 +49,7 @@ for review. Starting the job still requires confirmation.
 
 - **Motor**. Test rotation, speed, direction, acceleration, microsteps, steps per turn, gear
   ratio, a single-turn test and angle reset.
-- **Projector**. Calibration and the exposure default.
+- **Projector**. Focus, vial fitting, collimation, vial runout and default exposure.
 - **Display & input**. Theme, language, encoder direction and double click.
 - **Sound**. Volume and button clicks for the optional buzzer.
 - **System**. Firmware version, board pinout, Raspberry Pi status, available storage, print
@@ -58,26 +57,24 @@ for review. Starting the job still requires confirmation.
 
 ### Projector
 
-**Settings → Projector → Calibration** offers five visual checks. Use a projection screen
-or an empty vial without resin.
+Open **Settings → Projector**. Use a projection screen or an empty vial without resin.
 
 1. **Focus**. The grid contains horizontal and vertical lines of different widths.
    Check how clearly the fine lines resolve at the centre and edges.
-2. **Fit to vial**. Align the two bright lines with the vial edges. **Save** writes the width
-   and offset to the profile. Up to three previous alignments for that resolution are
-   available. **Back** closes fitting without saving.
-3. **Centering**. Check whether the vertical line matches the vial's rotation axis. The line
-   falls midway between the saved bounds. The cross mark indicates half the frame height.
-4. **Collimation**. Compare the width and height of the marked frame in two planes. Move
+2. **Fit to vial**. Align the left and right lines with the edges of the vial and choose
+   **Save**. The controller calculates the width and midpoint. **Recall** offers up to three
+   previous alignments for that resolution. **Back** closes fitting without saving.
+3. **Collimation**. Compare the width and height of the marked frame in two planes. Move
    the screen along the beam while keeping the screen angle and projector scale unchanged.
-5. **Vial runout**. Two fixed lines show the saved bounds. Select **One turn** and watch
+4. **Vial runout**. Two fixed lines show the saved bounds. Select **One turn** and watch
    whether the vial edges move relative to the lines. The board uses the configured motor
    speed, capped at 4 rpm. **Stop** or **Back** stops the motor during rotation. You can
    repeat the turn once the vial has stopped.
 
 **Back** blanks the target on exit. The target times out after 300 seconds. Printing is
-unavailable during a check. The web page offers vial fitting and shows which check is active
-on the printer.
+unavailable during a check. The **Projector** tab of the web panel includes fitting, exposure,
+warm-up, irradiance, contrast and vial properties. **Save profile** applies only the edits to
+optics and the vial. The printer name and rotation direction are saved separately in **Settings**.
 
 Under **Settings → Projector → Exposure**, use the rotary encoder to set 30–300% of the planned
 exposure. The Raspberry Pi stores this default for future jobs. For example, a 40-second plan
@@ -267,8 +264,19 @@ SpinSlicer placement for odd widths.
 
 ### Wi-Fi
 
-The ESP32 supports open and WPA2/WPA3 Personal networks. Use a trusted network.
+The ESP32 supports open and WPA2/WPA3 Personal networks.
 Once it gets an IP, it saves the profile in NVS without additional encryption. A failed attempt restores the last working profile.
+
+Open **Connect → Wi-Fi** on the printer, choose a 2.4 GHz network and enter the password once.
+After the ESP32 gets an IP address, it asks the Pi to find the same network. The ESP32 sends
+the key over USB only if the name and security mode match and the Pi is not already connected.
+The Pi saves the profile after getting an IP. Use a trusted network because the printer page
+has no password.
+
+The Pi needs Wi-Fi, NetworkManager and printer service 0.8.12 or later. If the service starts
+later, the ESP32 waits for it. To retry after an error or ESP32 restart, select the active
+network on the screen. The ESP32 can reuse the saved key. For SSH, enable the SSH server on
+the Pi and use the Pi address under **Connect**.
 
 When both boards are offline, open **Connect** and scan the QR code to join the printer's
 `Spin-…` access point. Stay on that network even if your phone warns that it has no internet.
@@ -281,9 +289,9 @@ Choose **Connect to Wi-Fi** on the printer page to join your home network. Once 
 connects, the access point shuts down. Rejoin your home network on the phone and scan the
 new code under **Connect**.
 
-**Settings → System → Share Wi-Fi with Pi** asks for confirmation, then sends the key over USB
-only if the Pi sees the same SSID and security mode. The Pi needs Wi-Fi, NetworkManager and
-service 0.8.12 or later. For SSH, use the Pi address under **System → Network** with SSH enabled on the Pi.
+Setup through the access point page connects the ESP32 only. To connect both boards,
+select the same network under **Connect → Wi-Fi** on the printer screen.
+
 **System → Check for updates** installs both components without SSH if the Pi has internet access.
 An installed 0.8.12 or 0.8.13 service can also be [updated offline via microSD](../docs/OFFLINE_UPDATE.ru.md).
 
@@ -297,11 +305,11 @@ In access point mode the ESP32 serves the page and handles `/api/wifi` locally.
 It forwards the other API requests over USB. After editing `controller/web/index.html`,
 run `python firmware/tools/embed_web.py` from the project root and rebuild the firmware.
 
-Both **Wi-Fi Pi** and **Share Wi-Fi with Pi** use these commands.
+The ESP32 checks the selected network on the Pi via USB.
 
 | Direction | Command | Meaning |
 |---|---|---|
-| ESP → Pi | `EV WIFI SCAN` | Request nearby networks from the Pi. |
+| ESP → Pi | `EV WIFI SCAN [ssid_hex]` | With `wscan=1` in `SYS`, the ESP32 sends the hex-encoded UTF-8 network name to search the entire scan. Without a name, the Pi returns up to 16 networks. |
 | Pi → ESP | `WIFI BEGIN` · `WIFI AP i signal mode active ssid` · `WIFI END` | Signal in percent. Mode 0 is open, 1 WPA Personal, 2 unsupported and 3 SAE. |
 | ESP → Pi | `EV WIFI JOIN i hex` | Index from the last scan. Hex-encoded password or `-` for open networks. This message is sensitive and excluded from logs. |
 | Pi → ESP | `WIFI OK ip` · `WIFI ERROR code` | New IPv4 address or failure code. The Pi refreshes `URL` and `NET` on success. |
