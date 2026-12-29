@@ -615,6 +615,59 @@ class Api(Tmp):
                 web.receive(f"WEB 9 {seq} -")
         self.assertEqual(json.loads(reply.split(b"\r\n\r\n", 1)[1]), self.pr.profile())
 
+    def test_suggest_turns_at_manual_speed_is_preview_only(self):
+        make_spin(self.pr.lib.lib_path("sample.spin"))
+        body = {"id": self.pr.lib.list()[0]["id"], "factor": 1.0, "rpm": 1.8}
+        code, plan, _ = self.req("POST", "/api/plan", body)
+        self.assertEqual((code, plan["revs"], plan["rpm"]), (200, 6, 1.8))
+        self.assertEqual(self.req("POST", "/api/plan", dict(body, factor=1.1))[1]["revs"], 7)
+        self.assertEqual(self.req("POST", "/api/plan", dict(body, revs=4))[1]["revs"], 4)
+        self.assertFalse(self.req("POST", "/api/print", body)[1].get("ok"))
+        self.assertEqual(self.pr.state, "idle")
+        self.assertFalse(self.pr.proj.sent)
+
+    def test_esp_early_reply_survives_late_post_body(self):
+        # A handler can reject the headers while ESP is still buffering the body.
+        # The reverse stream must finish even when the write side is closed.
+        header = b"POST /api/printer HTTP/1.1\r\nHost: 192.0.2.1\r\nContent-Length: 2\r\n\r\n"
+        response = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 160\r\nConnection: close\r\n\r\n" + b"x" * 160
+        outgoing, returned = queue.Queue(), threading.Event()
+
+        def reject(sock, *_):
+            with sock:
+                body = bytearray()
+                while len(body) < len(header):
+                    part = sock.recv(len(header) - len(body))
+                    if not part:
+                        return
+                    body.extend(part)
+                if body == header:
+                    sock.sendall(response)
+            returned.set()
+
+        web = server.PrinterWeb(lambda msg: outgoing.put(msg) or True, reject)
+        self.addCleanup(web.reset)
+        web.receive("WEB 7 1 " + header.hex())
+        self.assertTrue(returned.wait(2))
+        ack, first = sorted(outgoing.get(timeout=2) for _ in range(2))
+        self.assertEqual(ack, "WEB 7 1 -")
+        self.assertTrue(first.startswith("WEB 7 1 "))
+        chunks = bytearray.fromhex(first.split()[-1])
+        client = web.clients[7]
+        web.receive("WEB 7 2 7b7d")
+        client.closed.wait(.1)
+        web.receive("WEB 7 1 -")
+        while True:
+            msg = outgoing.get(timeout=2)
+            if msg == "WEB 7 0 -":
+                break
+            _, _, seq, chunk = msg.split()
+            if chunk != "-":
+                chunks.extend(bytes.fromhex(chunk))
+                web.receive(f"WEB 7 {seq} -")
+        self.assertEqual(chunks, response)
+        self.assertNotIn(7, web.clients)
+
     @mock.patch.object(server, "free_gb", new=lambda _: 10.0)
     def test_board_http_link(self):
         self.board_web()

@@ -38,8 +38,15 @@ Out* out_drm_open(int w, int h, const char* card) { return NULL; }
 int64_t now_ns(void) { return 1000000000; }
 
 static uint32_t pixels[2];
-static int flips;
-static uint32_t* get_buf(Out* o) { return pixels; }
+static int flips, stop_on_fill;
+static uint32_t* get_buf(Out* o) {
+  if (stop_on_fill) {
+    stop_on_fill = 0;
+    char stop[] = "STOP";
+    command(stop);
+  }
+  return pixels;
+}
 static int dark(Out* o, int64_t* shown) {
   assert(S.mode == M_BLACK && !pixels[0] && !pixels[1]);
   *shown = now_ns() + 16666667;
@@ -90,8 +97,15 @@ int main(void) {
   S.fr = calloc(1, sizeof *S.fr);
   S.fr->w = 2; S.fr->h = 1;
   assert(!frame_add(S.fr, sample));
+  S.m = (Model){.have=1, .dir=1, .rate=0, .rx=now_ns(), .t=now_ns()};
+  char arm[] = "ARM 1";
+  command(arm);
+  assert(S.mode == M_BLACK);  // a fresh position from a stationary motor cannot start exposure
   expect_dark(0);
   expect_dark(1);
+  lut[sample[0]] = lut[sample[1]] = 0xffffffff;
+  stop_on_fill = 1;
+  expect_dark(-1);  // STOP received during unpacking must cancel the pending bright flip
   S.fr->len[0] = 0;  // failed decompression must abort the run
   expect_dark(-1);
   frames_free(S.fr);
