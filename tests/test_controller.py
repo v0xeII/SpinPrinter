@@ -779,6 +779,53 @@ class Api(Tmp):
         self.assertEqual(plan["revs"], 5)
         self.assertEqual(plan["warnings"], ["thin wall"])
 
+    def test_panel_reduces_events_and_preserves_full_http_api(self):
+        make_spin(os.path.join(self.usb, "куб.spin"))
+        f = self.req("GET", "/api/files")[1][0]
+        short = self.req("GET", "/api/files?view=panel")[1][0]
+        self.assertIn("plan", f)
+        self.assertNotIn("plan", short)
+        self.assertEqual(short["id"], f["id"])
+        plan = self.req("POST", "/api/plan", {"id": short["id"]})[1]
+        self.assertEqual(short["suggested"], {"rpm": plan["rpm"], "time_s": plan["time_s"]})
+        self.assertIsNone(self.pr.start(f["id"], revs=1))
+        self.assertEqual(job_over(self.pr), "done")
+        entry = self.pr.history[-1]
+        self.pr.history = [dict(entry, n=n) for n in range(1, 21)]
+        records = self.req("GET", "/api/history?view=panel")[1]["prints"]
+        self.assertEqual(len(records), 20)
+        self.assertNotIn("plan", records[0])
+        self.assertEqual(records[0]["setup"], self.pr.job_setup())
+        full = self.req("GET", "/api/state")[1]
+        self.assertEqual(len(full["history"]), 8)
+        client = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=5)
+        self.addCleanup(client.close)
+        client.request("GET", "/api/events?view=panel")
+        with client.getresponse() as events:
+            line = events.readline()
+            self.assertTrue(line.startswith(b"data: "))
+            live = json.loads(line[6:])
+        self.assertEqual(live["history"], [{"n": 20, "file": "куб.spin", "result": None}])
+        self.assertEqual(live["state"], full["state"])
+        self.assertLess(len(line), 800)
+        self.assertLess(len(line)*5, len(json.dumps(full, ensure_ascii=False).encode()))
+
+    def test_web_compression_explicit_opt_in(self):
+        import gzip
+
+        page = self.req("GET", "/", raw=True)[1]
+        for accept, compressed in [("br, gzip, deflate", True), ("gzip;q=0", False), ("", False)]:
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=5)
+            self.addCleanup(c.close)
+            c.request("GET", "/", headers={"Accept-Encoding": accept})
+            with c.getresponse() as r:
+                body = r.read()
+                self.assertEqual(int(r.getheader("Content-Length")), len(body))
+                self.assertEqual(r.getheader("Content-Encoding"), "gzip" if compressed else None)
+                if compressed:
+                    self.assertLess(len(body), len(page)//2)
+                self.assertEqual(gzip.decompress(body) if compressed else body, page)
+
     def test_preview_video_turns_matches_saved_override_without_writing(self):
         wb(os.path.join(self.usb, "tagged.mp4"), VIDEO)
         f = self.pr.lib.list()[0]  # 120 frames, two turns in the original MP4 tag

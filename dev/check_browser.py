@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Exercise the actual HTTP service and offline C++ UI in a local Chromium.
+
+Optional developer test, requires Playwright and its Chromium binary.
+The HTTP listener binds only to loopback. Motors, files, screens, projector,
+clock and network on the printer are never touched.
+"""
+import argparse
+import contextlib
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from test_controller import make_printer, make_spin, server, spin_meta  # noqa: E402
+
+
+@contextlib.contextmanager
+def local_printer():
+    with tempfile.TemporaryDirectory() as tmp:
+        printer, usb = make_printer(tmp, printer_name="Workshop")
+        make_spin(Path(usb) / "Решётка O'Neil.spin", spin_meta(printer={"profile_id": printer.settings["printer_id"]}))
+        make_spin(Path(printer.lib.lib_path("О'Брайен.spin")), spin_meta(name="O'Brien"))
+        app = server.App()
+        app.lib, app.printer, app.proj = printer.lib, printer, printer.proj
+
+        class Handler(server.Handler):
+            pass
+
+        Handler.app = app
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+            task = threading.Thread(target=httpd.serve_forever, daemon=True)
+            task.start()
+            try:
+                yield f"http://127.0.0.1:{httpd.server_port}/", printer
+            finally:
+                httpd.shutdown()
+                task.join()
+                if printer.fit_tmp is not None:
+                    printer.fit_tmp.cleanup()
+
+
+def viewport(page, w=1260, h=840):
+    page.set_viewport_size({"width": w, "height": h})
+
+
+def no_scroll(frame, scenario):
+    width, content = frame.evaluate("() => [innerWidth,document.documentElement.scrollWidth]")
+    assert width >= content, (scenario, width, content)
+
+
+def verify_web(page, url, pr):
+    page.goto(url)
+    loc = page.locator
+    expect(loc("#printer")).to_be_visible()
+    expect(loc("#files .go")).to_have_count(2)
+    assert page.evaluate("document.querySelectorAll('template#mascot').length===1")
+    assert page.evaluate("document.querySelectorAll('[data-i]').length===Array.from(document.querySelectorAll('[data-i]')).filter(e=>e.textContent && !e.textContent.includes('undefined')).length")
+    loc("#query").fill("решёт")
+    expect(loc("#files .go")).to_have_count(1)
+    loc("#query").fill("пусто")
+    expect(loc("[data-clear]")).to_be_visible()
+    loc("[data-clear]").click()
+    loc("#source").select_option("lib")
+    expect(loc("#files .go")).to_have_count(1)
+    loc("#files .go").click()
+    expect(loc("#shName")).to_have_text("О_Брайен.spin")  # local upload normalizes the apostrophe
+    expect(loc("#shGo")).to_be_enabled()
+    page.keyboard.press("Escape")
+    expect(loc("#sheet")).to_be_hidden()
+    assert page.evaluate("document.activeElement.classList.contains('go')")
+    loc("#source").select_option("")
+    loc("#files .go").filter(has_text="Решётка").click()
+    expect(loc("#shGo")).to_be_enabled()
+    # The printer does not start on preview, even while the speed is edited.
+    loc("#shRpm").fill("4")
+    expect(loc("#shSum")).to_contain_text("Предел")
+    expect(loc("#shGo")).to_be_disabled()
+    loc("#shRpm").fill("1.8")
+    loc("#shTurns").fill("4")
+    expect(loc("#shGo")).to_be_enabled()
+    assert pr.state == "idle"
+    loc("#autoTurns").click()
+    expect(loc("#shGo")).to_be_enabled()
+    expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "true")
+    loc("#shRpm").fill("1.8")
+    loc("#shTurns").fill("4")
+    loc("#delay").fill("")
+    expect(loc("#shGo")).to_be_disabled()
+    loc("#delay").fill("0")
+    expect(loc("#shGo")).to_be_enabled()
+    pr.settings["offset_px"] += 1
+    loc("#shGo").click()
+    expect(loc("#shSum")).to_contain_text("изменились")
+    expect(loc("#shGo")).to_be_disabled()
+    assert pr.state == "idle" and not pr.history
+    loc("#shBack").click()
+    loc("#files .go").filter(has_text="Решётка").click()
+    expect(loc("#shGo")).to_be_enabled()
+    loc("#shRpm").fill("1.8")
+    loc("#shTurns").fill("4")
+    expect(loc("#shGo")).to_be_enabled()
+    loc("#shGo").click()
+    expect(loc("#state")).to_have_text("Печать завершена", timeout=14000)
+    assert len(pr.history) == 1 and pr.history[0]["rpm"] == 1.8 and pr.history[0]["revs"] == 4
+    loc('[data-result="ok"]').click()
+    expect(loc('[data-result="ok"]')).to_have_count(0)
+    assert pr.history[0]["result"] == "ok"
+    loc('[data-tab="log"]').click()
+    loc("#hist button").first.click()
+    expect(loc("#shGo")).to_be_enabled()
+    expect(loc("#shRpm")).to_have_value("1.8")
+    expect(loc("#shTurns")).to_have_value("4")
+    expect(loc("#fromLog")).to_contain_text("#1")
+    assert len(pr.history) == 1 and pr.state == "done"
+    loc("#shBack").click()
+    loc('[data-tab="projector"]').click()
+    loc("#expN").fill("110")
+    loc("#expN").press("Tab")
+    page.wait_for_function("() => S.settings.factor===1.1")
+    assert pr.settings["factor"] == 1.1
+    loc("#fitStart").click()
+    expect(loc("#fitEditor")).to_be_visible()
+    loc("#fitLeft").press("ArrowLeft")
+    loc("#fitRight").press("ArrowRight")
+    loc("#fitSave").click()
+    expect(loc("#fitEditor")).to_be_hidden()
+    assert pr.settings["calibrated"] and not pr.fit_owner
+    loc('[data-tab="settings"]').click()
+    loc("#pName").fill("Мастерская")
+    loc("#pSave").click()
+    expect(loc("#context")).to_have_text("Мастерская")
+    loc('[data-tab="log"]').click()
+    loc("#hist button").first.click()
+    expect(loc("#shSum")).to_contain_text("изменились")
+    expect(loc("#shGo")).to_be_disabled()
+    loc("#shBack").click()
+    for lang in ("ru", "en"):
+        if page.evaluate("document.documentElement.lang") != lang:
+            loc("#lang").click()
+        for tab in ("settings", "projector", "log", "library"):
+            loc("[data-tab="+tab+"]").click()
+            for width in (320, 375, 414, 544, 553, 705, 861, 1024, 1440):
+                viewport(page, width)
+                no_scroll(page, tab+" "+lang)
+        loc("#theme").click()
+        loc("#files .go").first.click()
+        expect(loc("#shGo")).to_be_enabled()
+        for width in (320, 375, 768, 1024):
+            viewport(page, width, 610)
+            no_scroll(page, "dialog "+lang)
+            assert page.evaluate("document.querySelector('.box').scrollWidth<=document.querySelector('.box').clientWidth")
+        loc("#shBack").click()
+    assert len(pr.history)==1
+    print("Web: plans, starts, feedback, restore, calibration, stale data and RU/EN widths OK")
+    print("Test stream size:", len(json.dumps(pr.panel_status(), separators=(",", ":"), ensure_ascii=False).encode()))
+    viewport(page)
+
+
+def verify_comparison(page, path):
+    page.goto(path.resolve().as_uri())
+    loc = page.locator
+    expect(loc("#warning")).to_be_empty()
+    page.keyboard.press("Enter")
+    assert page.evaluate("boards.every(b=>b.outputs.at(-1).startsWith('LIST'))")
+    loc("#reset").click()
+    loc(".future canvas").hover()
+    page.mouse.wheel(0, 100)
+    page.wait_for_function("() => boards.every(b=>b.rotation===20)")
+    loc("#link button[data-value=one]").click()
+    loc("#reset").click()
+    loc(".future .knob").click()
+    assert page.evaluate("!boards[0].outputs.length && boards[1].outputs.at(-1)==='LIST 0'")
+    loc("#link button[data-value=both]").click()
+    count = page.evaluate("""() => {
+      for (const [mode, en] of [['dark',false],['light',true]]) {
+        theme=mode;english=en;
+        for (const name of Object.keys(screens)) {
+          sceneName=name;
+          refresh();
+          for (const b of boards) {
+            let contrast=false;
+            for (let i=0;i<b.image.data.length;i+=4) if (b.image.data[i] > 170) {contrast=true;break;}
+            if (!contrast) throw Error("Blank frame in "+name);
+          }
+        }
+      }
+      theme='dark'; english=false;sceneName='home';refresh();
+      return Object.keys(screens).length;
+    }""")
+    for w in (320, 360, 375, 420, 721, 850, 1024, 1440):
+        viewport(page, w)
+        no_scroll(page, "compare")
+    viewport(page)
+    loc("#webTab").click()
+    for version in ("base", "next"):
+        loc(f'#webVersions [data-value="{version}"]').click()
+        for state in ("ready", "print", "ap", "offline"):
+            loc("#webState").select_option(state)
+            frame = page.frames[-1]
+            frame.wait_for_function("v=>window.__scenario===v && typeof wifi!=='undefined' && !!wifi", arg=state)
+            if state != "offline":
+                expect(frame.locator("#printer")).to_be_visible()
+            assert frame.locator("#wifi").is_visible() == (state in ("ap", "offline"))
+            assert frame.locator("#printer").is_visible() == (state != "offline")
+            if state == "offline":
+                frame.locator("#wifiToggle").click()
+                expect(frame.locator("#wifiForm")).to_be_visible()
+                frame.locator("#ssid").fill("Workshop")
+                frame.locator("#wifiMode").select_option("0")
+                expect(frame.locator("#wifiKey")).to_be_disabled()
+                frame.locator("#wifiJoin").click()
+                expect(frame.locator("#wifiTitle")).to_contain_text("подключ")
+    print(f"Compare: {count} scenes on each board, both themes, controls, Wi-Fi AP and web modes OK")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare", type=Path, help="Also test an offline Compare.html file")
+    args = parser.parse_args()
+    errors = []
+    with sync_playwright() as pw, local_printer() as (url, pr):
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page(locale="ru-RU", color_scheme="dark", viewport={"width":1260,"height":840})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("request", lambda r: errors.append(r.url[:100]) if urlparse(r.url).scheme in
+                    ("http", "https") and not r.url.startswith(url) else None)
+            page.set_default_timeout(6500)
+            verify_web(page, url, pr)
+            if args.compare:
+                verify_comparison(page, args.compare)
+        finally:
+            browser.close()
+        assert not errors, errors
+
+
+if __name__ == "__main__":
+    main()

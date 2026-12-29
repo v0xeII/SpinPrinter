@@ -16,6 +16,7 @@ Only needs: python3, python3-serial, ffmpeg (ffprobe), the projector player (or 
 """
 import argparse
 import glob
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -1810,6 +1811,52 @@ class Printer:
             d["job"].update(turn=j.get("turn", 0), left_s=j.get("left_s", j["time_s"]),
                             progress=j.get("progress", 0.0))
         return d
+
+    @staticmethod
+    def _fields(obj, keys):
+        return {key: obj[key] for key in keys if key in obj}
+
+    def panel_status(self):
+        """Small event for the browser. The ESP link acknowledges every 64 bytes.
+        Keep full history, slicer metadata and calibration off the live stream.
+        """
+        state = self.status()
+        d = self._fields(state, ("state", "msg", "esp", "esp_version", "projector", "hdmi", "warmup_left_s",
+                                 "wait", "motor_rpm", "drops", "fit", "optics", "version", "engine"))
+        d["settings"] = self._fields(state["settings"], ("last_id", "delay_s", "factor", "warmup_min", "default_revs"))
+        if state.get("job") and d["state"] in ("wait", "print"):
+            d["job"] = self._fields(state["job"], ("file", "rpm", "revs", "turn", "left_s", "progress"))
+        req = state.get("request")
+        if req and req.get("state") == "waiting_confirm":
+            d["request"] = self._fields(req, ("state", "name"))
+        for key in ("firmware", "update"):
+            d[key] = {"state": state[key]["state"]}
+        d["history"] = [self._fields(h, ("n", "file", "result")) for h in state["history"][-1:]]
+        return d
+
+    def panel_files(self):
+        files = []
+        for f in self.annotate(self.lib.list()):
+            item = self._fields(f, ("id", "name", "title", "format", "source", "rpm", "frames", "rev_s", "revs",
+                                    "fps", "width", "height", "plan_revs", "tolerance_pct", "warnings", "error",
+                                    "size", "preview", "revision", "other_printer", "reversed"))
+            if f.get("resin"):
+                item["resin"] = self._fields(f["resin"], ("name",))
+            if f.get("rpm") and not f.get("error"):
+                plan = self.plan_for(f)
+                item["suggested"] = self._fields(plan, ("rpm", "time_s"))
+            files.append(item)
+        return files
+
+    def panel_history(self):
+        records = []
+        for entry in self.history:
+            record = self._fields(entry, ("n", "t", "id", "file", "revision", "setup", "rpm", "revs", "time_s",
+                                          "delay_s", "factor", "resin_factor", "manual_rpm", "result"))
+            if isinstance(entry.get("resin"), dict):
+                record["resin"] = self._fields(entry["resin"], ("name",))
+            records.append(record)
+        return records
 
     # ---- control
     STALE_FILE = "Файл изменился. Открой его заново."
@@ -3794,14 +3841,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         super().end_headers()
 
-    def _json(self, obj, code=200):
-        b = json.dumps(obj, ensure_ascii=False).encode()
+    def _content(self, data, ctype, code=200):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", ctype)
+        if ctype.startswith(("text/html", "application/json")):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            # Only compress on explicit opt-in, never streamed events or thumbnails.
+            accepted = self.headers.get("Accept-Encoding", "").lower().split(",")
+            if len(data) >= 1024 and any(enc.strip() == "gzip" for enc in accepted):
+                data = gzip.compress(data, compresslevel=4, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(data)
+
+    def _json(self, obj, code=200):
+        self._content(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode(),
+                      "application/json; charset=utf-8", code)
 
     def _file(self, path, ctype):
         try:
@@ -3809,11 +3866,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = f.read()
         except OSError:
             return self._json({"error": "not found"}, 404)
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self._content(data, ctype)
 
     def _length(self):
         try:
@@ -3856,6 +3909,7 @@ class Handler(BaseHTTPRequestHandler):
         a = self.app
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        panel = q.get("view") == ["panel"]
         if u.path in ("/", "/index.html"):
             return self._file(os.path.join(HERE, "web", "index.html"), "text/html; charset=utf-8")
         if u.path == "/api/wifi":
@@ -3864,13 +3918,15 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/state":
             return self._json(a.printer.status())
         if u.path == "/api/files":
-            return self._json(a.printer.annotate(a.lib.list()))
+            return self._json(a.printer.panel_files() if panel else a.printer.annotate(a.lib.list()))
         if u.path == "/api/thumb":
             return self._file(*a.lib.thumb_file(q.get("id", [""])[0]))
         if u.path == "/api/printer":  # the printer profile for SpinSlicer
             return self._json(a.printer.profile())
         if u.path == "/api/history":  # every print with its plan, correction and "how did it come out"
             p = a.printer
+            if panel:
+                return self._json({"prints": p.panel_history()})
             return self._json({"api": API_VERSION, "printer_id": p.settings["printer_id"],
                                "factor": p.settings["factor"], "resin_factors": p.settings.get("resin_factors") or {},
                                "prints": p.history})
@@ -3881,10 +3937,16 @@ class Handler(BaseHTTPRequestHandler):
             if not self.close_connection:
                 self.send_header("Connection", "keep-alive")
             self.end_headers()
+            previous, sent = None, 0
+            status = a.printer.panel_status if panel else a.printer.status
             try:
                 while True:
-                    self.wfile.write(("data: " + json.dumps(a.printer.status(), ensure_ascii=False) + "\n\n").encode())
-                    self.wfile.flush()
+                    line = json.dumps(status(), ensure_ascii=False, separators=(",", ":"))
+                    now = time.monotonic()
+                    if not panel or line != previous or now - sent >= 5:
+                        self.wfile.write(("data: " + line + "\n\n").encode())
+                        self.wfile.flush()
+                        previous, sent = line, now
                     time.sleep(0.5)
             except OSError:
                 return
