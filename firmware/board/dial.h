@@ -38,7 +38,7 @@ struct DialInput {
   void begin(bool pressed) {
     raw = down = fired = pressed;  // holding the button at boot does nothing
     pendingClick = guard = false;
-    head = count = delivered = 0;
+    head = count = delivered = staged = 0;
   }
 
   // The default preserves double-click Back. In immediate mode never let
@@ -51,6 +51,7 @@ struct DialInput {
     // arrive between two calls from the UI.
     advance(us);
     if (pressed != raw) {
+      if (pressed) staged = 0;  // short release pulse while still pushing
       raw = pressed;
       changed = us;
     }
@@ -60,9 +61,16 @@ struct DialInput {
     if (!delta) return;
     advance(us);
     if (raw) return;  // suppress movement while pushing the knob
-    // A detent after release confirms a single click immediately. Deliver
-    // it before that detent, never before turns made prior to the press.
-    if (down) release();
+    // Keep turns during release debounce out of poll's reach. Leave room
+    // for the click before them. If the switch bounces closed, discard both.
+    if (down) {
+      unsigned slot = count + !fired + staged;
+      if (slot < CAPACITY) {
+        events[(head + slot) % CAPACITY] = delta > 0 ? DOWN : UP;
+        ++staged;
+      }
+      return;
+    }
     if (pendingClick) click();
     guard = false;  // intentionally selected another item
     push(delta > 0 ? DOWN : UP);
@@ -84,7 +92,7 @@ struct DialInput {
 
  private:
   Event events[CAPACITY] = {};
-  uint8_t head = 0, count = 0, delivered = 0;
+  uint8_t head = 0, count = 0, delivered = 0, staged = 0;
   bool raw = false, down = false, fired = false, pendingClick = false;
   bool immediate = false, guard = false;
   uint32_t changed = 0, start = 0, released = 0;
@@ -102,10 +110,12 @@ struct DialInput {
     down = false;
     pendingClick = !fired;
     released = changed;
-    if (pendingClick && immediate) {
+    if (pendingClick && (immediate || staged)) {
       click();
-      guard = true;
+      guard = !staged;
     }
+    count += staged;
+    staged = 0;
   }
   void IRAM_ATTR advance(uint32_t us) {
     if (raw != down && us - changed >= DEBOUNCE_US) {

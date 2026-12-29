@@ -263,7 +263,7 @@ static int knownVideos = -1;  // from the last list the Pi sent; -1 = not asked 
 static float listAskedT = -10;
 static float defFactor = 0, defDelay = 3;
 // The printer profile uses absolute percentages. Print setup sends a delta from 100%.
-static float exposurePct = 0, exposureDraft = 0, exposureSentT = -1;
+static float exposurePct = 0, exposureDraft = 0, exposureBase = 0, exposureSentT = -1;
 static bool jobExposure = false;  // FL EXPOSURE advertises EV PRINT_JOB
 // Older API clients could save a wider range. Display it until the user chooses a new value.
 static bool readExposure(const char* value) {
@@ -283,7 +283,7 @@ static bool speedFix = false;  // FL BEGIN: the controller shows frames by angle
 static float speedFor(const FileEntry& f, int turns, float need) {
   if (!speedFix || need <= 0 || turns < 1 || f.rpm <= 0) return 0;
   float r = f.rpm * turns / need;
-  if (fabsf(r / f.rpm - 1.f) > 0.2001f || r < RPM_MIN || r > RPM_MAX) return 0;
+  if (fabsf(r / f.rpm - 1.f) > 0.2000002f || r < RPM_MIN || r > RPM_MAX) return 0;
   return r;
 }
 // Same interval as Printer.best_turns(). At a tie prefer the slower of the two.
@@ -367,7 +367,7 @@ static int askTurns = 0, askSec = 0;
 static bool askSent = false;
 static char askWarn[2][72];      // ASKW lines: what the controller knows is off about this print
 static int askWarnN = 0;
-static float askT = 0;           // when the question came: it goes after 10 minutes (the controller ASK_TIMEOUT_S)
+static uint32_t askMs = 0;  // prompt arrival, then the moment GO was sent
 static char errText[160] = "";   // the error screen's text (STATE ERROR <why>)
 static int mdir = -1;            // MDIR from the controller: 1 = the vial turns counter-clockwise seen from above, 0 = clockwise
 
@@ -510,6 +510,10 @@ static void go(ScreenId s, bool opticsEnded = false) {
     if (!opticsEnded) H.send("EV OPTICS STOP");
   }
   if (prev == SC_FRAMES && s != SC_FRAMES) H.send("EV VIEW CLOSE");
+  if (fitRequested >= 0 && s != SC_FIT) {
+    fitRequested = -1;
+    H.send("EV FIT CANCEL");
+  }
   if (prev == SC_WIFI && s != SC_WIFI) { networks.clearPassword(); sharing = false; }
   if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
   if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE)) {  // after a print: back to the main menu
@@ -536,6 +540,16 @@ static void go(ScreenId s, bool opticsEnded = false) {
   }
   if (s == SC_SETUP) suSel = prev == SC_FRAMES ? suCount : printButton();
   if (s == SC_DONE) { doneSel = presented < frameTotal || doneNumber < 0 ? 3 : 1; toast.target = 0; }
+}
+
+// ASK END and the first print status can both be lost. Check at key
+// dispatch too, since the dial queue is drained before the next frame.
+static bool expireAsk(uint32_t nowMs) {
+  // The LCD's scheduled frame time may trail a freshly received command by one frame.
+  if (screen != SC_ASK || (piOk() && (int32_t)(nowMs - askMs) < (askSent ? 10000 : 600000))) return false;
+  go(SC_MENU);
+  say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
+  return true;
 }
 
 // ================================================================ formatting
@@ -798,7 +812,9 @@ static void tellPiCfg(bool flipped) {
 // "exactly 1 turn" waits until the vial stands still: started while it still slowed down, the
 // turn was counted from a moving point and the mark never came back to its place
 static bool turnPending = false;
+static bool motorBusy() { return turnPending || motorOn || moveActive(); }
 static void oneTurn() {
+  if (H.motorMoving && H.motorMoving()) return;  // never queue a second test behind the first
   if (moveActive()) { turnPending = true; return; }
   turnPending = false;
   H.motorZero();
@@ -842,6 +858,8 @@ static void pushPage(int page) {
 }
 static void popPage() {
   if (depth == 0) return;
+  if (pv.page == PG_FILES) listing = false;
+  if (pv.page == PG_MOTOR) turnPending = false;
   backFocused = false;
   oldPv = pv;
   depth--;
@@ -909,7 +927,12 @@ static void changeValue(ItemId it, int dir) {
       }
       break;
     }
-    case I_SU_DELAY: { float v = clampf(su.delay + dir, 0, 60); changed = v != su.delay; su.delay = v; break; }
+    case I_SU_DELAY: {
+      float v = clampf(su.delay + dir * (fast < 6 ? 1 : 5), 0, 600);
+      changed = v != su.delay;
+      su.delay = v;
+      break;
+    }
     case I_ACCEL: {
       float v = clampf(draft.accel + dir * (fast < 6 ? 1.f : 5.f), 1, 60);
       changed = v != draft.accel;
@@ -1021,7 +1044,7 @@ static void activate() {
     case I_P_CALIBRATION: pushPage(PG_CALIBRATION); break;
     case I_P_FOCUS: case I_P_CENTER: case I_P_COLLIMATION: case I_P_RUNOUT:
       if (!piOk()) say(T(S_NEED_PI));
-      else if (turnPending || motorOn || moveActive()) say(T(S_P_MOTOR_BUSY));
+      else if (motorBusy()) say(T(S_P_MOTOR_BUSY));
       else {
         opticsItem = it;
         opticsReady = false;
@@ -1033,11 +1056,11 @@ static void activate() {
       if (!piOk()) say(T(S_NEED_PI));
       else if (exposureSentT >= 0) say(T(S_WAIT_PI));
       else if (exposurePct <= 0) { H.send("EV EXPOSURE GET"); say(T(S_WAIT_PI)); }
-      else { exposureDraft = clampf(exposurePct, 30, 300); startEdit(it); }
+      else { exposureDraft = exposureBase = exposurePct; startEdit(it); }
       break;
     case I_P_FIT:
       if (!piOk()) say(T(S_NEED_PI));
-      else if (turnPending || motorOn || moveActive()) say(T(S_P_MOTOR_BUSY));
+      else if (motorBusy()) say(T(S_P_MOTOR_BUSY));
       else if (fitRequested < 0) {
         fitRequested = now;
         H.send("EV FIT START");
@@ -1110,6 +1133,7 @@ static void activate() {
 
 static void startPrint() {
   if (!piOk()) { say(T(S_NEED_PI)); return; }
+  if (motorBusy()) { say(T(S_P_MOTOR_BUSY)); return; }
   const FileEntry& f = files[suFile];
   if (su.turns > MAX_TURNS) { suSel = suRows[0] == I_SU_RPM ? 1 : 0; return; }
   float rpm = setupRpm();
@@ -1152,7 +1176,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
 }
 
 bool ui_radio_idle() {
-  return !motorOn && !turnPending && !moveActive() && !fwFlashing && !updRun &&
+  return !motorBusy() && !fwFlashing && !updRun &&
          screen != SC_PRINT && screen != SC_ASK && screen != SC_OPTICS && screen != SC_FIT;
 }
 
@@ -1388,8 +1412,9 @@ void ui_key(Key k, uint32_t nowMs) {
     } else if (editItem == I_P_EXPOSURE) {
       editing = false;
       edit.target = 0;
-      if (k == K_OK && fabsf(exposureDraft - exposurePct) >= 0.005f) {
+      if (k == K_OK && fabsf(exposureDraft - exposureBase) >= 0.005f) {
         if (!piOk()) say(T(S_NEED_PI));
+        else if (exposureBase != exposurePct) say(T(S_CONFIG_CHANGED));
         else {
           exposureSentT = now;
           sendf("EV EXPOSURE SET %.2f", (double)exposureDraft);
@@ -1403,7 +1428,7 @@ void ui_key(Key k, uint32_t nowMs) {
     case SC_MENU: {
       // The new page already owns the dial. Guard only against a second press
       // activating a row before it becomes visible.
-      if (k == K_OK && nav.v < 0.6f && nav.target == 1) break;
+      if (k == K_OK && (confirm.v > 0.15f || (nav.v < 0.6f && nav.target == 1))) break;
       if (k == K_UP || k == K_DOWN) {
         moveSelection(k == K_DOWN ? 1 : -1);
       } else if (k == K_OK) {
@@ -1454,7 +1479,7 @@ void ui_key(Key k, uint32_t nowMs) {
       // one ← only asks: a bump of the stick (or noise from the motor on its wires) must never
       // end a print. A second ← within 3 s stops it.
       if (k == K_BACK && !stopping) {
-        if (now - stopAskT < 3) { stopping = true; H.send("EV STOP"); }
+        if (now - stopAskT < 3) { stopping = true; stopAskT = now; toast.target = 0; H.send("EV STOP"); }
         else { stopAskT = now; say(T(S_STOP_AGAIN), 3); }
       } else if (!stopping && (k == K_OK || k == K_DOWN || k == K_UP)) {
         printDetail = !printDetail;
@@ -1463,15 +1488,19 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     case SC_ASK:
-      if (askSent) break;
+      if (expireAsk(nowMs) || askSent) break;
       if (k == K_UP || k == K_DOWN) backFocused = !backFocused;
-      else if (k == K_OK && now - askT >= 0.45f) { askSent = true; H.send("EV GO"); }
+      else if (k == K_OK && (int32_t)(nowMs - askMs) >= 450) {
+        if (motorBusy()) say(T(S_P_MOTOR_BUSY));
+        else { askSent = true; askMs = nowMs; H.send("EV GO"); }
+      }
       else if (k == K_BACK) { H.send("EV NO"); go(SC_MENU); say(T(S_ASK_NO)); }
       break;
     case SC_ERR:
       if (k == K_OK || k == K_BACK) go(SC_MENU);
       break;
     case SC_DONE:
+      if (k == K_OK && now - enterT < .45f) break;  // a click queued on the print screen is not feedback
       // the three answers are a column: ↑↓ choose, → sends the one lit up, ← skips. (They were a
       // row chosen with ↑↓: pushing right to reach "Over" sent "Good" at once.)
       if (k == K_UP || k == K_DOWN) {
@@ -1580,6 +1609,10 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strncmp(line, "FW ", 3)) {  // FW <version> <usb|release> = an update is there · FW - = none
     // The optional update row can move Back, reboot and power off while the menu is open.
     ItemId selected = pv.page == PG_SYSTEM ? curItem() : I_NONE;
+    if (confirm.target && confirmItem == I_FWUP) {
+      snprintf(b, sizeof b, "%s %s", fwVer, fwSrc);
+      if (strcmp(b, line + 3)) { confirm.target = 0; backFocused = false; }
+    }
     fwVer[0] = fwSrc[0] = 0;
     if (strcmp(line + 3, "-")) sscanf(line + 3, "%15s %7s", fwVer, fwSrc);
     if (selected != I_NONE && curItem() != selected) {
@@ -1590,6 +1623,10 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;
   } else if (!strncmp(line, "UPD ", 4)) {  // CHECKING · NONE · AVAIL <ver> · ERR <text> · RUN pi · IDLE
     const char* a = line + 4;
+    if (confirm.target && confirmItem == I_UPD && (strncmp(a, "AVAIL ", 6) || strcmp(a + 6, updVer))) {
+      confirm.target = 0;
+      backFocused = false;
+    }
     updRun = false;
     // every step restarts the 40 s "no answer" clock: a slow download is not a silent Raspberry
     if (!strncmp(a, "CHECKING", 8)) { updState = UPD_CHECKING; updT = now; }
@@ -1634,7 +1671,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     const char* a = line + 3;
     static bool skipList = false;  // a list pushed while the user sets up a print must not move files[suFile]
     if (!strncmp(a, "BEGIN", 5)) {
-      skipList = screen != SC_MENU || pv.page != PG_FILES;
+      skipList = !listing || screen != SC_MENU || pv.page != PG_FILES;
       if (skipList) return;
       float fac = 0, d = 3;
       int dt = 5;
@@ -1784,6 +1821,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     rpm = roundf(clampf((float)atof(line + 4), RPM_MIN, RPM_MAX) * 10000.f) / 10000.f;
     if (motorOn) H.spin(true, rpm);
   } else if (!strncmp(line, "SPIN ", 5)) {
+    turnPending = false;  // an explicit motor command supersedes a deferred one-turn test
     motorOn = atoi(line + 5) != 0;
     H.spin(motorOn, printRpm > 0 ? printRpm : S.rpm);
     if (!motorOn) printRpm = 0;
@@ -1807,7 +1845,9 @@ void ui_line(const char* line, uint32_t nowMs) {
     if (sscanf(a, "%d %d %n", &askTurns, &askSec, &used) >= 2) {
       copyArg(askName, sizeof askName, a + used);
       askWarnN = 0;
-      if (screen != SC_ASK) { beep(SND_ASK); askT = now; go(SC_ASK); }
+      if (screen != SC_ASK) beep(SND_ASK);
+      askMs = nowMs;
+      go(SC_ASK);  // replacement or reconnect: require a fresh confirmation
       mood(MOOD_HAPPY, 1.5f);
       hop(6);
     }
@@ -2585,6 +2625,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
   float rpm = setupRpm();
   float seconds = 60.f * su.turns / rpm;
   float target = f.planRevs > 0 ? 60.f * needTurns(f, su.factor) / f.rpm : 0;
+  float diff = target > 0 ? (seconds / target - 1) * 100 : 0;
   bool tooMany = su.turns > MAX_TURNS;
   bool over = rpm < RPM_MIN || rpm > RPM_MAX || (f.maxRpm > 0 && rpm > f.maxRpm + 0.0001f);
   char b[80], name[72];
@@ -2608,7 +2649,12 @@ static void drawSetup(Canvas& c, float dx, float a) {
     else if (row == I_SU_FACTOR) {
       char pct[16];
       fmtExposure(pct, sizeof pct, 100 + su.factor);
-      snprintf(b, sizeof b, "%s%%  ·  %.1f %s", pct, (double)target, T(S_SEC));
+      // The footer shows light time at the selected speed. Only add the
+      // target if it differs and fits alongside the percentage.
+      bool showTarget = fabsf(diff) >= .05f;
+      if (showTarget) snprintf(b, sizeof b, "%s%% · %s %.1f %s", pct, T(S_PLAN), (double)target, T(S_SEC));
+      if (!showTarget || Canvas::textWidth(F_SM, b) + Canvas::textWidth(F_MD, label) > w - 24)
+        snprintf(b, sizeof b, "%s%%", pct);
     } else snprintf(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
     c.textRight(value, x + w - 9, baseline, b, active ? DARK : ((row == I_SU_RPM && over) || (row == I_SU_TURNS && tooMany) ? WARN : LIGHT), a);
@@ -2640,7 +2686,6 @@ static void drawSetup(Canvas& c, float dx, float a) {
     snprintf(b, sizeof b, "%s", T(S_W_CADENCE));
     color = WARN;
   } else if (target > 0) {
-    float diff = (seconds / target - 1) * 100;
     if (fabsf(diff) < 0.05f) snprintf(b, sizeof b, "%s", T(S_DOSE_EXACT));
     else {
       snprintf(b, sizeof b, "%s %+.1f%%", T(S_W_DOSE), (double)diff);
@@ -2985,7 +3030,7 @@ static void drawAsk(Canvas& c, float dx, float ca) {
   if (askSent) drawChoice(c, x, 175, r - x, 46, T(S_ASK_STARTING), true, true, ca);
   else {
     drawActions(c, x, 175, r - x, 46, T(S_ASK_BTN), true, ca);
-    float left = clampf(1.f - (now - askT) / 600.f, 0, 1);
+    float left = clampf(1.f - (now - enterT) / 600.f, 0, 1);
     c.fillRect(x, 229, r - x, 2, LINE, ca);
     c.fillRect(x, 229, (int)((r - x) * left), 2, DIM, ca);
   }
@@ -3388,12 +3433,14 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     DIM = hex(0xB7B6C2); FAINT = hex(0x868594); ROWTXT = hex(0xF5F3FA);
   }
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
+  expireAsk(nowMs);
   if (screen == SC_WIFI) {
     if ((scanOnPi && !piOk()) || now - lastInput > 180) go(sharing ? SC_MENU : SC_CONNECT);
     else if ((networks.stage == WifiMenu::SCANNING && now - networks.started > 20) ||
              (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) wifiReply("ERROR TIMEOUT");
   }
   if (cfgPending && !motorOn && !moveActive()) applyMotorCfg();
+  if (turnPending && screen != SC_MENU) turnPending = false;
   if (turnPending && !moveActive()) oneTurn();  // the vial has stopped: now the exact turn
   if (screen == SC_OPTICS && (!piOk() || now - enterT >= (opticsReady ? 300.f : 4.f))) {
     bool failed = !piOk() || !opticsReady;
@@ -3432,8 +3479,14 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     fit.sent = now;
     sendf("EV FIT PREVIEW %d %d", fit.left, fit.right);
   }
-  if (screen == SC_PRINT && everRx && !piOk()) {  // the Pi vanished mid-print: stop the motor here
+  if (screen == SC_PRINT && stopping && now - stopAskT > 4) {
+    stopping = false;  // let the user retry a lost stop request
+    say(T(S_UPD_NOANSWER), 3);
+  }
+  // FILE and SPIN can arrive just before a disconnect drops STATE PRINT.
+  if ((screen == SC_PRINT || (motorOn && printRpm > 0)) && everRx && !piOk()) {
     motorOn = false;
+    printRpm = 0;
     H.spin(false, 0);
     go(SC_MENU);
     say(T(S_PI_LOST), 5);
@@ -3501,7 +3554,10 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if (updRun && now - updRunT > 15 * 60) { updRun = false; updState = UPD_ERR; }
   // sleep: the backlight goes off after S.sleepMin idle minutes on a quiet screen. Anything that
   // needs the screen (a print, "Print?", a message, a key) wakes it.
-  bool sleepy = S.sleepMin > 0 && (screen == SC_MENU || screen == SC_CONNECT) && !motorOn && !editing &&
+  // The standard panel's LED is wired to 3V3. It cannot sleep, so its
+  // first detent or click after a long pause must still reach the menu.
+  bool canSleep = H.board ? H.board->tftBlk != 255 : PIN_TFT_BLK >= 0;
+  bool sleepy = canSleep && S.sleepMin > 0 && (screen == SC_MENU || screen == SC_CONNECT) && !motorOn && !editing &&
                 confirm.target == 0 && !fwFlashing && !updRun && now - lastInput > S.sleepMin * 60.f;
   if (sleepy != asleep) {
     asleep = sleepy;

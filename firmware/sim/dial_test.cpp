@@ -48,6 +48,33 @@ int main() {
     assert(b.poll(false, 1070000) == k);
   assert(!b.poll(false, 1500000));
 
+  // A contact can bounce open while the knob is held down. A detent
+  // during that pulse must neither click nor select a different row.
+  Input noisy;
+  for (bool immediate : {false, true}) {
+    noisy.begin(false);
+    noisy.setImmediate(immediate);
+    noisy.button(true, 100000);
+    noisy.button(false, 300000);
+    noisy.turn(1, 305000);
+    assert(!noisy.poll(false, 310000));
+    noisy.button(true, 312000);
+    assert(noisy.poll(true, 900000) == Input::BACK);
+    noisy.button(false, 950000);
+    assert(!noisy.poll(false, 1300000));
+    // A real release keeps the click and both detents, even when the
+    // UI consumes older events before the release has settled.
+    noisy.turn(-1, 1400000);
+    noisy.button(true, 1450000);
+    noisy.button(false, 1500000);
+    noisy.turn(1, 1503000);
+    assert(noisy.poll(false, 1504000) == Input::UP);
+    noisy.turn(-1, 1510000);
+    assert(!noisy.poll(false, 1519999));
+    for (auto k : {Input::CLICK, Input::DOWN, Input::UP, Input::NONE})
+      assert(noisy.poll(false, 1520000) == k);
+  }
+
   // Double click entirely between polls. It must not also send OK.
   b.button(true, 1600000);
   b.button(false, 1660000);
