@@ -981,7 +981,7 @@ static void pagedLibrary() {
   ui_line("FL EXPOSURE 100", nowMs);
   ui_line("FL END 105", nowMs);
   keys({K_OK, K_DOWN, K_DOWN, K_DOWN, K_OK, K_UP, K_OK});
-  exposureRow("100% · цель 75.0 с");
+  exposureRow("100%   цель 75,0 с");
   keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
   EXPECT("EV RUN 105 0 4 100.00 3.5 auto end");
   returnHome();
@@ -1071,7 +1071,7 @@ static void pagedLibrary() {
   assert(missing == steadyFrame("Back from missing record"));
   keys({K_UP, K_OK, K_OK});
   EXPECT(nullptr);  // restoring values cannot send a print
-  exposureRow("104.25% · цель 93.8 с");
+  exposureRow("104,25%   цель 93,8 с");
   keys({K_BACK, K_BACK, K_OK, K_OK});
   EXPECT(nullptr);
   keys({K_OK});
@@ -1259,6 +1259,9 @@ int main() {
   Settings settings{4.f, 0, 80, 16, 200, 6.f, 0, 1.f, HOME_CARD, 0};
   piPresent = false;
   ui_init(hal, settings, nowMs);
+  // Russian labels use a comma, but the controller still expects a decimal point.
+  ui_line("GET", nowMs);
+  EXPECT("CFG RPM 4.00 SPIN 0 DIR 0 MICRO 16 STEPS 200 GEAR 1.00 ACCEL 6 LANG ru BUZZ -1");
   frames(3200);
   radioSetup();
   shareSetup();

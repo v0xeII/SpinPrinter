@@ -37,7 +37,7 @@ static inline void theme(bool light) {
     BG = hex(0xF6F4F0); PANEL = hex(0xE7E3DC); LINE = hex(0xDDD8D1);              // bg, surface_alt, border
     PINK = hex(0xD63A75); HOT = hex(0xB92E62); ACT = hex(0x19171A);               // accent, accent_pressed, action
     LIGHT = hex(0x19171A); DIM = hex(0x6C686B); FAINT = hex(0x8E8984); DARK = hex(0xF6F4F0);  // text, muted, dim (a step darker), on_action
-    ROWTXT = hex(0x19171A); WARN = hex(0xB86A00); EDGE = hex(0xDDD8D1); SUBSEL = hex(0xA39E98);
+    ROWTXT = hex(0x19171A); WARN = hex(0x975300); EDGE = hex(0xDDD8D1); SUBSEL = hex(0xA39E98);
     BTN = hex(0x6C686B);
   } else {
     BG = hex(0x000000); PANEL = hex(0x141016); LINE = hex(0x302630);
