@@ -9,6 +9,22 @@ struct DirtyRect { int x, y, w, h; };
 
 static const int DIRTY_BAND = 8;  // rows per band
 
+// Keep refreshing one band every seven UI ticks, even when a stable screen
+// reuses the panel contents. A full rectangle queue defers it to the next tick.
+struct BandRefresh {
+  int ticks = 0, y = 0;
+  bool due() {
+    if (ticks < 7) ++ticks;
+    return ticks == 7;
+  }
+  void append(DirtyRect* rects, int& count, int capacity, int top, int rows, int width, int height) {
+    if (ticks != 7 || count >= capacity || y < top || y >= top + rows) return;
+    rects[count++] = {0, y - top, width, DIRTY_BAND};
+    y = (y + DIRTY_BAND) % height;
+    ticks = 0;
+  }
+};
+
 // returns the number of rectangles written to out (0 = nothing changed)
 static inline int dirtyRects(const uint16_t* cur, const uint16_t* prev, int W, int H, DirtyRect* out, int maxOut) {
   int n = 0;

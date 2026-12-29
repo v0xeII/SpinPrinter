@@ -387,12 +387,16 @@ void loop() {
   uint32_t t0 = micros();
   Canvas c(display_width(), display_height(), display_buffer());
   static uint32_t bytes, pushTime;
+  static bool painted;
+  painted = false;
   bytes = pushTime = 0;
   wantFps = ui_frame(c, (uint32_t)(frameT / 1000), (frameT % 1000) / 1000.f, DISPLAY_ROWS, [](int y) {
+    painted = true;
     uint32_t t = micros();
     bytes += display_push(y);
     pushTime += micros() - t;
-  });
+  }, !display_refresh_due());
+  if (!painted) return;  // only real draws count towards the 30/60 fps cap
   uint32_t t2 = micros();
   workMs += ((t2 - t0) / 1000.f - workMs) * 0.05f;
   // 60 needs the work done in 16.7 ms. The way back to 60 is close enough that a page slide

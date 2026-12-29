@@ -1,6 +1,7 @@
 # PC tools for the printer display (they compile the real ../board/ui.cpp):
 #   make virtual_esp   the screen in a window + a serial port for the controller (needs SDL2; without it: headless only)
-#   make sim bench     the older recorders: frames to stdout / speed per frame
+#   make bench         measure actual 80-row strip draws and SPI payloads
+#   make idle_test     compare panel contents with a forced redraw on every tick
 #   make shots         screenshots of every screen (python ../../dev/make_shots.py ./shots ../screens)
 CXX ?= c++
 CC ?= cc
@@ -27,12 +28,17 @@ sim: sim.cpp $(FW) qr.o
 	$(CXX) $(CXXFLAGS) sim.cpp ../board/ui.cpp qr.o -o $@
 
 bench: bench.cpp $(FW) qr.o
-	$(CXX) $(CXXFLAGS) bench.cpp ../board/ui.cpp qr.o -o $@
+	$(CXX) $(CXXFLAGS) -DGFX_STATS bench.cpp ../board/ui.cpp qr.o -o $@
+
+idle_test: bench
+	@set -e; dir=$$(mktemp -d); trap 'rm -f "$$dir"/full "$$dir"/cached; rmdir "$$dir"' EXIT; \
+	  ./bench --trace --full > "$$dir"/full; ./bench --trace > "$$dir"/cached; \
+	  cmp "$$dir"/full "$$dir"/cached; echo "Retained and redrawn panel traces match."
 
 clean:
 	rm -f virtual_esp web_test sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
 
-.PHONY: all clean pin_test
+.PHONY: all clean pin_test idle_test
 
 pin_test: pin_test.cpp ../board/board.h ../board/config.h
 	@set -e; out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
