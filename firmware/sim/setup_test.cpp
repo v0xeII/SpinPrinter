@@ -163,6 +163,36 @@ static void printTelemetry() {
   EXPECT(nullptr);
 }
 
+static void completionFeedback() {
+  auto finish = [](const char* line) {
+    ui_line("TURNS 2 30 100 0 360 4", nowMs);
+    ui_line("STATE PRINT", nowMs);
+    ui_line(line, nowMs);
+    return steadyFrame(line);
+  };
+  auto normal = finish("STATE DONE");
+  keys({K_OK});
+  EXPECT("EV RESULT ok");  // old controller
+  assert(normal == finish("STATE DONE 15 360 360"));
+  keys({K_OK});
+  EXPECT("EV RESULT ok 15");
+  assert(normal != finish("STATE DONE 16 358 360"));
+  keys({K_OK});
+  EXPECT(nullptr);  // skip is selected if some angles were never shown
+  finish("STATE DONE 17 358 360");
+  keys({K_UP, K_OK});
+  EXPECT("EV RESULT over 17");
+  finish("STATE DONE 18 372 360");
+  keys({K_OK});
+  EXPECT(nullptr);
+  finish("STATE DONE 19 358");
+  keys({K_OK});
+  EXPECT(nullptr);
+  finish("STATE DONE 20");
+  keys({K_OK});
+  EXPECT("EV RESULT ok 20");  // new controller with a legacy player
+}
+
 static bool visibleBackRow() {
   assert(!ui_back_hit(32, 13));
   for (int y = 26; y < 240; ++y)
@@ -210,6 +240,7 @@ static void fileBackRow() {
 }
 
 static void backButton() {
+  completionFeedback();
   fileBackRow();
   openSetup(true);
   keys({K_DOWN, K_OK});  // Print -> Back -> files
@@ -792,7 +823,7 @@ static void pagedLibrary() {
   keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
   EXPECT("EV RECENT");
   ui_line("FL BEGIN 2 0 3 5 1 2 0 103 1", nowMs);
-  ui_line("FL REC 0 14 29.12 2 6 3.8000 104.25 3.5 94.7 0", nowMs);
+  ui_line("FL REC 0 14 29.12 2 6 3.8000 104.25 3.5 94.7 0 360 360", nowMs);
   ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin", nowMs);
   ui_line("FL SPEED 0 10.0000", nowMs);
   ui_line("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1", nowMs);

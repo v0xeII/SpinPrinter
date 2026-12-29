@@ -253,7 +253,7 @@ static bool catalog = false, paged = false, recent = false;
 static int pageOffset = 0, generation = 0;
 static constexpr int PAGE_SIZE = 12;
 struct Record {
-  int number, verdict, turns, reason;
+  int number, verdict, turns, reason, presented, total;
   float rpm, pct, delay, seconds;
   char date[8];
 };
@@ -350,7 +350,11 @@ static float progress = 0;
 static int secLeft = -1;
 static bool infinite = false;
 static int turnsTotal = 0, drops = 0, waitSec = 0, liveTurn = 0;
-static bool printDetail = false;
+static bool printDetail = false, hdmiLate = false;
+static int doneNumber = 0, presented = 0, frameTotal = 0;
+static bool validCoverage(int shown, int total) {
+  return total > 0 && total <= 100000 && shown >= 0 && shown <= total;
+}
 static float startingAt = -1;
 struct JobInfo { float seconds, pct, delay; int frames; float rpm; };
 static JobInfo job;
@@ -529,9 +533,10 @@ static void go(ScreenId s, bool opticsEnded = false) {
     stopping = false;
     stopAskT = -10;
     drops = 0;
+    hdmiLate = false;
   }
   if (s == SC_SETUP) suSel = prev == SC_FRAMES ? suCount : printButton();
-  if (s == SC_DONE) { doneSel = 1; toast.target = 0; }
+  if (s == SC_DONE) { doneSel = presented < frameTotal || doneNumber < 0 ? 3 : 1; toast.target = 0; }
 }
 
 // ================================================================ formatting
@@ -1476,7 +1481,8 @@ void ui_key(Key k, uint32_t nowMs) {
         else hop(-2);
       } else if (k == K_OK) {
         static const char* R[3] = {"under", "ok", "over"};
-        if (doneSel < 3) sendf("EV RESULT %s", R[doneSel]);  // the 4th row: "not sure", nothing is sent
+        if (doneSel < 3 && doneNumber > 0) sendf("EV RESULT %s %d", R[doneSel], doneNumber);
+        else if (doneSel < 3 && !doneNumber) sendf("EV RESULT %s", R[doneSel]);  // old controller
         go(SC_MENU);
       } else {
         go(SC_MENU);
@@ -1691,8 +1697,12 @@ void ui_line(const char* line, uint32_t nowMs) {
     } else if (!strncmp(a, "REC ", 4)) {
       int i;
       Record h = {};
-      if (recent && sscanf(a + 4, "%d %d %7s %d %d %f %f %f %f %d", &i, &h.number, h.date, &h.verdict,
-                          &h.turns, &h.rpm, &h.pct, &h.delay, &h.seconds, &h.reason) == 10 &&
+      int used = 0;
+      char extra;
+      if (recent && sscanf(a + 4, "%d %d %7s %d %d %f %f %f %f %d%n", &i, &h.number, h.date, &h.verdict,
+                          &h.turns, &h.rpm, &h.pct, &h.delay, &h.seconds, &h.reason, &used) == 10 &&
+          (!a[4 + used] || (sscanf(a + 4 + used, " %d %d%c", &h.presented, &h.total, &extra) == 2 &&
+                             validCoverage(h.presented, h.total))) &&
           i >= 0 && i < PG_N(records) && h.turns > 0 && h.turns <= MAX_TURNS && h.verdict >= 0 && h.verdict <= 3 &&
           h.reason >= 0 && h.reason <= 5 && h.seconds >= 0 && h.seconds <= 6000000 &&
           h.pct >= 5 && h.pct <= 2000 && h.delay >= 0 && h.delay <= 600 && h.rpm > 0) records[i] = h;
@@ -1814,6 +1824,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;
   } else if (!strncmp(line, "DROPS ", 6)) {
     drops = atoi(line + 6);
+    hdmiLate = strstr(line + 6, " HDMI") != nullptr;
     return;
   } else if (!strncmp(line, "WAIT ", 5)) {
     waitSec = 0;
@@ -1830,7 +1841,25 @@ void ui_line(const char* line, uint32_t nowMs) {
       strcpy(waitKind, "spin");
       waitSec = 0;
     }
-    else if (!strncmp(st, "DONE", 4)) { if (screen != SC_DONE) beep(SND_DONE); go(SC_DONE); }
+    else if (!strncmp(st, "DONE", 4) && (!st[4] || st[4] == ' ')) {
+      int number, shown, total, used = 0;
+      char extra;
+      doneNumber = 0;
+      presented = frameTotal = 0;
+      if (st[4]) {
+        doneNumber = -1;  // never apply a verdict to a truncated job number
+        if (sscanf(st + 4, " %d%n", &number, &used) == 1 && number > 0) {
+          if (!st[4 + used]) doneNumber = number;
+          else if (sscanf(st + 4 + used, " %d %d%c", &shown, &total, &extra) == 2 && validCoverage(shown, total)) {
+            doneNumber = number;
+            presented = shown;
+            frameTotal = total;
+          }
+        }
+      }
+      if (screen != SC_DONE) beep(SND_DONE);
+      go(SC_DONE);
+    }
     else if (!strncmp(st, "IDLE", 4)) { if (screen == SC_PRINT) { go(SC_MENU); say(T(S_STOPPED)); } }
     else if (!strncmp(st, "ERROR", 5)) {
       // its own screen until a button: a toast for 4 s was missed by whoever looked at the vial
@@ -2822,6 +2851,10 @@ static void drawRecord(Canvas& c, int x, float a) {
   fitName(F_MD, f.name, b, sizeof b, w);
   c.text(F_MD, x, 49, b, LIGHT, a);
   c.text(F_SM, x, 71, h.date, DIM, a);
+  if (h.total) {
+    snprintf(b, sizeof b, S.lang ? "Frames %d/%d" : "Кадры %d/%d", h.presented, h.total);
+    c.textCentered(F_SM, x + w / 2, 71, b, h.presented < h.total ? WARN : DIM, a);
+  }
   if (h.verdict) c.textRight(F_SM, x + w, 71, T(verdictName(h.verdict)), h.verdict == 2 ? PINK : WARN, a);
   c.fillRect(x, 81, w, 1, LINE, a);
   fmtTime(tm, sizeof tm, (int)lroundf(h.seconds));
@@ -2909,7 +2942,7 @@ static void drawPrint(Canvas& c, float dx, float a) {
   }
   if (stopping) c.text(F_SM, x, 228, T(S_STOPPING), PINK, a);
   else if (drops > 0) {
-    snprintf(b, sizeof b, "%s %d", T(S_DROPS), drops);
+    snprintf(b, sizeof b, "%s %d", hdmiLate ? (S.lang ? "Late HDMI refreshes" : "Задержки HDMI") : T(S_DROPS), drops);
     c.text(F_SM, x, 228, b, WARN, a);
   }
 }
@@ -2917,13 +2950,18 @@ static void drawPrint(Canvas& c, float dx, float a) {
 static void drawDone(Canvas& c, float dx, float a) {
   static const Str OPT[4] = {S_R_UNDER, S_R_OK, S_R_OVER, S_R_SKIP};
   int x = (int)dx + 10, w = L.W - 20;
-  c.text(F_LG, x + 6, 51, T(S_DONE), PINK, a);
+  if (presented < frameTotal) c.text(F_LG, x + 6, 51, S.lang ? "Missing frames" : "Не все кадры", WARN, a);
+  else c.text(F_LG, x + 6, 51, T(S_DONE), PINK, a);
   if (job.seconds > 0) {
     char time[24];
     fmtTime(time, sizeof time, (int)lroundf(job.seconds));
     c.textRight(F_MD, x + w - 6, 50, time, LIGHT, a);
   }
-  c.text(F_MD, x + 6, 78, T(S_HOW), LIGHT, a);
+  if (presented < frameTotal) {
+    char b[64];
+    snprintf(b, sizeof b, S.lang ? "Frames shown  %d / %d" : "Показано кадров  %d / %d", presented, frameTotal);
+    c.text(F_SM, x + 6, 78, b, WARN, a);
+  } else c.text(F_MD, x + 6, 78, T(S_HOW), LIGHT, a);
   for (int i = 0; i < 4; i++) {
     int y = 90 + i * 36;
     bool on = i == doneSel;

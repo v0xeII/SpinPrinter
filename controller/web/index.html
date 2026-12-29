@@ -805,7 +805,9 @@ const I18N = {
     "tol": "допуск",
     "cadence": "При этой скорости проектор показывает кадры разное время.",
     "doseWarn": "Отклонение экспозиции превышает половину допуска.",
-    "drops": "пропущено кадров",
+    "drops": "Пропущено кадров",
+    "hdmiLate": "Задержки HDMI",
+    "presented": "Показано кадров",
     "hdmi": "Нет сигнала HDMI. Проверь проектор.",
     "warmLeft": "До конца прогрева",
     "noHist": "Пока пусто",
@@ -1026,7 +1028,9 @@ const I18N = {
     "tol": "tolerance",
     "cadence": "At this speed the projector displays frames for unequal lengths of time.",
     "doseWarn": "The exposure differs from the target by more than half the tolerance.",
-    "drops": "dropped frames",
+    "drops": "Dropped frames",
+    "hdmiLate": "Late HDMI refreshes",
+    "presented": "Frames shown",
     "hdmi": "No HDMI signal. Check the projector.",
     "warmLeft": "Warm-up remaining",
     "noHist": "Nothing yet",
@@ -1235,7 +1239,7 @@ function render(){
     $("track").setAttribute("aria-valuenow",pct);
     $("track").style.setProperty("--period",j.revs>1 && j.revs<=30?100/j.revs+"%":"102%");
     $("track").firstElementChild.style.width=(100*progress)+"%";
-    if(S.drops) notice=t("drops")+" "+S.drops;
+    if(S.drops) notice=t(S.engine==="angle"?"hdmiLate":"drops")+" "+S.drops;
     btns=stop;
   } else if(S.optics || S.fit || fit || fitAction){
     context=t("calibration");
@@ -1254,6 +1258,7 @@ function render(){
       title=t("sErr");notice=S.msg||issue;
     } else if(st==="done"){
       title=t("sDone");
+      if(h && coverage(h) && h.presented_frames<h.frames_per_rev) notice=coverage(h);
       if(h && !h.result){
         context=h.file;meta=t("how");
         btns='<div class="row">'+["under","ok","over"].map(r=>`<button class="ghost" data-act="result" data-n="${Number(h.n)}" data-result="${r}">${t(r)}</button>`).join("")+'</div>';
@@ -1451,12 +1456,17 @@ function logRows(){
   }
   return Array.from(list.values()).reverse();
 }
+function coverage(e){
+  const n=e.presented_frames, total=e.frames_per_rev;
+  if(!Number.isInteger(n) || !Number.isInteger(total) || total<1 || n<0 || n>total) return "";
+  return t("presented")+" "+n+" / "+total;
+}
 function renderHist(){
   if(!S || tab!=="log") return;
   const records=logRows();
   $("moreLog").hidden=records.length<=logCount;
   const locked=projectorBusy()||calibrating();
-  const marker=[lang,logCount,filesRequest,filesReady,locked,records.length,records[0]?.n,records[0]?.result,loadingLog].join("/");
+  const marker=[lang,logCount,filesRequest,filesReady,locked,records.length,records[0]?.n,records[0]?.result,records[0]?.presented_frames,loadingLog].join("/");
   if($("hist")._render===marker) return;
   $("hist")._render=marker;
   const byId=new Map(FILES.map(f=>[f.id,f]));
@@ -1465,10 +1475,13 @@ function renderHist(){
     const reason=!filesReady?"loading":!f||f.error?"missingJob":!e.revision||!e.setup||e.delay_s==null||!e.rpm||S.engine!=="angle"?"oldJob":
       f.revision!==e.revision?"changedJob":"";
     const date=String(e.t||"").replace(/^(\d{4})-(\d\d)-(\d\d)/,"$3.$2.$1");
+    const shown=coverage(e);
+    const late=Number.isInteger(e.missed_vsync)&&e.missed_vsync>0?t("hdmiLate")+" "+e.missed_vsync:"";
     return `<div class="logrow">
       <div class="t"><div class="when">${esc(date)} · #${esc(e.n)}</div><span class="n" title="${esc(e.file)}">${esc(e.file)}</span></div>
       <div class="settings">${esc(e.revs)} ${t("tshort")} · ${fmtT(e.time_s)} · ${fixed(e.rpm)} ${t("rpm")}
-        <span class="d">${e.resin?.name?esc(e.resin.name)+" · ":""}${fixed(percent(e.factor*(e.resin_factor||1)))}%</span></div>
+        <span class="d">${e.resin?.name?esc(e.resin.name)+" · ":""}${fixed(percent(e.factor*(e.resin_factor||1)))}%</span>
+        ${shown||late?`<span class="${shown&&e.presented_frames<e.frames_per_rev?"w":"d"}">${[shown,late].filter(Boolean).join(" · ")}</span>`:""}</div>
       <span class="result ${verdict}">${t(verdict||"readOnly")}</span>
       ${reason?`<span class="unavailable">${t(reason)}</span>`:
         `<button class="ghost" data-index="${i}" ${locked?"disabled":""}>${t("restore")}</button>`}

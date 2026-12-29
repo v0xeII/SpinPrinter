@@ -27,7 +27,8 @@
   const history=files.slice(0,3).map((f,i)=>({
     n:14-i,id:f.id,file:f.name,revision:i===2?"old":f.revision,setup:setup.slice(),revs:i?5:6,rpm:i?f.rpm:3.8,delay_s:i?2:3,
     time_s:(i?5:6)*60/(i?f.rpm:3.8),result:["ok","under",null][i],factor:[1.04,.93,1][i],resin_factor:1,
-    t:["2026-12-29 12:48","2026-12-27 21:15","2026-12-23 09:40"][i],manual_rpm:!i,plan_revs:f.plan_revs,resin:f.resin,frames_per_rev:360
+    t:["2026-12-29 12:48","2026-12-27 21:15","2026-12-23 09:40"][i],manual_rpm:!i,plan_revs:f.plan_revs,resin:f.resin,frames_per_rev:360,
+    ...(!i?{presented_frames:360,missed_vsync:0}:i===1?{presented_frames:358,missed_vsync:2}:{})
   })).reverse();
   if(window.__local) files.unshift(window.__local.row);
   let latest=0;
@@ -82,6 +83,11 @@
     status.settings.last_id=f.id;
   }
   if(window.__scenario==="print") begin(files[0],{},.41);
+  if(window.__scenario==="incomplete") {
+    begin(files.find(f=>f.revision==="demo0"),{},1);
+    status.job.presented_frames=358;
+    status.job.missed_vsync=2;
+  }
   function emit() {
     const j=status.job;
     if(j && status.state==="print") {
@@ -93,7 +99,7 @@
       if(j.progress===1) {
         status.state="done";
         status.motor_rpm=0;
-        history.push({...j,n:++status.settings.prints,result:null,t:"2026-12-29 14:36"});
+        history.push({presented_frames:j.frames_per_rev,missed_vsync:0,...j,n:++status.settings.prints,result:null,t:"2026-12-29 14:36"});
       }
     }
     source?.onmessage?.({data:JSON.stringify(status)});

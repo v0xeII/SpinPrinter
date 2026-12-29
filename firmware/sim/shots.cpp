@@ -22,11 +22,11 @@ static std::vector<std::string> pending;  // lines from the fake Pi, delivered o
 static void hSend(const char* l) {
   if (!strcmp(l, "EV RECENT")) {
     pending.push_back("FL BEGIN 3 0 3 5 1 3 0 102 1");
-    pending.push_back("FL REC 0 14 29.12 2 6 3.8000 104 3 94.7 0");
+    pending.push_back("FL REC 0 14 29.12 2 6 3.8000 104 3 94.7 0 360 360");
     pending.push_back("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
     pending.push_back("FL VIEWS 0 720");
-    pending.push_back("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1");
+    pending.push_back("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1 358 360");
     pending.push_back("FL 1 0 0 -1 -1 0 0 Корпус 3.spin");
     pending.push_back("FL REC 2 12 23.12 0 8 4 100 0 120 4");
     pending.push_back("FL 2 0 0 -1 -1 0 0 Винт M6.spin");
@@ -425,5 +425,11 @@ int main(int argc, char** argv) {
   key(K_DOWN);
   key(K_OK, 700);
   shot("off");
+  key(K_OK);
+  line("TURNS 2 30 100 0 360 4");
+  line("STATE PRINT");
+  line("STATE DONE 15 358 360");
+  frames(900);
+  shot("incomplete");
   return 0;
 }

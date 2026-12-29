@@ -10,12 +10,13 @@ Out* out_sdl_open(int w, int h, int fullscreen) { return NULL; }
 Out* out_drm_open(int w, int h, const char* card) { return NULL; }
 
 static uint32_t buf[2];
-static int exposure[360], first;
+static int exposure[360], first, late_at, output_count;
 static int64_t instant = 1000000000;
 int64_t now_ns(void) { return instant; }
 static uint32_t* get_buf(Out* o) { return buf; }
 static int output(Out* o, int64_t* shown) {
-  instant += 16666667;
+  // Delay one flip by a refresh. The previously displayed image stays on.
+  instant += 16666667 * (1 + (++output_count == late_at));
   S.m.rx = *shown = instant;
   if (S.mode == M_BLACK) S.quit = 1;
   else {
@@ -31,6 +32,7 @@ static int capture(double speed, double angle, double turns, int reverse, double
   Out out = {.name="capture", .hz=60, .pitch=8, .nbuf=1, .w=2, .h=1, .flip=output, .back_ptr=get_buf};
   memset(exposure, 0, sizeof exposure);
   first = -1;
+  output_count = 0;
   S.quit = 0;
   S.mode = M_ARMED;
   S.turns = turns;
@@ -38,7 +40,14 @@ static int capture(double speed, double angle, double turns, int reverse, double
   S.phase = phase;
   S.m = (Model){.have=1, .a=angle, .t=instant+16666667, .dir=1, .rate=speed*6, .rx=instant};
   run(&out);
+  late_at = 0;
   return first;
+}
+
+static int unique_frames(void) {
+  int n = 0;
+  for (int i = 0; i < 360; ++i) n += exposure[i] > 0;
+  return n;
 }
 
 int main(void) {
@@ -58,6 +67,15 @@ int main(void) {
     // projection. Count actual buffer flips, then check every exact boundary.
     assert(capture(10, reverse ? -13 : 13, 1, reverse, 0) == 13);
     for (int i = 0; i < 360; i++) assert(exposure[i] == 1);
+    late_at = 50;
+    capture(10, .07, 1, reverse, 0);
+    assert(unique_frames() == 359);
+    late_at = 50;
+    capture(10, .07, 2, reverse, 0);
+    assert(unique_frames() == 360);  // the next turn filled the gap
+    late_at = 50;
+    capture(5, .07, 1, reverse, 0);
+    assert(unique_frames() == 360);  // enough headroom in a single turn
     const int counts[] = {7, 360, 600, 720, 750, 1200, 1440, 1600, 2000, 3600};
     for (int k = 0; k < (int)(sizeof counts / sizeof counts[0]); ++k) {
       int n = counts[k], sign = reverse ? -1 : 1;

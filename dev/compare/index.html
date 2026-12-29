@@ -174,7 +174,7 @@ body.drag dialog{outline:3px dashed var(--rose);outline-offset:-10px}
 </div>
 <div class="controls" id="webOptions" hidden>
   <div class="seg" id="webVersions"><button aria-pressed="false" data-value="base">Было</button><button aria-pressed="true" data-value="next">Стало</button></div>
-  <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="print">Печать</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
+  <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="print">Печать</option><option value="incomplete">Пропущены кадры</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
 </div>
 </div>
 <div id="sourceLine" hidden>
@@ -245,6 +245,7 @@ const screens = {
   detail:["Параметры задания","На втором экране печати видны расчётные параметры и силуэт детали из файла."],
   ask:["Запрос из слайсера","Теперь можно отклонить запрос прямо на экране."],
   done:["Завершение","Печать уже закончена. Можно оценить результат или пропустить оценку."],
+  incomplete:["Пропущены кадры","В этой пробе за всю печать до видеовыхода не дошли два кадра. На экране сразу выбран пропуск оценки."],
   record:["Повтор печати","Настройки сохранённой печати можно перенести в новое задание. Запуск подтверждается отдельно."],
   warmup:["Прогрев","Ожидание перед засветкой. В этом примере таймер остановлен."],
   input:["Экран и ввод","По умолчанию двойное нажатие возвращает назад. Без него кнопка реагирует сразу после отпускания."],

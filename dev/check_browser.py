@@ -147,13 +147,17 @@ def verify_web(page, url, pr):
     loc("#shRpm").fill("1.8")
     loc("#shTurns").fill("4")
     expect(loc("#shGo")).to_be_enabled()
+    pr.proj.finished = "4798 2 0 5 4.0 1.0 1198"
     loc("#shGo").click()
     expect(loc("#state")).to_have_text("Печать завершена", timeout=14000)
+    expect(loc("#notice")).to_contain_text("1198 / 1200")
     assert len(pr.history) == 1 and pr.history[0]["rpm"] == 1.8 and pr.history[0]["revs"] == 4
     loc('[data-result="ok"]').click()
     expect(loc('[data-result="ok"]')).to_have_count(0)
     assert pr.history[0]["result"] == "ok"
     loc('[data-tab="log"]').click()
+    expect(loc("#hist .w").first).to_contain_text("1198 / 1200")
+    expect(loc("#hist .w").first).to_contain_text("Задержки HDMI 2")
     loc("#hist button").first.click()
     expect(loc("#shGo")).to_be_enabled()
     expect(loc("#shRpm")).to_have_value("1.8")
@@ -315,6 +319,10 @@ def verify_comparison(page, path):
       return Object.keys(screens).length;
     }""")
     verify_optics(page)
+    loc("#more").select_option("incomplete")
+    assert page.evaluate("boards[1].log[0].shown===358 && boards[1].log[0].total===360")
+    loc(".future .knob").click()
+    assert page.evaluate("boards[1].log[0].verdict===0")
     loc('#choices [data-value="frames"]').click()
     assert page.evaluate("boards[1].outputs.at(-1).startsWith('VIEW ')")
     before = page.evaluate("boards[1].canvas.toDataURL()")
@@ -328,7 +336,7 @@ def verify_comparison(page, path):
     loc("#webTab").click()
     for version in ("base", "next"):
         loc(f'#webVersions [data-value="{version}"]').click()
-        for state in ("ready", "print", "ap", "offline"):
+        for state in ("ready", "print", "incomplete", "ap", "offline"):
             loc("#webState").select_option(state)
             frame = page.frames[-1]
             frame.wait_for_function("v=>window.__scenario===v && typeof wifi!=='undefined' && !!wifi", arg=state)
@@ -336,6 +344,14 @@ def verify_comparison(page, path):
                 expect(frame.locator("#printer")).to_be_visible()
             assert frame.locator("#wifi").is_visible() == (state in ("ap", "offline"))
             assert frame.locator("#printer").is_visible() == (state != "offline")
+            if state == "incomplete" and version=="next":
+                expect(frame.locator("#notice")).to_contain_text("358 / 360")
+                frame.locator('[data-tab="log"]').click()
+                expect(frame.locator(".logrow .w").first).to_contain_text("358 / 360")
+                for w in (320, 400, 960):
+                    viewport(page, w)
+                    no_scroll(frame, "web log")
+                viewport(page)
             if state in ("ready", "ap") and version=="next":
                 frame.locator("#files .go").first.click()
                 frame.locator("#shFrames").click()

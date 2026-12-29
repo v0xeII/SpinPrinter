@@ -102,8 +102,8 @@ class VirtualBoard {
     this.exposure = 100;
     this.outputs = [];
     this.log = [
-      {n: 14, id: 0, date:"29.12", rpm:3.8, turns:6, pct:104, delay:3, verdict:2},
-      {n: 13, id: 1, date:"27.12", rpm:4, turns:5, pct:93, delay:2, verdict:1},
+      {n: 14, id: 0, date:"29.12", rpm:3.8, turns:6, pct:104, delay:3, verdict:2, total:360, shown:360},
+      {n: 13, id: 1, date:"27.12", rpm:4, turns:5, pct:93, delay:2, verdict:1, total:360, shown:358},
       {n: 12, id: 2, date:"23.12", rpm:3, turns:5, pct:100, delay:3, verdict:0, reason:1}
     ];
     this.wasm.init(theme === "light", english);
@@ -151,7 +151,7 @@ class VirtualBoard {
       if (recent) {
         const h = this.records[i];
         this.send(["FL REC", i, h.n, h.date, h.verdict, h.turns, h.rpm, h.pct, h.delay,
-          (60 * h.turns / h.rpm).toFixed(1), h.reason || 0].join(" "));
+          (60 * h.turns / h.rpm).toFixed(1), h.reason || 0, ...(h.total ? [h.shown,h.total] : [])].join(" "));
         if (h.reason) { this.send("FL " + i + " 0 0 -1 -1 0 0 " + name); return; }
       }
       this.send(["FL", i, rpm.toFixed(5), usb, plan.toFixed(5), Math.min(f?.tolerance_pct??4,1e30), (60 / rpm).toFixed(3), 1, name].join(" "));
@@ -191,7 +191,7 @@ class VirtualBoard {
       return;
     }
     const duration = 60 * turns / rpm;
-    this.job = {id, turns, pct, delay, rpm, duration, at: this.time - skip * duration * 1000};
+    this.job = {id, turns, pct, delay, rpm, duration, total:file?.frames_per_rev||360, at: this.time - skip * duration * 1000};
     if (file) this.localShape();
     else if (name.endsWith(".spin")) this.shape();
     else this.send("SHAPE -");
@@ -233,8 +233,9 @@ class VirtualBoard {
     } else {
       this.send("PROG 100 0");
       this.send("SPIN 0");
-      this.send("STATE DONE");
-      this.log.unshift({...j, n:this.log[0].n + 1, date:"29.12", verdict:0});
+      const n=this.log[0].n + 1, shown=j.shown??j.total;
+      this.log.unshift({...j, n, shown, date:"29.12", verdict:0});
+      this.send(this.proposed ? ["STATE DONE", n, shown, j.total].join(" ") : "STATE DONE");
       this.job = null;
     }
   }
@@ -350,8 +351,9 @@ class VirtualBoard {
       this.key({o:3, d:2, u:1, b:4}[action]);
       this.advance(360);
     }
-    if (["print","detail","done"].includes(name)) {
-      this.trialJob(name === "done" ? 1 : .41);
+    if (["print","detail","done","incomplete"].includes(name)) {
+      this.trialJob(["done","incomplete"].includes(name) ? 1 : .41);
+      if(name==="incomplete" && this.job) this.job.shown=Math.max(0,this.job.total-2);
       this.advance(850);
       if (name === "detail") this.key(3);
     }
