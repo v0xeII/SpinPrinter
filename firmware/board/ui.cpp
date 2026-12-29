@@ -77,11 +77,10 @@ enum ItemId {
   I_REBOOT, I_POWEROFF,
   I_SU_RPM, I_SU_TURNS, I_SU_FACTOR, I_SU_DELAY,  // print setup rows
   I_G_MOTOR, I_G_DISPLAY, I_G_PROJ, I_G_SYSTEM,  // the sub-menus of Settings
-  I_P_CALIBRATION, I_P_EXPOSURE,
-  I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT,
+  I_P_FOCUS, I_P_FIT, I_P_COLLIMATION, I_P_RUNOUT, I_P_EXPOSURE,
   // System: facts, not buttons (keep them together: infoRow() is a range)
   I_INF_VER, I_INF_RASP, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ, I_PINS,
-  I_FWUP, I_SLEEP, I_UPD, I_SHARE,
+  I_FWUP, I_SLEEP, I_UPD,
   I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
   I_BACK, I_RECENT, I_NEXT, I_PREV,
@@ -94,15 +93,14 @@ static const Str ITEM_NAME[] = {
     S_REBOOT, S_POWEROFF,
     S_SPEED, S_SU_TURNS, S_SU_FACTOR, S_SU_DELAY,
     S_G_MOTOR, S_G_DISPLAY, S_PROJECTOR, S_G_SYSTEM,
-    S_P_CALIBRATION, S_SU_FACTOR,
-    S_P_FOCUS, S_P_FIT, S_P_CENTER, S_P_COLLIMATION, S_P_RUNOUT,
+    S_P_FOCUS, S_P_FIT, S_P_COLLIMATION, S_P_RUNOUT, S_SU_FACTOR,
     S_VERSION, S_PI, S_SPACE, S_PRINTS, S_PROJECTOR, S_PINS,
-    S_FWUP, S_SLEEP, S_UPD_CHECK, S_SHARE,
+    S_FWUP, S_SLEEP, S_UPD_CHECK,
     S_THEME, S_SOUND, S_CLICKS, S_G_SOUND,
     S_FILES,
     S_BACK, S_RECENT, S_NEXT, S_PREV,
 };
-enum PageId { PG_MAIN, PG_SETTINGS, PG_MOTOR, PG_DISPLAY, PG_SYSTEM, PG_SOUND, PG_PROJ, PG_CALIBRATION, PG_FILES };
+enum PageId { PG_MAIN, PG_SETTINGS, PG_MOTOR, PG_DISPLAY, PG_SYSTEM, PG_SOUND, PG_PROJ, PG_FILES };
 static const ItemId MAIN_ITEMS[] = {I_PRINT, I_CONNECT, I_SETTINGS, I_RECENT};
 // Settings is a short list of groups; every group is its own page
 static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SOUND, I_G_SYSTEM};
@@ -110,19 +108,18 @@ static const ItemId SETTINGS_ITEMS[] = {I_G_MOTOR, I_G_PROJ, I_G_DISPLAY, I_G_SO
 static const ItemId MOTOR_ITEMS[] = {I_ROT, I_SPEED, I_DIR, I_ACCEL, I_MICRO, I_STEPS, I_GEAR, I_ONEREV, I_ZERO};
 static const ItemId DISPLAY_ITEMS[] = {I_THEME, I_LANG, I_REVERSE_DIAL, I_DOUBLE};
 static const ItemId SOUND_ITEMS[] = {I_SOUND, I_CLICKS};
-static const ItemId PROJECTOR_ITEMS[] = {I_P_CALIBRATION, I_P_EXPOSURE};
-static const ItemId CALIBRATION_ITEMS[] = {I_P_FOCUS, I_P_FIT, I_P_CENTER, I_P_COLLIMATION, I_P_RUNOUT};
+static const ItemId PROJECTOR_ITEMS[] = {I_P_FOCUS, I_P_FIT, I_P_COLLIMATION, I_P_RUNOUT, I_P_EXPOSURE};
 // System shows what the printer is at once (short rows, skipped by the pill), then the buttons.
 // "Update firmware" is there only while the Raspberry offers one (FW line).
 static const ItemId SYSTEM_ITEMS[] = {I_INF_VER, I_INF_RASP, I_INF_SPACE, I_INF_PRINTS, I_INF_PROJ,
-                                      I_UPD, I_SHARE, I_PINS, I_FWUP, I_REBOOT, I_POWEROFF};
+                                      I_UPD, I_PINS, I_FWUP, I_REBOOT, I_POWEROFF};
 struct PageDef { const ItemId* items; int n; };
 #define PG_N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static const PageDef PAGES[] = {{MAIN_ITEMS, PG_N(MAIN_ITEMS)},     {SETTINGS_ITEMS, PG_N(SETTINGS_ITEMS)},
                                 {MOTOR_ITEMS, PG_N(MOTOR_ITEMS)},   {DISPLAY_ITEMS, PG_N(DISPLAY_ITEMS)},
                                 {SYSTEM_ITEMS, PG_N(SYSTEM_ITEMS)},
                                 {SOUND_ITEMS, PG_N(SOUND_ITEMS)},   {PROJECTOR_ITEMS, PG_N(PROJECTOR_ITEMS)},
-                                {CALIBRATION_ITEMS, PG_N(CALIBRATION_ITEMS)}, {nullptr, 0}};
+                                {nullptr, 0}};
 static_assert(PG_N(PAGES) == PG_FILES + 1 && PG_N(ITEM_NAME) == I_NONE, "Missing menu definition");
 // TMC2209 on STEP/DIR: the MS1 / MS2 jumpers give 1/8, 1/16, 1/32 or 1/64, nothing else
 static const int MICRO_OPTS[] = {8, 16, 32, 64};
@@ -189,11 +186,19 @@ static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(8)];
 static bool qrOk = false;
 static WifiMenu networks;
 static Str wifiError;
-static bool selectedPi = false, scanOnPi = false, espWeb = false;
+static bool scanOnPi = false, espWeb = false, targetedScan = false;
 static char espIp[16] = "", espSsid[33] = "", piUrl[96] = "";
 static bool piOk();
-static bool sharing = false;
-static char shareName[33], apName[20], apKey[14];
+// Only an explicit network choice on the dial can queue a transfer. In particular,
+// a boot, a portal login or a Pi greeting never authorizes reading a saved key.
+static struct PiWifi {
+  enum Stage { OFF, LOCAL, QUEUED, SCAN, JOIN, MISSING, INCOMPATIBLE, AUTH, UNAVAILABLE, FAILED } stage = OFF;
+  char name[33] = {};
+  int mode = 0;
+  float retryAt = 0;
+  bool active() const { return stage == SCAN || stage == JOIN; }
+} piWifi;
+static char apName[20], apKey[14];
 static bool apClient;
 static constexpr char AP_URL[] = "http://192.168.4.1/";
 enum QrKind { QR_NONE, QR_WEB, QR_JOIN, QR_AP_WEB };
@@ -339,7 +344,6 @@ static bool opticsReady = false;
 static const char* opticsName(ItemId item) {
   switch (item) {
     case I_P_FOCUS: return "focus";
-    case I_P_CENTER: return "center";
     case I_P_COLLIMATION: return "collimation";
     case I_P_RUNOUT: return "runout";
     default: return "";
@@ -522,8 +526,7 @@ static void go(ScreenId s, bool opticsEnded = false) {
   }
   if (prev == SC_FRAMES && s != SC_FRAMES) H.send("EV VIEW CLOSE");
   if (fitRequested >= 0 && s != SC_FIT) cancelFit();
-  if (prev == SC_WIFI && s != SC_WIFI) { networks.clearPassword(); sharing = false; }
-  if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
+  if (prev == SC_WIFI && s != SC_WIFI) networks.clearPassword();
   if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE || pendingStart())) {
     listing = false;  // the controller has consumed the page, even on a very early stop
     depth = 0;
@@ -720,7 +723,6 @@ static void itemValue(ItemId it, char* b, size_t n) {
       else if (sysProjH >= 0) { fmtNum(r, sizeof r, sysProjH); snprintf(b, n, "%s %s", r, T(S_HOURS)); }
       else snprintf(b, n, "—");
       break;
-    case I_SHARE: b[0] = 0; break;
     case I_FWUP: snprintf(b, n, "%s", fwVer); break;
     case I_UPD:
       if (updState == UPD_CHECKING) snprintf(b, n, "…");
@@ -1068,8 +1070,7 @@ static void activate() {
       pushPage(PG_PROJ);
       if (piOk()) H.send("EV EXPOSURE GET");
       break;
-    case I_P_CALIBRATION: pushPage(PG_CALIBRATION); break;
-    case I_P_FOCUS: case I_P_CENTER: case I_P_COLLIMATION: case I_P_RUNOUT:
+    case I_P_FOCUS: case I_P_COLLIMATION: case I_P_RUNOUT:
       if (!piOk()) say(T(S_NEED_PI));
       else if (motorBusy()) say(T(S_P_MOTOR_BUSY));
       else {
@@ -1118,16 +1119,6 @@ static void activate() {
       break;
     }
     case I_PINS: go(SC_PINS); break;
-    case I_SHARE:
-      if (!piOk()) say(T(S_NEED_PI));
-      else if (!ui_radio_idle()) say(T(S_WF_BUSY));
-      else if (!H.shareWifi || !espIp[0]) say(T(S_NEED_WIFI));
-      else {
-        strcpy(shareName, espSsid);
-        confirmItem = it;
-        confirm.target = 1;
-      }
-      break;
     case I_FWUP:
     case I_UPD:
       if (!piOk()) { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
@@ -1209,11 +1200,114 @@ bool ui_radio_idle() {
 
 static void scanWifi() {
   if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
-  scanOnPi = sharing || !H.scanWifi || !H.joinWifi || (selectedPi && piOk());
+  if (piWifi.stage == PiWifi::LOCAL) { say(T(S_JOINING)); return; }
+  if (piWifi.active()) { say(T(S_PI_JOINING)); return; }
+  scanOnPi = !H.scanWifi || !H.joinWifi;
   go(SC_WIFI);
   networks.scan(now);
   if (scanOnPi) H.send("EV WIFI SCAN");
   else H.scanWifi();
+}
+
+static void queuePiWifi(const WifiMenu::Network& ap, bool connected) {
+  if (!H.shareWifi) return;
+  piWifi = {};
+  strcpy(piWifi.name, ap.name);
+  piWifi.mode = ap.mode;
+  piWifi.stage = connected ? PiWifi::QUEUED : PiWifi::LOCAL;
+  redraw = true;
+}
+
+static void deferPiWifi() {
+  piWifi.stage = PiWifi::QUEUED;
+  piWifi.retryAt = now + 3;
+  networks.clearPassword();
+  redraw = true;
+}
+
+static void tickPiWifi() {
+  if (piWifi.stage == PiWifi::OFF || piWifi.stage == PiWifi::LOCAL || screen == SC_WIFI) return;
+  if (espIp[0] && strcmp(espSsid, piWifi.name)) {
+    piWifi = {};  // the user has since changed the ESP network
+    redraw = true;
+    return;
+  }
+  if (piWifi.active()) {
+    if (!piOk() || !espIp[0]) { deferPiWifi(); return; }
+    if (now - networks.started > (piWifi.stage == PiWifi::SCAN ? 20 : 60)) {
+      piWifi.stage = PiWifi::FAILED;
+      redraw = true;
+    }
+    return;
+  }
+  if (piWifi.stage != PiWifi::QUEUED || !espIp[0] || !piOk() || !sysSeen ||
+      !ui_radio_idle() || now < piWifi.retryAt) return;
+  // Reuse the network list only after leaving the keyboard. An old controller
+  // can handle the same scan/join protocol without a software update.
+  networks.scan(now);
+  piWifi.stage = PiWifi::SCAN;
+  if (targetedScan) {
+    char name[65];
+    WifiMenu::appendHex(name, piWifi.name, strlen(piWifi.name));
+    sendf("EV WIFI SCAN %s", name);
+  } else H.send("EV WIFI SCAN");
+  redraw = true;
+}
+
+static void piWifiReply(const char* line) {
+  WifiMenu& m = networks;
+  if (!espIp[0] || strcmp(espSsid, piWifi.name) || !sysSeen) { deferPiWifi(); return; }
+  if (!strncmp(line, "ERROR ", 6)) {
+    if (!strcmp(line + 6, "BUSY")) { deferPiWifi(); return; }
+    piWifi.stage = !strcmp(line + 6, "AUTH") ? PiWifi::AUTH :
+                   !strcmp(line + 6, "UNAVAILABLE") ? PiWifi::UNAVAILABLE :
+                   !strcmp(line + 6, "STALE") ? PiWifi::MISSING : PiWifi::FAILED;
+  } else if (piWifi.stage == PiWifi::JOIN) {
+    if (strncmp(line, "OK ", 3) || !line[3]) return;
+    snprintf(wifi, sizeof wifi, "%s", piWifi.name);
+    snprintf(sysIp, sizeof sysIp, "%s", line + 3);
+    piWifi = {};
+    if (screen == SC_CONNECT) say(T(S_WF_ON));
+  } else if (!strcmp(line, "BEGIN")) {
+    m.count = 0;
+    m.receiving = true;
+  } else if (!strncmp(line, "AP ", 3)) {
+    m.addNetwork(line + 3);
+  } else if (!strcmp(line, "END") && m.receiving) {
+    m.receiving = false;
+    if (!ui_radio_idle()) { deferPiWifi(); return; }
+    piWifi.stage = PiWifi::MISSING;
+    for (int i = 0; i < m.count; ++i) {
+      const auto& ap = m.networks[i];
+      if (strcmp(ap.name, piWifi.name)) continue;
+      if (ap.mode != piWifi.mode || ap.mode == 2) { piWifi.stage = PiWifi::INCOMPATIBLE; return; }
+      if (ap.active) { piWifi = {}; return; }  // never resend the key to a connected Pi
+      if (!H.shareWifi(piWifi.name, ap.mode, m.password)) {
+        m.clearPassword();
+        piWifi.stage = PiWifi::FAILED;
+        return;
+      }
+      m.selected = i;
+      m.length = strlen(m.password);
+      piWifi.stage = PiWifi::JOIN;
+      m.join(now, H.send, nullptr);  // clears both the key and the encoded serial line
+      return;
+    }
+  }
+}
+
+static const char* piWifiStatus() {
+  switch (piWifi.stage) {
+    case PiWifi::LOCAL: return T(S_JOINING);
+    case PiWifi::QUEUED: return T(S_PI_WAIT);
+    case PiWifi::SCAN: case PiWifi::JOIN: return T(S_PI_JOINING);
+    case PiWifi::MISSING: return T(S_PI_NO_NET);
+    case PiWifi::INCOMPATIBLE: return T(S_PI_SECURITY);
+    case PiWifi::AUTH: return T(S_PI_AUTH);
+    case PiWifi::UNAVAILABLE: return S.lang ? "Pi Wi-Fi unavailable" : "На Pi недоступен Wi-Fi";
+    case PiWifi::FAILED: return T(S_PI_FAILED);
+    default: return nullptr;
+  }
 }
 
 static void wifiReply(const char* line) {
@@ -1228,7 +1322,6 @@ static void wifiReply(const char* line) {
     else if (!strcmp(code, "UNAVAILABLE")) wifiError = S_WF_UNAVAILABLE;
     else if (!strcmp(code, "UNSUPPORTED")) wifiError = S_WF_UNSUPPORTED;
     else if (!strcmp(code, "STALE")) wifiError = S_WF_STALE;
-    if (sharing) { go(SC_MENU); say(T(wifiError), 4); return; }
     m.stage = WifiMenu::FAILED;
   } else if (m.stage == WifiMenu::JOINING) {
     if (!strncmp(line, "OK ", 3)) {
@@ -1236,8 +1329,8 @@ static void wifiReply(const char* line) {
         snprintf(wifi, sizeof wifi, "%s", m.networks[m.selected].name);
         snprintf(sysIp, sizeof sysIp, "%s", line + 3);
       }
-      go(sharing ? SC_MENU : SC_CONNECT);
-      say(T(S_WF_ON));
+      go(SC_CONNECT);
+      if (scanOnPi || !H.shareWifi) say(T(S_WF_ON));
     }
   } else if (!strcmp(line, "BEGIN")) {
     m.count = 0;
@@ -1247,21 +1340,6 @@ static void wifiReply(const char* line) {
   } else if (!strcmp(line, "END") && m.receiving) {
     m.stage = WifiMenu::NETWORKS;
     m.receiving = false;
-    if (sharing) {
-      for (int i = 0; i < m.count; ++i) {
-        const auto& ap = m.networks[i];
-        if (strcmp(ap.name, shareName)) continue;
-        if (ap.active) { go(SC_MENU); say(T(S_WF_ON)); return; }
-        if (!piOk() || !ui_radio_idle() || !H.shareWifi ||
-            !H.shareWifi(shareName, ap.mode, m.password)) break;
-        m.selected = i;
-        m.length = strlen(m.password);
-        m.join(now, H.send, nullptr);
-        return;
-      }
-      go(SC_MENU);
-      say(S.lang ? "Pi cannot see this Wi-Fi" : "Pi не видит эту сеть", 4);
-    }
   }
 }
 
@@ -1273,11 +1351,20 @@ void ui_portal_status(const char* msg) {
 }
 
 void ui_radio_reply(const char* line) {
-  if (screen == SC_WIFI && !scanOnPi) wifiReply(line);
+  if (scanOnPi) return;
+  // A print request can take over the screen before the local DHCP reply.
+  // Keep the accepted selection, without dismissing the incoming request.
+  if (piWifi.stage == PiWifi::LOCAL) {
+    if (!strncmp(line, "OK ", 3)) piWifi.stage = PiWifi::QUEUED;
+    else if (!strncmp(line, "ERROR ", 6)) piWifi = {};
+  }
+  if (screen == SC_WIFI) wifiReply(line);
 }
 
 static void joinNetwork() {
   if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
+  piWifi = {};
+  if (!scanOnPi) queuePiWifi(networks.networks[networks.selected], false);
   networks.join(now, H.send, scanOnPi ? nullptr : H.joinWifi);
 }
 
@@ -1311,7 +1398,7 @@ static void wifiKey(Key k) {
     if (m.stage == WifiMenu::PASSWORD || m.stage == WifiMenu::OPEN_NETWORK) {
       m.clearPassword();
       m.stage = WifiMenu::NETWORKS;
-    } else go(sharing ? SC_MENU : SC_CONNECT);
+    } else go(SC_CONNECT);
     return;
   }
   if (m.stage == WifiMenu::NETWORKS) {
@@ -1320,8 +1407,12 @@ static void wifiKey(Key k) {
     else if (m.selected == m.count) scanWifi();
     else {
       auto& ap = m.networks[m.selected];
-      if (ap.active) { go(SC_CONNECT); return; }
       if (ap.mode == 2) { say(T(S_WF_UNSUPPORTED)); return; }
+      if (ap.active) {
+        if (!scanOnPi) queuePiWifi(ap, true);
+        go(SC_CONNECT);
+        return;
+      }
       m.clearPassword();
       m.stage = ap.mode == 0 ? WifiMenu::OPEN_NETWORK : WifiMenu::PASSWORD;
     }
@@ -1357,15 +1448,6 @@ void ui_key(Key k, uint32_t nowMs) {
     if (backFocused) k = K_BACK;
     backFocused = false;
     if (k == K_OK) {
-      if (confirmItem == I_SHARE) {
-        confirm.target = 0;
-        if (!piOk() || !ui_radio_idle() || !espIp[0] || strcmp(shareName, espSsid)) {
-          say(T(S_WF_STALE)); return;
-        }
-        sharing = true;
-        scanWifi();
-        return;
-      }
       if (!piOk()) { say(T(S_NEED_PI)); return; }
       if (!ui_radio_idle()) { say(T(S_WF_BUSY)); return; }
       if (confirmItem == I_UPD) H.send("EV UPDATE");
@@ -1547,7 +1629,7 @@ void ui_key(Key k, uint32_t nowMs) {
     case SC_CONNECT:
       if (k == K_BACK || (!H.scanWifi && !piOk())) go(SC_MENU);
       else if (k == K_OK) scanWifi();
-      else selectedPi = cycleWithBack(selectedPi ? 1 : 0, H.scanWifi && piOk() ? 2 : 1, k) == 1;
+      else cycleWithBack(0, 1, k);
       break;
     case SC_WIFI: wifiKey(k); break;
     default: break;
@@ -1587,7 +1669,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     forgetOffers();
     piSince = now;
     piVersion[0] = sysIp[0] = piUrl[0] = wifi[0] = 0;
-    sysSeen = catalog = false;
+    sysSeen = catalog = targetedScan = false;
     sysHdmi = -1;
     sysWifi = -1;
     sysTemp = -1;
@@ -1610,6 +1692,7 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;
   } else if (!strncmp(line, "SYS ", 4)) {  // SYS ip=.. wifi=.. temp=.. sd=.. usb=.. prints=.. proj=..  (- = unknown)
     char tmp[160];
+    targetedScan = false;
     copyArg(tmp, sizeof tmp, line + 4);
     for (char* t = strtok(tmp, " "); t; t = strtok(nullptr, " ")) {
       char* v = strchr(t, '=');
@@ -1617,6 +1700,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       *v++ = 0;
       bool none = !strcmp(v, "-");
       if (!strcmp(t, "ui")) catalog = atoi(v) >= 2;
+      else if (!strcmp(t, "wscan")) targetedScan = !strcmp(v, "1");
       else if (!strcmp(t, "ip")) copyArg(sysIp, sizeof sysIp, none ? "" : v);
       else if (!strcmp(t, "ver")) copyArg(piVersion, sizeof piVersion, none ? "" : v);
       else if (!strcmp(t, "wifi")) sysWifi = none ? -1 : atoi(v);
@@ -1980,7 +2064,8 @@ void ui_line(const char* line, uint32_t nowMs) {
       beep(SND_ERR);
     }
   } else if (!strncmp(line, "WIFI ", 5)) {
-    if (screen == SC_WIFI && scanOnPi) wifiReply(line + 5);
+    if (piWifi.active()) piWifiReply(line + 5);
+    else if (screen == SC_WIFI && scanOnPi) wifiReply(line + 5);
     return;
   } else if (!strncmp(line, "URL ", 4)) {
     copyArg(piUrl, sizeof piUrl, line + 4);
@@ -2119,9 +2204,8 @@ static SymbolId rowIcon(ItemId item) {
     case I_G_DISPLAY: return SYM_DISPLAY;
     case I_G_SOUND: return SYM_SOUND;
     case I_G_SYSTEM: return SYM_SYSTEM;
-    case I_P_CALIBRATION: case I_P_FOCUS: return SYM_FOCUS;
+    case I_P_FOCUS: return SYM_FOCUS;
     case I_P_FIT: return SYM_FIT;
-    case I_P_CENTER: return SYM_CENTER;
     case I_P_COLLIMATION: return SYM_FRAME;
     case I_P_RUNOUT: return SYM_RUNOUT;
     case I_P_EXPOSURE: return SYM_TIMER;
@@ -2182,7 +2266,7 @@ static const char* topTitle() {
   static char t[64];
   t[0] = 0;
   if (screen == SC_MENU) {
-    static const ItemId GROUP[] = {I_NONE, I_NONE, I_G_MOTOR, I_G_DISPLAY, I_G_SYSTEM, I_G_SOUND, I_G_PROJ, I_P_CALIBRATION, I_NONE};
+    static const ItemId GROUP[] = {I_NONE, I_NONE, I_G_MOTOR, I_G_DISPLAY, I_G_SYSTEM, I_G_SOUND, I_G_PROJ, I_NONE};
     if (pv.page == PG_FILES) {
       if (!recent && paged && nTotal > nFiles && nFiles)
         snprintf(t, sizeof t, "%s  %d-%d / %d", T(S_FILES), pageOffset + 1, pageOffset + nFiles, nTotal);
@@ -2208,7 +2292,11 @@ static const char* topTitle() {
   } else if (screen == SC_CONNECT) {
     snprintf(t, sizeof t, "%s", T(qrKind == QR_JOIN ? S_AP : qrKind == QR_AP_WEB ? S_WEB : S_CONNECT));
   } else if (screen == SC_WIFI) {
-    snprintf(t, sizeof t, "%s", scanOnPi ? "Wi-Fi · Raspberry Pi" : (S.lang ? "Wi-Fi · ESP32 · 2.4 GHz" : "Wi-Fi · ESP32 · 2,4 ГГц"));
+    bool joining = networks.stage == WifiMenu::PASSWORD || networks.stage == WifiMenu::OPEN_NETWORK ||
+                   networks.stage == WifiMenu::JOINING;
+    snprintf(t, sizeof t, "%s", scanOnPi ? "Wi-Fi" : joining && H.shareWifi ?
+             (S.lang ? "Wi-Fi · ESP32 and Pi" : "Wi-Fi · ESP32 и Pi") :
+             (S.lang ? "Wi-Fi · 2.4 GHz" : "Wi-Fi · 2,4 ГГц"));
   }
   return t;
 }
@@ -2301,8 +2389,6 @@ static void drawTopBar(Canvas& c) {
         c.fillCircle(153, 14, printDetail ? 2 : 3, printDetail ? FAINT : PINK);
         c.fillCircle(164, 14, printDetail ? 3 : 2, printDetail ? PINK : FAINT);
       }
-      if (screen == SC_WIFI && !scanOnPi && Canvas::textWidth(F_SM, title) > room)
-        title = S.lang ? "ESP32 · 2.4 GHz" : "ESP32 · 2,4 ГГц";
       const int x = screen == SC_MENU && pv.page == PG_MAIN ? 8 : 12;
       const Font& font = Canvas::textWidth(F_MD, title) <= headerRight - x ? F_MD : F_SM;
       fitText(font, title, tt, sizeof tt, headerRight - x);
@@ -2550,7 +2636,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         int bottom = (int)fmn(clipB, ry + ROW_H / 2);
         backTarget((int)(LIST_X + dx), top, (int)LIST_W, bottom - top);
       }
-      bool icon = p.page == PG_SETTINGS || p.page == PG_CALIBRATION || p.page == PG_PROJ || it == I_BACK;
+      bool icon = p.page == PG_SETTINGS || p.page == PG_PROJ || it == I_BACK;
       bool arrow = !infoRow(it) && it != I_BACK;
       int iconW = icon ? 26 : 0;
       uint16_t base = it == I_BACK ? DIM : ROWTXT;
@@ -2814,11 +2900,6 @@ static void drawOptics(Canvas& c, float dx, float a) {
         }
       }
       break;
-    case I_P_CENTER:
-      note = T(S_P_CENTER_NOTE);
-      c.fillRect(cx - 1, cy - 48, 2, 96, PINK, a);
-      c.fillRect(cx - 25, cy - 1, 50, 2, LIGHT, a);
-      break;
     case I_P_COLLIMATION:
       note = T(S_P_COLLIMATION_NOTE);
       for (int sign = -1; sign <= 1; sign += 2) {
@@ -2873,33 +2954,28 @@ static void drawFit(Canvas& c, float dx, float a) {
   if (fit.recalling) { drawFitHistory(c, x, w, a); return; }
   auto pos = [=](int v) { return x + 8 + (w - 16) * v / fit.width; };
   int l = pos(fit.left), r = pos(fit.right), mid = (l + r) / 2;
-  c.fillRoundRect(x, 33, w, 63, 8, PANEL, a);
-  c.fillRect(l, 38, r - l, 53, PINK, 0.1f * a);
-  for (int y = 40; y < 88; y += 9) c.fillRect(mid, y, 1, 4, DIM, a);
+  constexpr int top = 40, bottom = 121, center = (top + bottom) / 2;
+  c.fillRoundRect(x, 33, w, 96, 8, PANEL, a);
+  c.fillRect(l, top, r - l, bottom - top, PINK, 0.1f * a);
+  for (int y = top + 2; y < bottom - 2; y += 9) c.fillRect(mid, y, 1, 4, DIM, a);
   for (int i = 0; i < 2; ++i) {
-    int u = i ? r : l;
-    int original = pos(i ? fit.items[0].bounds.right : fit.items[0].bounds.left);
+    const int u = i ? r : l;
+    const int original = pos(i ? fit.items[0].bounds.right : fit.items[0].bounds.left);
     if (abs(original - u) > 3)
-      for (int y = 42; y < 88; y += 5) c.fillRect(original, y, 1, 2, DIM, .7f * a);
-    bool active = !backFocused && (fit.sel == i || fit.sel == VialFit::WIDTH || fit.sel == VialFit::SHIFT);
+      for (int y = top + 2; y < bottom; y += 5) c.fillRect(original, y, 1, 2, DIM, .7f * a);
+    bool active = !backFocused && fit.sel == i;
     int thick = active ? 3 : 1;
     uint16_t col = active ? PINK : LIGHT;
-    c.fillRect(u - thick / 2, 39, thick, 51, col, a);
-    c.fillRect(u - 4, 39, 9, 2, col, a);
-    c.fillRect(u - 4, 88, 9, 2, col, a);
+    c.fillRect(u - thick / 2, top, thick, bottom - top, col, a);
+    c.fillRect(u - 4, top, 9, 2, col, a);
+    c.fillRect(u - 4, bottom - 2, 9, 2, col, a);
     if (active && r - l >= 40) {
-      int arrow = (fit.sel == VialFit::SHIFT ? mid : u) + (i ? -7 : 7);
-      int dir = i ? 1 : -1;
-      if (fit.sel == VialFit::SHIFT) { arrow = mid + dir * 12; }
-      c.line(arrow - dir * 5, 59, arrow, 64, 2, col, a);
-      c.line(arrow, 64, arrow - dir * 5, 69, 2, col, a);
-      if (fit.sel == VialFit::SHIFT) c.fillRect(mid - 10, 63, 21, 2, col, a);
+      const int dir = i ? 1 : -1;
+      const int arrow = u - dir * 7;
+      c.line(arrow - dir * 5, center - 5, arrow, center, 2, col, a);
+      c.line(arrow, center, arrow - dir * 5, center + 5, 2, col, a);
     }
-  }
-  for (int i = 0; i < 4; ++i) {
-    const char* text = T(i == 0 ? S_EDGE_L : i == 1 ? S_EDGE_R : i == 2 ? S_FIT_WIDTH : S_FIT_SHIFT);
-    bool selected = !backFocused && fit.sel == i;
-    drawChoice(c, x + (i % 2) * (half + 8), 103 + i / 2 * 42, half, 36, text, selected, selected && editing, a);
+    drawChoice(c, x + i * (half + 8), 138, half, 44, T(i ? S_EDGE_R : S_EDGE_L), active, active && editing, a);
   }
   if (fit.saving) drawChoice(c, x, 192, w, 39, "…", true, true, a);
   else {
@@ -3237,12 +3313,8 @@ static void drawWifi(Canvas& c, float dx, float a) {
 static void drawConnect(Canvas& c, float dx, float ca) {
   char b[64], fb[64];
   const int left = 10 + (int)dx;
-  if (H.scanWifi && piOk()) {
-    drawChoice(c, left, 183, 120, 45, "Wi-Fi ESP32", !selectedPi, !selectedPi, ca);
-    drawChoice(c, left + 126, 183, 92, 45, "Wi-Fi Pi", selectedPi, selectedPi, ca);
-    drawBackAction(c, left + 224, 183, 76, 45, ca);
-  } else if (piOk() || H.scanWifi) {
-    drawActions(c, left, 183, L.W - 20, 45, H.scanWifi ? "Wi-Fi ESP32" : T(S_WIFI), true, ca);
+  if (piOk() || H.scanWifi) {
+    drawActions(c, left, 183, L.W - 20, 45, T(S_WIFI), true, ca);
   } else drawBackAction(c, left, 183, L.W - 20, 45, ca, true);
   if (!qrOk) {
     if (espIp[0]) {
@@ -3250,7 +3322,8 @@ static void drawConnect(Canvas& c, float dx, float ca) {
       c.textCentered(F_MD, L.W / 2, 73, fb, LIGHT, ca);
       snprintf(b, sizeof b, "ESP32 · %s", espIp);
       c.textCentered(F_SM, L.W / 2, 100, b, PINK, ca);
-      c.textCentered(F_SM, L.W / 2, 132, T(piOk() ? S_WF_UPDATE : S_NOPI1), DIM, ca);
+      const char* status = piWifiStatus();
+      c.textCentered(F_SM, L.W / 2, 132, status ? status : T(piOk() ? S_WF_UPDATE : S_NOPI1), DIM, ca);
       return;
     }
     int x = 14 + (int)dx, y = 74;
@@ -3277,7 +3350,9 @@ static void drawConnect(Canvas& c, float dx, float ca) {
   c.text(F_MD, x, 70, fb, LIGHT, ca);
   fitText(F_SM, Canvas::textWidth(F_SM, url) > tw ? url + 7 : url, b, sizeof b, tw);
   c.text(F_SM, x, 98, b, linkColor, ca);
-  if (espWeb || espIp[0] || host[0]) {
+  if (const char* status = piWifiStatus()) {
+    wrapText(c, F_SM, x, 121, tw, 18, status, piWifi.stage >= PiWifi::MISSING ? WARN : DIM, ca, 2);
+  } else if (espWeb || espIp[0] || host[0]) {
     if (espWeb && ui_pi_address()) snprintf(b, sizeof b, "Pi · %.21s", piUrl + 7);
     else if (espWeb) snprintf(b, sizeof b, "ESP32 · USB");
     else if (espIp[0]) snprintf(b, sizeof b, "ESP32 · %s", espIp);
@@ -3347,11 +3422,7 @@ static void drawConfirm(Canvas& c) {
   c.strokeRoundRect(x, y, w, 130, 14, 1, LINE, a);
   char title[80], detail[80];
   const char* action;
-  if (confirmItem == I_SHARE) {
-    snprintf(title, sizeof title, "%s", T(S_SHARE_ASK));
-    fitText(F_SM, shareName, detail, sizeof detail, w - 24);
-    action = T(S_SEND);
-  } else if (confirmItem == I_UPD || confirmItem == I_FWUP) {
+  if (confirmItem == I_UPD || confirmItem == I_FWUP) {
     bool boardOnly = confirmItem == I_FWUP;
     snprintf(title, sizeof title, "%s", boardOnly ? "ESP32-C3" : "SpinPrinter");
     snprintf(detail, sizeof detail, "%s  →  %s", boardOnly || !piVersion[0] ? FW_VERSION : piVersion,
@@ -3526,15 +3597,19 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   bool pressed = H.pressed && H.pressed();
   pal::theme(S.theme);
   if (!S.theme) {
-    BG = hex(0x0C0D12); PANEL = hex(0x1B1D25); LINE = hex(0x30313B);
+    BG = hex(0x000000); PANEL = hex(0x1B1D25); LINE = hex(0x30313B);
     DIM = hex(0xB7B6C2); FAINT = hex(0x868594); ROWTXT = hex(0xF5F3FA);
   }
   if (screen == SC_BOOT && now > 2.6f) afterBoot();
   expireAsk(nowMs);
+  tickPiWifi();
   if (screen == SC_WIFI) {
-    if ((scanOnPi && !piOk()) || now - lastInput > 180) go(sharing ? SC_MENU : SC_CONNECT);
+    if ((scanOnPi && !piOk()) || now - lastInput > 180) go(SC_CONNECT);
     else if ((networks.stage == WifiMenu::SCANNING && now - networks.started > 20) ||
-             (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) wifiReply("ERROR TIMEOUT");
+             (networks.stage == WifiMenu::JOINING && now - networks.started > 60)) {
+      if (scanOnPi) wifiReply("ERROR TIMEOUT");
+      else ui_radio_reply("ERROR TIMEOUT");
+    }
   }
   if (cfgPending && !motorOn && !moveActive()) applyMotorCfg();
   if (turnPending && screen != SC_MENU) turnPending = false;
@@ -3592,7 +3667,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if (pv.sel >= pageCount(pv)) pv.sel = pageCount(pv) - 1;
 
   // list geometry (animated between "beside Spinny" and "without him")
-  if (!piOk()) selectedPi = false;
   static bool hadPi;
   if (hadPi != piOk()) {
     hadPi = piOk();

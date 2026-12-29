@@ -6,7 +6,7 @@
 Запускает эмулятор ESP32, службу принтера и плеер с частотой 60 Гц без вывода изображения.
 В тест входят семь сценариев.
 
-  1. Пять пунктов калибровки, остановка мотора и печать с экрана ESP32.
+  1. Четыре мишени в меню проектора, остановка мотора и печать с экрана ESP32.
   2. Печать через HTTP API. Проверяем число оборотов и равномерность дозы без пропуска кадров.
   3. При потере связи с ESP32 проектор гаснет, а печать останавливается с ошибкой.
   4. Печать останавливается кнопкой «Стоп» в браузере.
@@ -109,8 +109,8 @@ def check_calibration(b):
     def keys(sequence):
         b.keys(*("KEY " + k for k in sequence.split()), gap=0.32)
 
-    keys("DOWN DOWN OK DOWN OK OK")  # Settings -> Projector -> Calibration
-    for mode, name in (("focus", "Фокус"), ("fit", "Подгонка под колбу"), ("center", "Центровка"),
+    keys("DOWN DOWN OK DOWN OK")  # Settings -> Projector
+    for mode, name in (("focus", "Фокус"), ("fit", "Подгонка под колбу"),
                        ("collimation", "Коллимация"), ("runout", "Биение колбы")):
         keys("OK")
         s = b.wait(lambda s: s["pattern"] == mode, 4)
@@ -131,7 +131,9 @@ def check_calibration(b):
             check(f"Выход из режима «{name}» гасит мишень",
                   s["pattern"] == "black" and not s["optics"] and not s["fit"])
             keys("DOWN")
-    keys("BACK BACK BACK UP UP")  # return to Print on the home screen
+    keys("DOWN OK")  # exposure is immediately below the last target
+    check("экспозиция открывается без засветки", b.state()["pattern"] == "black")
+    keys("BACK BACK BACK UP UP")  # edit -> Projector -> Settings -> home -> Print
 
 
 def main():

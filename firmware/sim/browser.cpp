@@ -36,18 +36,29 @@ void move(double degrees, float speed) {
   remaining = degrees;
   target = speed;
 }
+const char* networks[] = {"Workshop", "Studio", "Guest", "Home"};
+const int modes[] = {1, 1, 0, 3};
+int selected = 0;
 void scan() {
   ui_radio_reply("BEGIN");
-  ui_radio_reply("AP 0 94 1 1 Workshop");
-  ui_radio_reply("AP 1 78 1 0 Studio");
-  ui_radio_reply("AP 2 65 0 0 Guest");
-  ui_radio_reply("AP 3 48 3 0 Home");
+  char line[52];
+  for (int i = 0; i < 4; ++i) {
+    snprintf(line, sizeof line, "AP %d %d %d %d %s", i, 94 - 15 * i, modes[i], selected == i, networks[i]);
+    ui_radio_reply(line);
+  }
   ui_radio_reply("END");
 }
 void join(const char* ssid, int, const char*) {
   // Ignore any entered characters, including the sample password.
+  for (int i = 0; i < 4; ++i) if (!strcmp(ssid, networks[i])) selected = i;
+  ui_access_point("", "", false);
   ui_station(ssid, "192.168.1.54", true);
   ui_radio_reply("OK 192.168.1.54");
+}
+bool share(const char* ssid, int mode, char* key) {
+  if (selected < 0 || strcmp(networks[selected], ssid) || mode != modes[selected]) return false;
+  strcpy(key, mode ? "example1" : "");  // never forward characters typed into the demo
+  return true;
 }
 }
 
@@ -58,6 +69,7 @@ EXPORT(init) void init(int light, int english) {
   hal.motorMoving = [] { return autoMove; };
   hal.scanWifi = scan;
   hal.joinWifi = join;
+  hal.shareWifi = share;
   prefs = {4.f, english, 80, 16, 200, 6.f, 0, 1.f, HOME_CARD, 0};
   prefs.theme = light;
   prefs.buzzPin = 20;
@@ -66,6 +78,7 @@ EXPORT(init) void init(int light, int english) {
 }
 
 EXPORT(radio) void radio(int stage) {
+  selected = stage == 0 ? 0 : -1;
   ui_station(stage == 0 ? "Workshop" : "", stage == 0 ? "192.168.1.54" : "", stage == 0);
   ui_access_point(stage == 0 ? "" : "Spin-AB0123", stage == 0 ? "" : "ABCDEF234567", stage == 2);
 }

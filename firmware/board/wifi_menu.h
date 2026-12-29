@@ -1,4 +1,4 @@
-// Shared keyboard for local Wi-Fi and the explicit Raspberry Pi fallback.
+// The dial selects one network. ESP32 and Pi independently verify it before joining.
 #pragma once
 
 #include <stdint.h>
@@ -84,6 +84,17 @@ struct WifiMenu {
     return false;
   }
 
+  static int appendHex(char* dest, const char* data, int length) {
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < length; ++i) {
+      uint8_t c = data[i];
+      *dest++ = digits[c >> 4];
+      *dest++ = digits[c & 15];
+    }
+    *dest = 0;
+    return 2 * length;
+  }
+
   void join(float t, void (*send)(const char*), void (*station)(const char*, int, const char*)) {
     stage = JOINING;
     started = t;
@@ -97,13 +108,8 @@ struct WifiMenu {
     // is reversible so the entire command must be excluded from diagnostic logs.
     char cmd[152];
     int pos = snprintf(cmd, sizeof cmd, "EV WIFI JOIN %d ", networks[selected].id);
-    static const char digits[] = "0123456789abcdef";
     if (!length) cmd[pos++] = '-';
-    for (int i = 0; i < length; ++i) {
-      uint8_t c = password[i];
-      cmd[pos++] = digits[c >> 4];
-      cmd[pos++] = digits[c & 15];
-    }
+    else pos += appendHex(cmd + pos, password, length);
     cmd[pos] = 0;
     clearPassword();
     send(cmd);

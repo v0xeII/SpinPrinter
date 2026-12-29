@@ -118,7 +118,7 @@ class VirtualBoard {
     this.send("URL http://192.168.1.42");
     this.send("NET Workshop");
     this.send("HOST spinprinter.local");
-    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2");
+    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2 wscan=1");
     this.advance(3600);
   }
   send(line) {
@@ -308,9 +308,21 @@ class VirtualBoard {
         break;
       case "WIFI":
         if (verb === "SCAN") {
-          ["BEGIN", "AP 0 95 1 1 Workshop", "AP 1 75 1 0 Studio", "AP 2 58 0 0 Guest", "END"]
-            .forEach(item => this.send("WIFI " + item));
-        } else this.send("WIFI OK 192.168.1.42");
+          this.send("WIFI BEGIN");
+          this.piScan=[];
+          ["Workshop","Studio","Guest","Home"].forEach((name,i)=>{
+            if(p && p!==Array.from(encoder.encode(name),c=>c.toString(16).padStart(2,"0")).join("")) return;
+            const active=(this.piNetwork??0)===i?1:0;
+            const id=this.piScan.push(i)-1;
+            this.send("WIFI AP "+[id,95-15*i,[1,1,0,3][i],active,name].join(" "));
+          });
+          this.send("WIFI END");
+        } else if(verb==="JOIN") {
+          if(this.piScan?.[p]===undefined) {this.send("WIFI ERROR STALE"); break;}
+          this.piNetwork=this.piScan[p];
+          this.send("NET "+["Workshop","Studio","Guest","Home"][this.piNetwork]);
+          this.send("WIFI OK 192.168.1.42");
+        }
         break;
       case "UPDCHECK": this.send("UPD NONE"); break;
       case "REBOOT": case "POWEROFF": this.send(this.english ? "MSG Simulation" : "MSG Демонстрация"); break;
@@ -351,10 +363,12 @@ class VirtualBoard {
   scene(name) {
     const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", sweep:this.proposed?"oouou":"oo",
       speed:"ooddo", settings:"ddo", projector:"ddodo",
-      calibration:"ddodoo", focus:"ddodooo", center:"ddodooddo", collimation:"ddodoodddo", runout:"ddodooddddo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
-      connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", pins:this.proposed?"ddoddddoddo":"ddoddddo", history:this.proposed?"dddo":"o",
+      focus:"ddodooo", collimation:"ddodoodddo", runout:"ddodooddddo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
+      connect:"do", wifi:"doo", password:"doodo", ap:"do", system:"ddoddddo", pins:"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",
-      width:this.proposed?"ddodoododdoddd":"ddodoodo", memory:this.proposed?"ddodoododdddod":"ddodoodo"};
+      memory:"ddodoodo"};
+    if(this.proposed) Object.assign(paths,{focus:"ddodoo",fit:"ddododo",collimation:"ddododdo",
+      runout:"ddododddo",exposure:"ddodouuo",memory:"ddodododdod",pins:"ddoddddodo"});
     if (name === "ap") {this.wasm.radio(1); this.send("URL http://127.0.0.1");}
     for (const action of paths[name] || "") {
       this.key({o:3, d:2, u:1, b:4}[action]);

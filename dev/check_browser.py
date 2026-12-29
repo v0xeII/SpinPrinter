@@ -332,14 +332,19 @@ def verify_web(page, url, pr):
     loc("#fitLeft").press("ArrowLeft")
     loc("#fitRight").press("ArrowRight")
     before = page.evaluate("[fit.left,fit.right]")
-    loc('.fit-jog [data-edge=width][data-step="1"]').click()
-    assert page.evaluate("[fit.left,fit.right]") == [before[0]-1, before[1]+1]
-    loc("#fitBand").press("Shift+ArrowLeft")
-    assert page.evaluate("[fit.left,fit.right]") == [before[0]-11, before[1]-9]
+    expect(loc("#fit [role=slider]")).to_have_count(2)
+    expect(loc("#fit [data-edge=width], #fit [data-edge=band]")).to_have_count(0)
+    expect(loc("#projector #pDiam")).to_be_disabled()
+    loc('.fit-jog [data-edge=left][data-step="-1"]').click()
+    assert page.evaluate("[fit.left,fit.right]") == [before[0]-1, before[1]]
+    loc("#fitRight").press("Shift+ArrowLeft")
+    assert page.evaluate("[fit.left,fit.right]") == [before[0]-1, before[1]-10]
     loc("#memory summary").click()
     loc("#previous button").first.click()
     assert page.evaluate("[fit.left,fit.right]") == [before[0]+1, before[1]-1]
-    loc("#fitBand").press("ArrowRight")
+    expect(loc("#fitLeft")).to_be_focused()
+    loc("#fitLeft").press("ArrowRight")
+    loc("#fitRight").press("ArrowRight")
     loc("#fitSave").click()
     expect(loc("#fitEditor")).to_be_hidden()
     assert pr.settings["calibrated"] and not pr.fit_owner
@@ -408,11 +413,15 @@ def verify_optics(page):
     loc = page.locator
     with tempfile.TemporaryDirectory() as tmp:
         for mode in ("fit", "focus", "center", "collimation", "runout"):
-            if mode == "fit":
-                loc('#choices [data-value="fit"]').click()
+            if mode == "center":
+                # The older board can still request this mask, the new menu needs no separate centering.
+                expect(loc('#more option[value="center"], #more option[value="width"]')).to_have_count(0)
             else:
-                loc("#more").select_option(mode)
-            assert page.evaluate("s=>boards.every(b=>b.projector.mode===s)", mode)
+                if mode == "fit":
+                    loc('#choices [data-value="fit"]').click()
+                else:
+                    loc("#more").select_option(mode)
+                assert page.evaluate("s=>boards.every(b=>b.projector.mode===s)", mode)
             for left, right in ((440, 840), (395, 885), (0, 129), (505, 1280)):
                 path = (server.fit_pattern(tmp, 1280, 800, left, right) if mode == "fit" else
                         server.optics_pattern(tmp, mode, 1280, 800, left, right))
@@ -442,6 +451,59 @@ def verify_optics(page):
     expect(loc(".base .projector-output")).to_be_visible()
     loc("#link button[data-value=both]").click()
     print("Optics: 20 controller masks match offline masks. Draft preview, Back and blackout OK")
+
+
+def verify_wifi_handoff(page):
+    """Run the actual WASM UI against the Pi worker. Replace only the radio and nmcli."""
+    page.select_option("#more", "wifi")
+    scan = page.evaluate("""() => {
+      const b=boards[1];
+      b.events=[];
+      b.onEvent=cmd=>b.events.push(cmd.join(" "));
+      for (const key of [2,3,...Array(8).fill(3),1,1,3]) {b.key(key); b.advance(340);}
+      b.advance(500);
+      return b.events.splice(0);
+    }""")
+    assert scan == ["WIFI SCAN " + b"Studio".hex()], scan
+
+    def receive(lines):
+        return page.evaluate("""lines=>{
+          const b=boards[1];
+          for (const line of lines) b.send(line);
+          b.advance(500);
+          return b.events.splice(0);
+        }""", lines)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pr, _ = make_printer(tmp)
+        reply = threading.Event()
+
+        def capture(line):
+            pr.esp.sent.append(line)
+            if line.startswith(("WIFI END", "WIFI OK ", "WIFI ERROR ")):
+                reply.set()
+            return True
+
+        pr.esp.send = capture
+        rows = "".join(f"no:99:WPA2:{f'Lab {i}'.encode().hex()}\n" for i in range(24))
+        rows += f"no:20:WPA2:{b'Studio'.hex()}\n"
+        responses = ["wlan0:wifi:disconnected\n", rows, "", "", "192.0.2.12/24\n", ""]
+        with mock.patch.object(server, "_nmcli", side_effect=responses) as nmcli:
+            pr.on_esp_event(scan[0])
+            assert reply.wait(2)
+            assert pr.esp.sent == ["WIFI BEGIN", "WIFI AP 0 20 1 0 Studio", "WIFI END"]
+            join = receive(pr.esp.sent)
+            # The demo substitutes a known key. No user's input leaves the UI.
+            assert join == ["WIFI JOIN 0 " + b"example1".hex()]
+            reply.clear()
+            pr.esp.sent.clear()
+            pr.on_esp_event(join[0])
+            assert reply.wait(2)
+            assert pr.esp.sent[-2:] == ["NET Studio", "WIFI OK 192.0.2.12"]
+            assert receive(pr.esp.sent) == []
+            assert nmcli.call_args_list[3].kwargs["password"] == b"example1"
+            assert nmcli.call_args_list[-1].args[-2:] == ("connection.autoconnect", "yes")
+    print("Wi-Fi: single dial choice, ESP and Pi, 24 stronger networks, saved after DHCP OK")
 
 
 def verify_comparison(page, path):
@@ -477,6 +539,18 @@ def verify_comparison(page, path):
       return Object.keys(screens).length;
     }""")
     verify_optics(page)
+    loc("#more").select_option("wifi")
+    # One screen selection joins the guest AP on the ESP and sends a single join to the Pi.
+    commands, network = page.evaluate("""() => {
+      const b=boards[1];
+      for (const key of [2,2,3,3]) {b.key(key); b.advance(340);}
+      b.advance(1000);
+      return [b.outputs,b.piNetwork];
+    }""")
+    assert network == 2 and commands == ["WIFI SCAN", "WIFI JOIN"], (network, commands)
+    loc('#choices [data-value="connect"]').click()
+    assert page.evaluate("boards[1].image.data.slice(0,3).every(v=>v===0)")
+    verify_wifi_handoff(page)
     loc("#more").select_option("incomplete")
     assert page.evaluate("boards[1].log[0].shown===358 && boards[1].log[0].total===360")
     loc(".future .knob").click()
@@ -724,10 +798,11 @@ def verify_edits(page):
         expect(loc("#mOff")).to_be_disabled()
         loc("#lang").click()
         expect(loc("#rpmSet")).to_have_value("2.1")
+        loc("[data-tab=projector]").click()
         loc("#pWall").fill("1,25")
         expect(loc("#pWall")).to_have_value("1.25")
-        loc("#pSave").click()
-        expect(loc("#pSave")).to_have_text("Saved")
+        loc("#calSave").click()
+        expect(loc("#calSave")).to_have_text("Saved")
         assert pr.profile()["vial"]["wall_mm"] == 1.25
         loc("#lang").click()
         expect(loc("#pWall")).to_have_value("1,25")
@@ -802,10 +877,13 @@ def verify_controls(page):
         page.wait_for_function("() => Array.from(document.fonts).filter(f=>f.status==='loaded').length===2")
         verify_type(page)
         page.unroute(url)
+        expect(loc("body")).to_have_css("background-color", "rgb(0, 0, 0)")
         loc("#theme").click()
         expect(loc("#theme")).to_have_attribute("aria-checked","false")
         expect(loc("html")).to_have_attribute("data-theme","light")
+        expect(loc("body")).not_to_have_css("background-color", "rgb(0, 0, 0)")
         loc("#theme").click()
+        expect(loc("body")).to_have_css("background-color", "rgb(0, 0, 0)")
         loc("#files .go").first.click()
         expect(loc("#shGo")).to_be_enabled()
         value = float(loc("#shRpm").input_value().replace(",", "."))
@@ -841,6 +919,23 @@ def verify_controls(page):
         expect(loc("#conflict")).to_be_visible()
         expect(loc("#conflictValues")).to_contain_text("Со слайсера")
         expect(loc("#pSave")).to_be_disabled()
+        # A conflicting name must not block or leak into a calibration edit.
+        loc("[data-tab=projector]").click()
+        expect(loc("#projector #pIrr, #projector #pContrast, #projector #pDiam, #projector #pWall, #projector #pN")).to_have_count(5)
+        loc("#pWall").fill("1,25")
+        assert pr.set_profile({"vial_wall_mm":1.5}) is None
+        expect(loc("#calConflict")).to_be_visible()
+        expect(loc("#calSave")).to_be_disabled()
+        loc("#calKeep").click()
+        with page.expect_request(lambda r:r.url.endswith("/api/printer") and r.method=="POST") as update:
+            loc("#calSave").click()
+        payload=update.value.post_data_json
+        assert set(payload)=={"revision","vial_wall_mm"} and payload["vial_wall_mm"]==1.25
+        expect(loc("#calSave")).to_have_text("Сохранено")
+        assert pr.profile()["name"]=="Со слайсера"
+        loc("[data-tab=settings]").click()
+        expect(loc("#conflict")).to_be_visible()
+        expect(loc("#pName")).to_have_value("Из браузера")
         loc("#pKeep").click()
         expect(loc("#pSave")).to_be_enabled()
         loc("#pSave").click()
@@ -897,12 +992,12 @@ def verify_slicer_handoff(page, source, sample):
             loc("[data-clear]").click()
             expect(loc("#files .go")).to_have_count(3)
             slicer.write_profile(target, {"vial_diameter_mm": 32, "vial_wall_mm": 2})
-            loc('[data-tab="settings"]').click()
+            loc('[data-tab="projector"]').click()
             expect(loc("#pDiam")).to_have_value("32")
             expect(loc("#pWall")).to_have_value("2")
             loc("#pDiam").fill("36")
-            loc("#pSave").click()
-            expect(loc("#pSave")).to_be_disabled()
+            loc("#calSave").click()
+            expect(loc("#calSave")).to_be_disabled()
             page.wait_for_function("() => !savingProfile && PROF.vial.diameter_mm===36")
             assert slicer.get_printer_profile(target)["vial"]["diameter_mm"] == 36
     print("SpinSlicer: upload, live library, physical confirmation, decline and two-way profile OK")

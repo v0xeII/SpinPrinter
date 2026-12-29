@@ -45,7 +45,11 @@ static struct {
   void disconnectAsync() { connected = false; ip.value = 0; }
   Address localIP() { return ip; }
   String SSID() { return name; }
-  String SSID(int i) { return i == 0 ? ssid : "Guest"; }
+  bool crowded = false;
+  String SSID(int i) {
+    if (crowded) return i >= 24 ? ssid : ("Lab" + std::to_string(i));
+    return i == 0 ? ssid : "Guest";
+  }
   int RSSI(int) { return -50; }
   wifi_auth_mode_t encryptionType(int i) { return i == 1 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK; }
   int scanNetworks(bool, bool, bool, int) { return WIFI_SCAN_RUNNING; }
@@ -166,4 +170,11 @@ int main() {
   String command = "EV WIFI JOIN 0 ";
   for (size_t i = 0; i < key.size(); ++i) command += "61";
   assert(replies.back() == command && !menu.length && !*menu.password);
+  replies.clear();
+  WiFi.crowded = WiFi.connected = true;
+  WiFi.name = ssid;
+  finishScan(26);
+  assert(replies.size() == 18 && replies[16] == "AP 15 100 1 1 " + ssid);
+  assert(!station_share("Different", 1, shared));
+  assert(!station_share(ssid.c_str(), 0, shared));
 }
