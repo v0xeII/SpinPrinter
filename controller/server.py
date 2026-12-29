@@ -1780,6 +1780,25 @@ class Printer:
             return None
         return r
 
+    def best_turns(self, f, need):
+        """Pick the closest whole turn that keeps the light time and fits HDMI and motor limits.
+
+        Speed is monotonic in turns, so an interval works even when a faster source needs
+        many fewer turns. Keep in step with bestTurns() on the display. Ties go slower.
+        """
+        near = max(1, math.ceil(need - 0.5))
+        if self.angle_mode:
+            rpm = f["rpm"]
+            low = max(1, math.ceil(need * self.RPM_RANGE[0] / rpm - 1e-9))
+            high = math.floor(need * self.max_rpm(f) / rpm + 1e-9)
+            if low <= high:
+                n = min(max(near, low), high)
+                if self.speed_for(rpm, n, need) is not None:
+                    return n
+        # No exact solution within the trim range. Show the deviation or the speed
+        # error in the normal way. _check still enforces the measured refresh rate.
+        return near
+
     # "How did it come out?" moves a correction. For a file that names its resin it is that resin's
     # (another resin's prints are not moved by it); the general one (the screen's "Correction" row,
     # settings["factor"]) stays the user's. The light is plan x general x resin correction.
@@ -1802,14 +1821,7 @@ class Printer:
             if not _num(revs, positive=True) or int(revs) != revs:
                 raise PrintError("задайте целое число оборотов больше нуля")
         elif revs is None and need:
-            near = max(1, round(need))  # the nearest whole number first, then its neighbours
-            for n in sorted({near, max(1, near - 1), near + 1}, key=lambda n: (abs(n - need), n)):
-                rpm = self.speed_for(f["rpm"], n, need)
-                if rpm:
-                    revs = n
-                    break
-            if revs is None:
-                revs = near
+            revs = self.best_turns(f, need)
         elif revs is None:
             revs = int(self.settings["default_revs"])
         revs = max(1, int(revs))

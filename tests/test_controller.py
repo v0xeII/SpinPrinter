@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import queue
 import shutil
@@ -1207,6 +1208,53 @@ class WholeTurns(Tmp):
         p = self.plan(pr, 5.35, revs=12)  # far off: the speed cannot, the deviation is shown
         self.assertEqual(p["rpm"], 4.0)
         self.assertGreater(p["dose_dev_pct"], 100)
+
+    def test_auto_respects_the_actual_projector_for_all_turns(self):
+        pr, usb = make_printer(self.tmp)
+        pr.proj.hz = 60.0
+        meta = spin_meta(video_fps=60, plan={"revolutions": 5.55})
+        make_spin(os.path.join(usb, "near.spin"), meta=meta)
+        f = pr.lib.list()[0]
+        p = pr.plan_for(f)
+        self.assertEqual(p["revs"], 5)  # six would need 3.24 rpm on a 3 rpm display
+        self.assertAlmostEqual(p["rpm"], 3 * 5 / 5.55)
+        self.assertAlmostEqual(p["time_s"], 111)
+        self.assertTrue(p["dose_exact"])
+        self.assertIsNone(pr._check(f["id"])[0])
+        # A manual choice stays visible with its error instead of being silently replaced.
+        self.assertIn("предел", pr._check(f["id"], revs=6)[0])
+        self.assertIn("предел", pr._check(f["id"], revs=5, rpm=3.1)[0])
+        # A 66 fps source on a 60 Hz projector can need several fewer turns.
+        p = pr.plan_for(dict(f, rpm=3.3, plan_revs=32.4))
+        self.assertEqual(p["revs"], 29)
+        self.assertLessEqual(p["rpm"], 3)
+        self.assertAlmostEqual(p["dose_dev_pct"], 0)
+        # No exact solution in the allowed range. Keep the existing start interlock.
+        pr.proj.hz = 35
+        self.assertIn("предел", pr._check(f["id"])[0])
+
+    def test_turn_ties_match_the_screen_and_respect_the_motor_minimum(self):
+        pr, _ = make_printer(self.tmp)
+        self.assertEqual(self.plan(pr, 4.5)["revs"], 4)
+        self.assertEqual(self.plan(pr, 5.5)["revs"], 5)
+        self.assertEqual(self.plan(pr, 5.5, rpm=1.0)["revs"], 6)
+
+    def test_auto_picks_the_nearest_feasible_turn(self):
+        pr, _ = make_printer(self.tmp)
+        # Compare the interval shortcut to trying every possible whole-turn setting.
+        for hz in (24, 50, 59.94, 60, 120):
+            pr.proj.hz = hz
+            for frames in (120, 360, 720, 1200, 3600):
+                for rpm in (0.9, 1, 1.5, 2.98, 3, 5, 9.99, 24, 30, 31):
+                    f = {"frames_per_rev": frames, "rpm": rpm}
+                    limit = pr.max_rpm(f)
+                    for target in (0.4, 1, 2.5, 4.5, 5.35, 5.55, 9.9, 32.4, 99.8):
+                        allowed = [n for n in range(1, 121)
+                                   if (pr.speed_for(rpm, n, target) or math.inf) <= limit + 1e-9]
+                        if allowed:
+                            self.assertEqual(pr.best_turns(f, target),
+                                             min(allowed, key=lambda n: (abs(n - target), n)),
+                                             (hz, frames, rpm, target, limit))
 
     def test_the_video_player_keeps_its_speed(self):
         pr, _ = make_printer(self.tmp, proj=FakeMpv())  # mpv: the video's clock drives the light
