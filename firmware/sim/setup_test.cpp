@@ -751,6 +751,55 @@ static void pagedLibrary() {
   keys({K_BACK, K_UP, K_UP, K_UP});
 }
 
+static void viewProjection() {
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 3 5 1 1 0 105 0", nowMs);
+  ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 тест.spin", nowMs);
+  ui_line("FL VIEWS 0 720", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 105", nowMs);
+  keys({K_OK, K_UP});
+  auto selected = steadyFrame("Frames button");
+  keys({K_OK});
+  EXPECT("EV VIEW 105 0 1 0");
+  auto loading = steadyFrame("Loading preview");
+  ui_line("VIEW 1 BEGIN 66 126", nowMs);
+  for (int i = 0; i < 45; i++) {
+    std::string row = "VIEW 1 " + std::to_string(i) + " " + std::string(128, i & 1 ? 'f' : '5');
+    ui_line(row.c_str(), nowMs);
+    if (i == 42) assert(loading == steadyFrame("Incomplete preview"));
+  }
+  ui_line("VIEW 1 END", nowMs);
+  auto ready = steadyFrame("Complete preview");
+  assert(ready != loading);
+  for (int i = 0; i < 3; i++) {
+    ui_key(K_DOWN, nowMs);
+    frames(32);
+  }
+  frames(176);
+  EXPECT("EV VIEW 105 0 4 3");
+  ui_line("VIEW 1 ERROR", nowMs);
+  auto pending = steadyFrame("No old preview error");
+  ui_line("VIEW 4 BEGIN -1 -1", nowMs);
+  ui_line("VIEW 4 0 truncated", nowMs);
+  ui_line("VIEW 4 END", nowMs);
+  assert(pending != steadyFrame("Rejected preview"));
+  keys({K_BACK});
+  EXPECT("EV VIEW CLOSE");
+  ui_line("VIEW 4 ERROR", nowMs);
+  assert(selected == steadyFrame("Back from preview"));
+  keys({K_OK, K_UP});
+  assert(events.size() == 2 && events.back() == "EV VIEW 105 0 6 35");
+  events.clear();
+  keys({K_OK});
+  EXPECT("EV VIEW CLOSE");
+  keys({K_DOWN, K_OK});
+  EXPECT("EV RUN 105 0 6 100.00 3.0 auto end");
+  returnHome();
+}
+
 static int saves, configurations;
 static Settings saved;
 static void reversibleSettings() {
@@ -828,6 +877,7 @@ int main() {
   calibration();
   wifiSetup();
   pagedLibrary();
+  viewProjection();
   puts("Back navigation, print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
   return 0;
 }

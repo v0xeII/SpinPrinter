@@ -779,6 +779,18 @@ class Api(Tmp):
         self.assertEqual(plan["revs"], 5)
         self.assertEqual(plan["warnings"], ["thin wall"])
 
+    def test_frame_is_on_demand_and_revision_bound(self):
+        path = "/api/frame?id=lib%2Fjob.spin&rev=abc&sample="
+        self.assertEqual(self.req("GET", path + "0")[0], 409)
+        self.assertEqual(self.req("GET", path + "-1")[0], 400)
+        output = {"left": 65, "right": 120, "gray": b"\x00\x7f\xff", "number": 23, "views": 36, "total": 792}
+        with mock.patch.object(self.pr, "frame", return_value=output) as get:
+            status, data, kind = self.req("GET", path + "1")
+            get.assert_called_once_with("lib/job.spin", "abc", 1)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["gray"], "AH//")
+        self.assertIn("application/json", kind)
+
     def test_panel_reduces_events_and_preserves_full_http_api(self):
         make_spin(os.path.join(self.usb, "куб.spin"))
         f = self.req("GET", "/api/files")[1][0]
@@ -1450,6 +1462,121 @@ class Exposure(Tmp):
         pr.result("over")
         self.assertEqual(pr.settings["factor"], 0.95)
         self.assertEqual(pr.esp.sent, ["EXPOSURE 95"])
+
+
+class FrameReview(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.pr, usb = make_printer(self.tmp, calibrated=True, offset_px=40, vial_px=400)
+        self.archive = os.path.join(usb, "Решётка.spin")
+
+    def clip(self, video=VIDEO, **params):
+        meta = spin_meta(video, video_frames=80, video_frames_per_rev=72, **params)
+        make_spin(self.archive, meta, video)
+        return self.pr.panel_files()[0]
+
+    def test_only_a_listed_unchanged_source_can_be_decoded(self):
+        p = self.pr
+        f = self.clip()
+        fid, rev = f["id"], f["revision"]
+        self.assertEqual(f["views"], 36)
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError):
+            for name, revision, sample in [("lib/../cut.spin", rev, 0), (fid, "", 0), (fid, rev, -1), (fid, rev, 36)]:
+                self.assertIsNone(p.frame(name, revision, sample))
+            for state in ("wait", "print"):
+                p.state = state
+                self.assertIsNone(p.frame(fid, rev, 0))
+            p.state, p.motor_requested = "idle", True
+            self.assertIsNone(p.frame(fid, rev, 0))
+            p.motor_requested = False
+            os.unlink(self.archive)
+            self.assertIsNone(p.frame(fid, rev, 0))
+            self.assertIsNone(p.preview)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_real_movie_ordinals_centering_and_cache(self):
+        # 80 distinct luminances, one turn of 72 frames. Ordinals must not
+        # drift towards the last frame or begin repeating a second turn.
+        path = os.path.join(self.tmp, "tiny.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-s", "64x40", "-pix_fmt", "gray", "-r", "30",
+                        "-i", "-", "-c:v", "mpeg4", "-q:v", "1", path], check=True,
+                       input=b"".join(bytes([20 + i * 2]) * 64 * 40 for i in range(80)))
+        f = self.clip(rb(path), video_offset_px=0)
+        p = self.pr
+        def get(index):
+            return p.frame(f["id"], f["revision"], index)
+        first = get(0)
+        self.assertIsNotNone(first)
+        deck = p.preview
+        for index in [35, 18, 8, 0]:
+            frame = get(index)
+            self.assertIs(p.preview, deck)
+            self.assertEqual((frame["number"], frame["total"], frame["views"]), (index * 2 + 1, 72, 36))
+            self.assertEqual((frame["left"], frame["right"]), (72, 132))
+            self.assertEqual(len(frame["gray"]), 192 * 120)
+            self.assertEqual(frame["gray"][:6], bytes(6))
+            self.assertAlmostEqual(frame["gray"][80], 20 + 4 * index, delta=3)
+        p.settings["offset_px"] = -40
+        self.assertEqual(get(0)["gray"][-6:], bytes(6))
+        self.assertFalse(p.proj.sent or p.esp.sent)
+        # Replacing the archive under the same name invalidates the contact sheet.
+        with open(self.archive, "ab") as out:
+            out.write(b"more")
+        self.assertIsNone(get(0))
+
+    def test_bad_mp4_and_short_clips(self):
+        p = self.pr
+        f = self.clip()
+        self.assertIsNone(p.frame(f["id"], f["revision"], 0))
+        self.assertEqual(p.frame_count(dict(f, frames_per_rev=2)), 2)
+        self.assertEqual(p.frame_count(dict(f, frames_per_rev=81)), 0)
+        self.assertFalse(p.proj.sent or p.esp.sent)
+
+    def test_serial_latest_ticket_and_no_start(self):
+        p = self.pr
+        self.clip()
+        p.send_list(0)
+        self.assertIn("FL VIEWS 0 72", p.esp.sent)
+        page = p.list_generation
+        p.esp.sent.clear()
+        started, allow = threading.Event(), threading.Event()
+
+        def view(fid, rev, index, stale):
+            started.set()
+            allow.wait(2)
+            return dict(left=70, right=130, gray=bytes([255, 255, 0, 0]) * (192 * 30))
+
+        with mock.patch.object(p, "frame", side_effect=view):
+            p.on_esp_event(f"VIEW {page} 0 11 0")
+            self.assertTrue(started.wait(1))
+            p.on_esp_event(f"VIEW {page} 0 12 1")
+            p.on_esp_event(f"VIEW {page} 0 13 2")
+            allow.set()
+            for _ in range(200):
+                if not p.view_running:
+                    break
+                time.sleep(0.005)
+        lines = p.esp.sent
+        self.assertEqual(lines[0], "VIEW 13 BEGIN 70 130")
+        self.assertEqual(lines[-1], "VIEW 13 END")
+        self.assertEqual(len(lines), 47)
+        for i, line in enumerate(lines[1:-1]):
+            self.assertEqual(line, f"VIEW 13 {i} " + "f0" * 64)
+            self.assertLess(len(line), 160)
+        p.on_esp_event(f"VIEW {page - 1} 0 14 2")
+        self.assertEqual(lines[-1], "VIEW 14 ERROR")
+        self.assertFalse(p.proj.sent or p.busy())
+
+    def test_print_preempts_background_decoder(self):
+        p = self.pr
+        f = self.clip()
+        p.preview = mock.Mock()
+        running = p.preview
+        with mock.patch.object(threading.Thread, "start"):
+            self.assertIsNone(p.start(f["id"]))
+        running.cancel.assert_called_once_with()
+        self.assertIsNone(p.preview)
+        self.assertTrue(p.busy())
 
 
 class DisplayLibrary(Tmp):

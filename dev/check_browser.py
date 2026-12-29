@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from unittest import mock
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright, expect
@@ -79,6 +80,29 @@ def verify_web(page, url, pr):
     loc("#source").select_option("")
     loc("#files .go").filter(has_text="Решётка").click()
     expect(loc("#shGo")).to_be_enabled()
+    # Invalid demo MP4, then a controlled decoder. Closing either way keeps
+    # the edited form, and Start is never actionable from the viewer.
+    with mock.patch.object(pr, "frame", return_value=None):
+        loc("#shFrames").click()
+        expect(loc("#retryFrame")).to_be_visible()
+        expect(loc("#shGo")).to_be_hidden()
+        expect(loc("#shGo")).to_be_disabled()
+    def decoded(preview):
+        with preview.cv:
+            preview.frames = [bytes([i + 50]) * (192 * 120) for i in range(len(preview.indices))]
+            preview.finished = True
+            preview.cv.notify_all()
+    with mock.patch.object(server.FramePreview, "_decode", decoded):
+        loc("#retryFrame").click()
+        expect(loc("#counter")).to_have_text("Кадр 1 / 1200")
+        expect(loc("#guide")).to_be_hidden()
+        loc("#seek").press("End")
+        expect(loc("#counter")).to_have_text("Кадр 1167 / 1200")
+        assert page.evaluate("document.querySelector('#frameCanvas').getContext('2d').getImageData(0,0,1,1).data[0]") == 85
+        page.keyboard.press("Escape")
+        expect(loc("#shFrames")).to_be_focused()
+        expect(loc("#shGo")).to_be_enabled()
+    assert pr.state == "idle" and not pr.proj.sent
     # The printer does not start on preview, even while the speed is edited.
     loc("#shRpm").fill("4")
     expect(loc("#shSum")).to_contain_text("Предел")
@@ -92,6 +116,11 @@ def verify_web(page, url, pr):
     expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "true")
     loc("#shRpm").fill("1.8")
     loc("#shTurns").fill("4")
+    loc("#shFrames").click()
+    expect(loc("#shGo")).to_be_hidden()
+    loc("#frameBack").click()
+    expect(loc("#shTurns")).to_have_value("4")
+    expect(loc("#shRpm")).to_have_value("1.8")
     loc("#delay").fill("")
     expect(loc("#shGo")).to_be_disabled()
     loc("#delay").fill("0")
@@ -218,6 +247,12 @@ def verify_comparison(page, path):
       theme='dark'; english=false;sceneName='home';refresh();
       return Object.keys(screens).length;
     }""")
+    loc('#choices [data-value="frames"]').click()
+    assert page.evaluate("boards[1].outputs.at(-1).startsWith('VIEW ')")
+    before = page.evaluate("boards[1].canvas.toDataURL()")
+    loc(".future canvas").hover()
+    page.mouse.wheel(0, 100)
+    page.wait_for_function("prior=>boards[1].canvas.toDataURL()!==prior", arg=before)
     for w in (320, 360, 375, 420, 721, 850, 1024, 1440):
         viewport(page, w)
         no_scroll(page, "compare")
@@ -233,6 +268,17 @@ def verify_comparison(page, path):
                 expect(frame.locator("#printer")).to_be_visible()
             assert frame.locator("#wifi").is_visible() == (state in ("ap", "offline"))
             assert frame.locator("#printer").is_visible() == (state != "offline")
+            if state in ("ready", "ap") and version=="next":
+                frame.locator("#files .go").first.click()
+                frame.locator("#shFrames").click()
+                expect(frame.locator("#counter")).to_have_text("Кадр 1 / 360")
+                expect(frame.locator("#edgeGuide")).to_be_visible()
+                frame.locator("#guide").click()
+                expect(frame.locator("#edgeGuide")).to_be_hidden()
+                frame.locator("#seek").press("ArrowRight")
+                expect(frame.locator("#counter")).to_have_text("Кадр 11 / 360")
+                frame.locator("#frameBack").click()
+                frame.locator("#shBack").click()
             if state == "offline":
                 frame.locator("#wifiToggle").click()
                 expect(frame.locator("#wifiForm")).to_be_visible()

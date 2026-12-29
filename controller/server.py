@@ -15,6 +15,7 @@
 Only needs: python3, python3-serial, ffmpeg (ffprobe), the projector player (or mpv). See install.sh.
 """
 import argparse
+import base64
 import glob
 import gzip
 import hashlib
@@ -1081,6 +1082,111 @@ def probe(path):
         return None
 
 
+class FramePreview:
+    """Up to 36 thumbnails from the first turn in file order. One decode per clip.
+
+    A read can return the first frame while the rest are still decoding. The
+    worker never calls the player, touches HDMI, or takes a printer lock.
+    """
+    W, H = 192, 120
+    LIMIT = 36
+    TIMEOUT = 25
+
+    def __init__(self, key, path, total):
+        self.key, self.path = key, path
+        n = min(total, self.LIMIT)
+        self.indices = [i * total // n for i in range(n)]
+        self.cv = threading.Condition()
+        self.frames = []
+        self.closed = self.finished = False
+        self.proc = None
+        threading.Thread(target=self._decode, name="frame-preview", daemon=True).start()
+
+    def cancel(self):
+        with self.cv:
+            self.closed = True
+            if self.proc is not None:
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+            self.cv.notify_all()
+
+    def _decode(self):
+        # Decode by frame ordinal, even if timestamps are irregular. Restrict
+        # input to the local MP4, with fixed-size output and one decoding thread.
+        select = "+".join(f"eq(n,{n})" for n in self.indices)
+        vf = (f"select='{select}',scale={self.W}:{self.H}:force_original_aspect_ratio=decrease:"
+              f"out_range=full:flags=area,pad={self.W}:{self.H}:(ow-iw)/2:(oh-ih)/2:black,format=gray")
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+                   "-protocol_whitelist", "file,pipe", "-threads", "1", "-f", "mov", "-i", self.path,
+                   "-map", "0:v:0", "-an", "-sn", "-frames:v", str(len(self.indices)), "-vf", vf,
+                   "-vsync", "0", "-threads", "1", "-flush_packets", "1", "-f", "rawvideo", "pipe:1"]
+        timer = threading.Timer(self.TIMEOUT, self.cancel)
+        try:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                with self.cv:
+                    self.proc = proc
+                    if self.closed:
+                        proc.kill()
+                        return
+                timer.start()
+                for _ in self.indices:
+                    gray = proc.stdout.read(self.W * self.H)
+                    if len(gray) != self.W * self.H:
+                        break
+                    with self.cv:
+                        if self.closed:
+                            break
+                        self.frames.append(gray)
+                        self.cv.notify_all()
+        except OSError:
+            pass  # no decoder / corrupt clip: report unavailable without affecting print controls
+        finally:
+            timer.cancel()
+            with self.cv:
+                self.proc = None
+                self.finished = True
+                self.cv.notify_all()
+
+    def read(self, index, obsolete=None):
+        end = time.monotonic() + self.TIMEOUT
+        with self.cv:
+            while not self.closed:
+                if obsolete and obsolete():
+                    break
+                if index < len(self.frames):
+                    return self.frames[index]
+                if self.finished or time.monotonic() >= end:
+                    break
+                self.cv.wait(0.1)
+        return None
+
+    @classmethod
+    def shifted(cls, gray, shift):
+        if not shift:
+            return gray
+        w = cls.W
+        d = min(w, abs(shift))
+        pad = bytes(d)
+        if shift > 0:
+            return b"".join(pad + gray[i:i + w - d] for i in range(0, len(gray), w))
+        return b"".join(gray[i + d:i + w] + pad for i in range(0, len(gray), w))
+
+    @classmethod
+    def lines(cls, ticket, view):
+        # 2x2 area average -> 96x60 at four bits. Exactly 45 chunks of 128
+        # hex digits fit the board's 160-byte lines and 48-entry UI queue.
+        g, w = view["gray"], cls.W
+        yield f"VIEW {ticket} BEGIN {view['left']} {view['right']}"
+        palette = "0123456789abcdef"
+        pixels = "".join(palette[(g[i] + g[i + 1] + g[i + w] + g[i + w + 1] + 34) // 68]
+                         for y in range(0, cls.H, 2) for i in range(y * w, y * w + w, 2))
+        for i in range(0, len(pixels), 128):
+            yield f"VIEW {ticket} {i // 128} {pixels[i:i + 128]}"
+        yield f"VIEW {ticket} END"
+
+
 class Library:
     """Prints uploaded over Wi-Fi ("lib/<name>") + prints on USB sticks ("usb/<stick>/<path>").
 
@@ -1096,6 +1202,7 @@ class Library:
         os.makedirs(self.spin_root, exist_ok=True)
         self.meta_path = os.path.join(root, "library.json")
         self.meta = load_json(self.meta_path, {})
+        self.frame_inputs = {}  # only already-listed .spin sources, keyed by their opaque file ID
         self.usb_dirs_fn = usb_dirs_fn
         self.lock = threading.Lock()
 
@@ -1253,7 +1360,26 @@ class Library:
             d["rev_s"] = rev_s
             d["rpm"] = 60.0 / rev_s
             d["revs"] = dur / rev_s
+        if d["format"] == "spin" and m.get("video") and not d.get("error"):
+            with self.lock:
+                self.frame_inputs[fid] = (path, d, m)
         return d
+
+    def frame_source(self, fid, revision):
+        """No library scan, path from a request, or unpack on a dial detent."""
+        with self.lock:
+            src = self.frame_inputs.get(fid)
+            if not src or self.meta.get(fid) is not src[2] or revision != src[1]["revision"]:
+                return None
+        path, entry, m = src
+        try:
+            st = os.stat(path)
+            if f"{st.st_size}:{st.st_mtime_ns}:vial" != m["key"]:
+                return None
+            file = os.stat(m["video"])
+            return entry, m["video"], (file.st_ino, file.st_size, file.st_mtime_ns)
+        except OSError:
+            return None
 
     def list(self):
         out = []
@@ -1318,11 +1444,13 @@ class Library:
             pass
         with self.lock:
             self.meta.pop(fid, None)
+            self.frame_inputs.pop(fid, None)
             self._save()
         return True
 
     def forget(self, fid):
         with self.lock:
+            self.frame_inputs.pop(fid, None)
             if self.meta.pop(fid, None) is not None:
                 self._save()
 
@@ -1502,6 +1630,9 @@ class Printer:
         self.fw_offer = None  # a firmware for the board (firmware_info), offered on its screen
         self.fw_state = {"state": "idle", "msg": ""}  # idle | flashing | ok | error
         self.update = None  # what the last "Check for updates" found: {tag, version, pi, fw}
+        self.preview = self.view_ticket = None
+        self.view_lock = threading.Lock()
+        self.view_running = False
         self.shapes = {}  # file id -> (preview stamp, SHAPE lines or None)
         self.upd_state = {"state": "idle", "msg": ""}  # idle | checking | none | available | updating | error
         # an update of the Raspberry ran before this start: say how it went once the board is there
@@ -1845,6 +1976,8 @@ class Printer:
             if f.get("rpm") and not f.get("error"):
                 plan = self.plan_for(f)
                 item["suggested"] = self._fields(plan, ("rpm", "time_s"))
+                if self.frame_count(f):
+                    item["views"] = min(self.frame_count(f), FramePreview.LIMIT)
             files.append(item)
         return files
 
@@ -2077,6 +2210,11 @@ class Printer:
             log("print:", self.size_warning(f))
             self.esp.send(f"MSG Кадры {f['width']}×{f['height']}, проектор {self.pw}×{self.ph}: размер не тот")
         self.state, self.msg = "wait", ""  # busy from this moment, not from when the thread runs
+        with self.view_lock:
+            self.view_ticket = None
+        if self.preview:
+            self.preview.cancel()
+            self.preview = None
         self.stop_flag.clear()
         self.stop_reason = ""
         threading.Thread(target=self._run_angle if self.angle_mode else self._run, name="printer-job",
@@ -2423,6 +2561,99 @@ class Printer:
         return (f"FL REC {index} {h.get('n') or 0} {date} {verdict} {h['revs']} {h['rpm']:.4f} "
                 f"{100 * h['factor']:.2f} {h.get('delay_s') or 0:.1f} {h['time_s']:.1f} {reason}")
 
+    def frame_count(self, f):
+        if not f or f.get("format") != "spin" or f.get("error") or not f.get("rpm"):
+            return 0
+        count = self.frames_per_turn(f)
+        return count if 0 < count <= min(f.get("frames") or 0, 100000) else 0
+
+    def frame(self, fid, revision, sample, obsolete=None):
+        """Read-only display preview. The actual projector never receives a frame."""
+        if self.controls_busy() or self.motor_requested:
+            return None
+        source = self.lib.frame_source(fid, revision)
+        if not source:
+            return None
+        f, path, stamp = source
+        count = self.frame_count(f)
+        if not 0 <= sample < min(count, FramePreview.LIMIT):
+            return None
+        key = (fid, revision, stamp)
+        with self.lock:
+            if self.controls_busy() or self.motor_requested or (obsolete and obsolete()):
+                return None
+            if not self.preview or self.preview.key != key or self.preview.closed:
+                if self.preview:
+                    self.preview.cancel()
+                self.preview = FramePreview(key, path, count)
+            preview = self.preview
+        gray = preview.read(sample, obsolete)
+        current = self.lib.frame_source(fid, revision) if gray else None
+        if not current or current[2] != stamp:
+            return None
+        with self.lock:
+            if self.preview is not preview or self.controls_busy() or self.motor_requested:
+                return None
+            # The film is in file order. For matching HDMI modes we can also
+            # show where it falls between the saved edges after centering.
+            shift, left, right = 0, -1, -1
+            if self.pw and self.ph and self.angle_mode and (f.get("width"), f.get("height")) == (self.pw, self.ph):
+                scale = min(preview.W / self.pw, preview.H / self.ph)
+                shift = round(self.offset_for(f) * scale)
+                l, r = self._vial_bounds()
+                if self.settings["calibrated"] and 0 <= l < r <= self.pw:
+                    margin = (preview.W - self.pw * scale) / 2
+                    left, right = round(margin + l * scale), round(margin + r * scale)
+        return dict(total=count, number=preview.indices[sample] + 1, views=len(preview.indices),
+                    left=left, right=right, gray=preview.shifted(gray, shift))
+
+    def _view_request(self, args):
+        # Only the newest detent matters. Never run the decoder, wait for a
+        # frame or send a whole image on the controller's serial event loop.
+        if args == ["CLOSE"]:
+            with self.view_lock:
+                self.view_ticket = None
+            return
+        if len(args) != 4 or not all(re.fullmatch(r"[0-9]{1,10}", x) for x in args):
+            return
+        gen, i, ticket, sample = map(int, args)
+        if (gen != self.list_generation or i >= len(self.list_selection) or not self.list_selection[i]
+                or self.controls_busy() or self.motor_requested):
+            self.esp.send(f"VIEW {ticket} ERROR")
+            return
+        fid, revision, _, _ = self.list_selection[i]
+        with self.view_lock:
+            self.view_ticket = (fid, revision, ticket, sample, gen)
+            if not self.view_running:
+                self.view_running = True
+                threading.Thread(target=self._send_views, name="send-preview", daemon=True).start()
+
+    def _send_views(self):
+        while True:
+            with self.view_lock:
+                request = self.view_ticket
+                if request is None:
+                    self.view_running = False
+                    return
+            fid, revision, ticket, sample, gen = request
+
+            def stale():
+                return (self.view_ticket is not request or self.list_generation != gen or self.controls_busy()
+                        or self.motor_requested or not self.esp.connected)
+
+            try:
+                view = self.frame(fid, revision, sample, stale)
+                out = FramePreview.lines(ticket, view) if view else [f"VIEW {ticket} ERROR"]
+                for line in out:
+                    if stale() or not self.esp.send(line):
+                        break
+            except Exception as e:  # noqa: BLE001 - never stall the next selection
+                log("frame preview:", type(e).__name__)
+            finally:
+                with self.view_lock:
+                    if self.view_ticket is request:
+                        self.view_ticket = None
+
     def send_list(self, start=None, *, recent=False):
         every = self.lib.list()
         extended = recent or start is not None
@@ -2477,6 +2708,8 @@ class Printer:
                 e.send(f"FL SPEED {i} {self.max_rpm(f):.4f}")
             if self.vial_mismatch(f):
                 e.send(f"FL RESLICE {i}")
+            if extended and self.frame_count(f):
+                e.send(f"FL VIEWS {i} {self.frame_count(f)}")
         e.send("FL EXPOSURE " + self.exposure_pct())
         e.send(f"FL END {self.list_generation}" if extended else "FL END")
 
@@ -2570,6 +2803,8 @@ class Printer:
             self.send_list(int(p[1]))
         elif p == ["RECENT"]:
             self.send_list(recent=True)
+        elif p[0] == "VIEW":
+            self._view_request(p[1:])
         elif p[0] == "RUN":
             err = self._run_selection(p[1:])
             if err:
@@ -3956,6 +4191,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(a.printer.status())
         if u.path == "/api/files":
             return self._json(a.printer.panel_files() if panel else a.printer.annotate(a.lib.list()))
+        if u.path == "/api/frame":
+            sample = q.get("sample", [""])[0]
+            if not re.fullmatch(r"[0-9]{1,2}", sample):
+                return self._json({"error": "sample"}, 400)
+            view = a.printer.frame(q.get("id", [""])[0], q.get("rev", [""])[0], int(sample))
+            if not view:
+                return self._json({"error": "unavailable"}, 409)
+            view["gray"] = base64.b64encode(view["gray"]).decode("ascii")
+            return self._json(view)
         if u.path == "/api/thumb":
             return self._file(*a.lib.thumb_file(q.get("id", [""])[0]))
         if u.path == "/api/printer":  # the printer profile for SpinSlicer

@@ -11,6 +11,38 @@ function decode64(s) {
   return Uint8Array.from(atob(s), c => c.charCodeAt(0));
 }
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+// Orthographic line integrals of three tiny solids. Used by both simulated
+// controllers only; these intensity values are illustrations, never print data.
+function sampleProjection(model, sample, left, right) {
+  const phi=sample*Math.PI/18, cs=Math.cos(phi), sn=Math.sin(phi);
+  const gray=new Uint8Array(192*120);
+  const l=Math.round(left*.15), r=Math.round(right*.15), mid=Math.round((l+r)/2);
+  function solid(x,y,z) {
+    if(model===1) {
+      // A sloped annulus with an opening.
+      const a=y*.82+z*.572, b=z*.82-y*.572;
+      return Math.abs(a)<3.5 && Math.abs(Math.hypot(x,b)-18)<4 && !(x>9 && Math.abs(b)<4);
+    }
+    if(model===2) {
+      return Math.abs(x)<19 && Math.abs(z)<12 && (Math.abs(y-14)<2.7 ||
+        Math.abs(z+7)<2.5 && y>-15 && y<15 && (Math.abs(x)>8 || Math.abs(y+7)>5));
+    }
+    if(Math.max(Math.abs(x),Math.abs(y),Math.abs(z))>16) return false;
+    const rod=v=>Math.abs(v-Math.round(v/10)*10)<1.5;
+    return rod(x+5)+rod(y+5)+rod(z+5)>=2;
+  }
+  for(let y=-26;y<=26;y++) for(let u=-27;u<=27;u++) {
+    if(mid+u<0 || mid+u>=192) continue;
+    let sum=0;
+    for(let d=-52;d<=52;d++) {
+      const v=d*.5;
+      if(solid(u*cs-v*sn,y,u*sn+v*cs)) sum++;
+    }
+    gray[(60+y)*192+mid+u]=Math.round(255*Math.pow(sum/68,.7));
+  }
+  return {left:l,right:r,views:36,number:sample*10+1,total:360,gray};
+}
+
 class VirtualBoard {
   constructor(module, canvas, proposed, theme, english) {
     this.canvas = canvas;
@@ -84,6 +116,7 @@ class VirtualBoard {
       }
       this.send(["FL", i, rpm, usb, plan, 4, (60 / rpm).toFixed(3), 1, name].join(" "));
       this.send("FL SPEED " + i + " 10.0000");
+      if (paged && name.endsWith(".spin")) this.send("FL VIEWS " + i + " 360");
     });
     this.send("FL EXPOSURE " + this.exposure);
     this.send(paged ? "FL END " + this.page : "FL END");
@@ -142,6 +175,20 @@ class VirtualBoard {
     switch (command) {
       case "LIST": this.files(Number(verb || 0), false, verb !== undefined); break;
       case "RECENT": this.files(0, true, true); break;
+      case "VIEW": {
+        if (Number(verb)!==this.page || verb==="CLOSE") break;
+        const prefix="VIEW "+args[2]+" ";
+        const v=sampleProjection(this.rows[+p], +args[3], this.left, this.right);
+        this.send(prefix+"BEGIN "+v.left+" "+v.right);
+        let chunk="", n=0;
+        for(let y=0;y<120;y+=2) for(let x=0;x<192;x+=2) {
+          const i=y*192+x, g=v.gray;
+          chunk+=Math.round((g[i]+g[i+1]+g[i+192]+g[i+193])/68).toString(16);
+          if(chunk.length===128) {this.send(prefix+(n++)+" "+chunk);chunk="";}
+        }
+        this.send(prefix+"END");
+        break;
+      }
       case "RUN":
         if (Number(verb) === this.page && args[6] === "end")
           this.start(this.rows[Number(p)], +args[2], +args[3], +args[4], args[5]);
@@ -211,7 +258,7 @@ class VirtualBoard {
     this.ctx.putImageData(this.image, 0, 0);
   }
   scene(name) {
-    const paths = {files:"o", setup:"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
+    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouod":"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
       calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
       connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",

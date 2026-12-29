@@ -25,16 +25,33 @@ static void hSend(const char* l) {
     pending.push_back("FL REC 0 14 29.12 2 6 3.8000 104 3 94.7 0");
     pending.push_back("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
+    pending.push_back("FL VIEWS 0 720");
     pending.push_back("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1");
     pending.push_back("FL 1 0 0 -1 -1 0 0 Корпус 3.spin");
     pending.push_back("FL REC 2 12 23.12 0 8 4 100 0 120 4");
     pending.push_back("FL 2 0 0 -1 -1 0 0 Винт M6.spin");
     pending.push_back("FL EXPOSURE 100");
     pending.push_back("FL END 102");
+  } else if (!strncmp(l, "EV VIEW ", 8)) {
+    int page, row, id, n;
+    if (sscanf(l + 8, "%d %d %d %d", &page, &row, &id, &n) != 4) return;
+    std::string prefix = "VIEW " + std::to_string(id) + " ";
+    pending.push_back(prefix + "BEGIN 63 129");
+    for (int chunk = 0; chunk < 45; chunk++) {
+      std::string line = prefix + std::to_string(chunk) + " ";
+      for (int i = 0; i < 128; i++) {
+        int p = chunk * 128 + i, y = p / 96 - 30, x = p % 96 - 48;
+        int level = (abs(y) > 16 || abs(x) > 14) ? 0 : (x * x + y * y + n * (x + 16)) % 18;
+        line += "0123456789abcdffff"[level];
+      }
+      pending.push_back(line);
+    }
+    pending.push_back(prefix + "END");
   } else if (!strcmp(l, "EV LIST 0")) {
     pending.push_back("FL BEGIN 3 0 3 5 1 3 0 101 0");
     pending.push_back("FL 0 4.00 1 6.40 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
+    pending.push_back("FL VIEWS 0 720");
     pending.push_back("FL 1 4.00 0 5.35 6.0 15.000 1 lattice_cube_1280x800.mp4");
     pending.push_back("FL SPEED 1 10.0000");
     pending.push_back("FL 2 9.00 1 -1 -1 6.667 0 opencal_thinker_9rpm.mp4");
@@ -372,5 +389,15 @@ int main(int argc, char** argv) {
   key(K_DOWN);
   key(K_OK);
   shot("missing");
+  key(K_BACK);
+  key(K_UP);
+  key(K_OK);
+  key(K_OK);
+  key(K_UP);
+  shot("frames_button");
+  key(K_OK, 900);
+  shot("frames");
+  key(K_DOWN, 600);
+  shot("frames_2");
   return 0;
 }
