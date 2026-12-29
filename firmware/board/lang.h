@@ -70,6 +70,7 @@ enum Str {
   S_WF_UNAVAILABLE, S_WF_TIMEOUT, S_WF_BUSY, S_WF_AUTH, S_WF_FAILED, S_WF_UNSUPPORTED, S_WF_STALE,
   S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_SHARE, S_SHARE_ASK, S_NEED_WIFI, S_AP, S_WEB,
   S_RECENT, S_NEXT, S_PREV, S_AGAIN, S_NO_RECENT, S_NO_JOB, S_REVISION, S_ARCHIVE, S_CONFIG_CHANGED, S_CANNOT_RPM,
+  S_FIT_WIDTH, S_FIT_SHIFT, S_FIT_UNDO, S_FIT_MEMORY, S_FIT_OPENING, S_FIT_RESET, S_FIT_STORE,
   S_COUNT
 };
 
@@ -137,6 +138,7 @@ static const char* const STR[2][S_COUNT] = {
         "Передать Wi-Fi на Pi", "Дать Pi пароль сети?", "Подключи Wi-Fi ESP32", "Точка доступа", "Веб-интерфейс",
         "Журнал печати", "Дальше", "Предыдущие файлы", "Взять настройки", "Печатей пока нет",
         "Файл не найден", "Файл изменился", "Старая запись", "Настройки изменились", "Скорость недоступна",
+        "Ширина", "Сдвиг", "Вернуть", "История калибровки", "При открытии", "Сброс", "Сохранить не удалось",
     },
     {
         "Print", "Connect", "Settings",
@@ -202,5 +204,6 @@ static const char* const STR[2][S_COUNT] = {
         "Share Wi-Fi with Pi", "Send Wi-Fi key to Pi?", "Connect ESP32 Wi-Fi", "Access point", "Web interface",
         "Print history", "Next files", "Previous files", "Use settings", "No prints yet",
         "File unavailable", "File changed", "Older record", "Setup changed", "Speed unavailable",
+        "Width", "Shift", "Recall", "Previous fits", "On entry", "Reset", "Could not save",
     },
 };

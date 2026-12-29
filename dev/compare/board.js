@@ -28,6 +28,7 @@ class VirtualBoard {
     this.time = this.ping = this.page = 0;
     this.left = 440;
     this.right = 840;
+    this.fits = [[395,885,"28.12 14:31"],[208,798,"21.12 10:14"],[604,924,"18.12 20:03"]];
     this.exposure = 100;
     this.outputs = [];
     this.log = [
@@ -157,11 +158,18 @@ class VirtualBoard {
         this.send("EXPOSURE " + (verb === "SET" ? "SAVED " : "") + this.exposure);
         break;
       case "FIT":
-        if (verb === "START") this.send("FIT 1280 " + this.left + " " + this.right);
+        if (verb === "START") {
+          this.send("FIT 1280 " + this.left + " " + this.right);
+          if (this.proposed) for (const row of this.fits) this.send("VIAL 1280 " + row.join(" "));
+        }
         if (verb === "CANCEL") this.send("FIT END");
         if (verb === "SAVE") {
           if (+args[2] - +p < 128) this.send("FIT RANGE");
-          else {this.left = +p; this.right = +args[2]; this.send("FIT SAVED");}
+          else {
+            this.fits=[[this.left,this.right,"29.12 17:20"],...this.fits]
+              .filter(([l,r])=>l!==+p||r!==+args[2]).slice(0,3);
+            this.left = +p; this.right = +args[2]; this.send("FIT SAVED");
+          }
         }
         break;
       case "OPTICS": this.send(verb === "START" ? "OPTICS START " + p : "OPTICS END"); break;
@@ -206,7 +214,8 @@ class VirtualBoard {
     const paths = {files:"o", setup:"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
       calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
       connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", history:this.proposed?"dddo":"o",
-      record:this.proposed?"dddoo":"oo", input:"ddoddo"};
+      record:this.proposed?"dddoo":"oo", input:"ddoddo",
+      width:this.proposed?"ddodoododdoddd":"ddodoodo", memory:this.proposed?"ddodoododdddod":"ddodoodo"};
     if (name === "ap") {this.wasm.radio(1); this.send("URL http://127.0.0.1");}
     for (const action of paths[name] || "") {
       this.key({o:3, d:2, u:1, b:4}[action]);

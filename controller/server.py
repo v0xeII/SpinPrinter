@@ -2204,15 +2204,42 @@ class Printer:
         if screen:
             self.esp.send("FIT " + reply)
 
+    def _fit_memory(self, skip):
+        """Up to three earlier fits in this projector mode, newest first."""
+        history = self.settings.get("fit_history")
+        seen, result = {skip}, []
+        for record in history if isinstance(history, list) else ():
+            if (not isinstance(record, dict) or record.get("mode") != [self.pw, self.ph]
+                    or not isinstance(record.get("date"), str)
+                    or not re.fullmatch(r"[0-9]{2}\.[0-9]{2} [0-9]{2}:[0-9]{2}", record["date"])):
+                continue
+            left, right = record.get("left"), record.get("right")
+            if (type(left) is not int or type(right) is not int or not 0 <= left < right <= self.pw
+                    or not 128 <= right-left <= 3840 or abs(left-(self.pw-(right-left))//2) > 2000
+                    or (left, right) in seen):
+                continue
+            seen.add((left, right))
+            result.append({"left": left, "right": right, "date": record["date"]})
+            if len(result) == 3:
+                break
+        return result
+
     def _save_calibration(self, offset, vial):
         with self.save_lock:
-            old = {k: self.settings[k] for k in ("offset_px", "vial_px", "calibrated")}
-            self.settings.update(offset_px=offset, vial_px=vial, calibrated=True)
-            try:
-                self.save_settings()
-            except OSError:
-                self.settings.update(old)
-                raise
+            left = (self.pw - vial) // 2 + offset
+            bounds = (left, left + vial)
+            updates = {"offset_px": offset, "vial_px": vial, "calibrated": True}
+            if 128 <= vial <= 3840 and 0 <= left and left + vial <= self.pw and abs(offset) <= 2000:
+                mode = [self.pw, self.ph]
+                newest = {"mode": mode, "left": left, "right": left + vial, "date": time.strftime("%d.%m %H:%M")}
+                # Do not infer the HDMI mode of calibrations saved by an earlier release.
+                previous = [dict(item, mode=mode) for item in self._fit_memory(bounds)]
+                history = self.settings.get("fit_history")
+                other_modes = [r for r in history if isinstance(r, dict) and r.get("mode") != mode] \
+                    if isinstance(history, list) else []
+                updates["fit_history"] = ([newest] + previous + other_modes)[:8]
+            # Persist the new edges and their undo history in a single rename.
+            self.save_settings(updates)
         self.esp.send(f"CAL {offset} {vial}")
 
     def calibrate(self, offset=None, vial=None, show=None):
@@ -2347,7 +2374,10 @@ class Printer:
                     if not (128 <= vial <= 3840 and -2000 <= offset <= 2000):
                         return {"ok": False, "code": "fit_range",
                                 "error": "SpinSlicer принимает ширину от 128 до 3840 пикселей и сдвиг до ±2000"}
-                    self._save_calibration(offset, vial)
+                    try:
+                        self._save_calibration(offset, vial)
+                    except OSError:
+                        return {"ok": False, "code": "fit_store", "error": "Не удалось записать калибровку"}
                     self._black("SAVED")
                     return {"ok": True, "fit": None}
                 path = fit_pattern(self._target_dir(), w, h, left, right)
@@ -2357,9 +2387,16 @@ class Printer:
                 return {"ok": False, "error": str(e)}
             self.fit_owner, self.fit_bounds = owner, (left, right)
             self.pattern, self.pattern_t = "fit", time.monotonic()
-            if owner == "screen" and action == "start":
-                self.esp.send(f"FIT {w} {left} {right}")
-            return {"ok": True, "fit": {"width": w, "left": left, "right": right}}
+            view = {"width": w, "left": left, "right": right}
+            if action == "start":
+                memory = self._fit_memory((left, right))
+                if owner == "screen":
+                    self.esp.send(f"FIT {w} {left} {right}")
+                    for item in memory:
+                        self.esp.send(f"VIAL {w} {item['left']} {item['right']} {item['date']}")
+                elif memory:
+                    view["previous"] = memory
+            return {"ok": True, "fit": view}
 
     PAGE_SIZE = 12  # fits a complete page, with metadata, in the board's 48-line queue
     RECENT_SIZE = 8
@@ -2587,8 +2624,8 @@ class Printer:
             valid = len(p) == (4 if action in ("preview", "save") else 2) and all(v.isdecimal() for v in p[2:])
             with self.lock:
                 result = self.fit("screen", action, *map(int, p[2:])) if valid else {"ok": False}
-                if result.get("code") == "fit_range":
-                    self.esp.send("FIT RANGE")  # the screen stays in the editor
+                if result.get("code") in ("fit_range", "fit_store"):
+                    self.esp.send("FIT STORE" if result["code"] == "fit_store" else "FIT RANGE")
                 elif not result["ok"]:
                     if self.fit_owner == "screen":
                         self._black("ERROR")

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "vial_fit.h"
 #include "qrcodegen.h"
 
 static uint16_t pixels[320 * 240];
@@ -349,6 +350,37 @@ static void projectorSettings() {
   frames(320);
 }
 
+static void fitLimits() {
+  VialFit v;
+  assert(!v.begin(1280, -1, 200));
+  assert(!v.begin(1280, 100, 119));
+  assert(!v.begin(1280, 12, 1290));
+  for (int w : {128, 319, 800, 1280, 1920, 3840, 8192}) {
+    for (int start : {0, 1, w / 4, w / 2, w - 20}) {
+      for (int end : {start + 20, w - 1, w}) {
+        if (end < start + 20) continue;
+        assert(v.begin(w, start, end));
+        for (int sel = VialFit::LEFT_EDGE; sel <= VialFit::SHIFT; ++sel) {
+          v.sel = sel;
+          for (int move : {-1, 5, 16, -10000, 10000, 1, -1, -16, -5, 1}) {
+            int l = v.left, r = v.right;
+            v.dirty = false;
+            v.step(move);
+            assert(v.left >= 0 && v.right <= w && v.right - v.left >= 20);
+            assert(v.dirty == (l != v.left || r != v.right));
+            if (sel == VialFit::WIDTH) assert(v.left + v.right == l + r);
+            if (sel == VialFit::SHIFT) assert(v.right - v.left == r - l);
+            if (sel == VialFit::LEFT_EDGE) assert(v.right == r);
+            if (sel == VialFit::RIGHT_EDGE) assert(v.left == l);
+          }
+          v.set(v.items[0].bounds);
+          assert(v.left == start && v.right == end);
+        }
+      }
+    }
+  }
+}
+
 static void fitVial() {
   keys({K_UP, K_OK});  // Exposure -> Calibration
   EXPECT(nullptr);     // no light or movement on entry
@@ -381,6 +413,31 @@ static void fitVial() {
   keys({K_DOWN, K_OK, K_BACK});  // no duplicate save or cancel while waiting for the reply
   EXPECT(nullptr);
   ui_line("FIT SAVED", nowMs);
+  keys({K_OK});
+  EXPECT("EV FIT START");
+  ui_line("FIT 1280 440 841", nowMs);
+  ui_line("VIAL 1920 0 1280 01.01 00:01", nowMs);  // different HDMI mode
+  ui_line("VIAL 1280 10 60 02.01 00:01", nowMs);    // too narrow to save
+  ui_line("VIAL 1280 12 360 wrong", nowMs);
+  ui_line("VIAL 1280 12 400 03.01 12:40", nowMs);
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN});  // symmetric resize, keep the half-pixel axis
+  EXPECT("EV FIT PREVIEW 439 842");
+  keys({K_BACK});
+  EXPECT("EV FIT PREVIEW 440 841");
+  keys({K_DOWN, K_OK, K_UP, K_OK});  // translate an odd width intact
+  EXPECT("EV FIT PREVIEW 439 840");
+  keys({K_DOWN, K_OK, K_UP, K_OK});  // Back from memory leaves the fit active
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});
+  EXPECT("EV FIT PREVIEW 12 400");
+  keys({K_OK, K_OK});  // initial bounds, still a draft
+  EXPECT("EV FIT PREVIEW 440 841");
+  keys({K_DOWN, K_OK});
+  EXPECT("EV FIT SAVE 440 841");
+  ui_line("FIT STORE", nowMs);
+  keys({K_BACK});
+  EXPECT("EV FIT CANCEL");
+  ui_line("FIT END", nowMs);
   keys({K_OK});
   EXPECT("EV FIT START");
   keys({K_BACK});  // cancel while still waiting for the initial bounds
@@ -766,6 +823,7 @@ int main() {
   reversibleSettings();
   printSetup();
   projectorSettings();
+  fitLimits();
   fitVial();
   calibration();
   wifiSetup();

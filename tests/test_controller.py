@@ -1892,6 +1892,48 @@ class FitToVial(Tmp):
         self.assertEqual(pr.esp.sent[-1], "FIT END")
         self.assertIsNone(pr.fit_owner)
 
+    def test_fit_memory_filters_modes_and_saves_only_explicitly(self):
+        pr, usb = make_printer(self.tmp)
+        for i in range(5):
+            self.assertTrue(pr.fit("web", "start")["ok"])
+            self.assertTrue(pr.fit("web", "save", 203+i, 602+i)["ok"])
+        self.assertEqual(len(pr.settings["fit_history"]), 4)
+        before = rb(pr.settings_path)
+        items = pr.fit("web", "start")["fit"]["previous"]
+        self.assertEqual([(i["left"], i["right"]) for i in items], [(206,605),(205,604),(204,603)])
+        self.assertTrue(pr.fit("web", "preview", 205, 604)["ok"])
+        self.assertTrue(pr.fit("web", "cancel")["ok"])
+        self.assertEqual(rb(pr.settings_path), before)
+        again = server.Printer(FakeEsp(), FakePlayer(), pr.lib, pr.data, 1280, 800, FakeWarm())
+        again.on_esp_event("FIT START")
+        self.assertTrue(again.esp.sent[0].startswith("FIT 1280 207 606"))
+        self.assertEqual(len(again.esp.sent), 4)
+        self.assertRegex(again.esp.sent[1], r"^VIAL 1280 206 605 \d\d\.\d\d \d\d:\d\d$")
+        again.on_esp_event("FIT PREVIEW 206 605")
+        self.assertEqual(again.settings["vial_px"], 399)
+        again.on_esp_event("FIT SAVE 206 605")
+        again.proj.size = (1920,1080)
+        self.assertNotIn("previous", again.fit("web","start")["fit"])
+        self.assertTrue(again.fit("web","save",700,1199)["ok"])
+        again.proj.size = (1280,800)
+        fit = again.fit("web","start")["fit"]
+        self.assertEqual(fit["previous"][0]["left"], 206)
+        again.fit("web","cancel")
+
+    def test_fit_memory_ignores_corruption_and_rolls_back_storage_failure(self):
+        pr, usb = make_printer(self.tmp)
+        for record in (None, {}, [{"mode": [1280, 800], "date": "invalid", "left": -1, "right": 300}]):
+            pr.settings["fit_history"] = record
+            self.assertNotIn("previous", pr.fit("web", "start")["fit"])
+            self.assertTrue(pr.fit("web", "cancel")["ok"])
+        pr.fit("web", "start")
+        previous = dict(pr.settings)
+        with mock.patch.object(server, "save_json", side_effect=OSError("read only")):
+            self.assertFalse(pr.fit("web", "save", 1, 200)["ok"])
+        self.assertEqual(previous, pr.settings)
+        self.assertEqual(pr.fit_owner, "web")
+        self.assertTrue(pr.fit("web", "cancel")["ok"])
+
     def test_fit_and_print_exclude_each_other(self):
         pr, usb = make_printer(self.tmp)
         make_spin(os.path.join(usb, "a.spin"))

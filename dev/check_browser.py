@@ -130,9 +130,32 @@ def verify_web(page, url, pr):
     expect(loc("#fitEditor")).to_be_visible()
     loc("#fitLeft").press("ArrowLeft")
     loc("#fitRight").press("ArrowRight")
+    before = page.evaluate("[fit.left,fit.right]")
+    loc('.fit-jog [data-edge=width][data-step="1"]').click()
+    assert page.evaluate("[fit.left,fit.right]") == [before[0]-1, before[1]+1]
+    loc("#fitBand").press("Shift+ArrowLeft")
+    assert page.evaluate("[fit.left,fit.right]") == [before[0]-11, before[1]-9]
+    loc("#memory summary").click()
+    loc("#previous button").first.click()
+    assert page.evaluate("[fit.left,fit.right]") == [before[0]+1, before[1]-1]
+    loc("#fitBand").press("ArrowRight")
     loc("#fitSave").click()
     expect(loc("#fitEditor")).to_be_hidden()
     assert pr.settings["calibrated"] and not pr.fit_owner
+    loc("#fitStart").click()
+    expect(loc("#fitEditor")).to_be_visible()
+    loc("#fitLeft").press("Shift+ArrowLeft")
+    loc("#fitSave").click()
+    expect(loc("#fitEditor")).to_be_hidden()
+    saved = pr.settings["vial_px"]
+    loc("#fitStart").click()
+    expect(loc("#fitEditor")).to_be_visible()
+    loc("#memory summary").click()
+    loc("#previous button").nth(1).click()
+    assert page.evaluate("fit.right-fit.left") == saved - 10
+    loc("#fitBack").click()
+    expect(loc("#fitEditor")).to_be_hidden()
+    assert pr.settings["vial_px"] == saved and not pr.fit_owner
     loc('[data-tab="settings"]').click()
     loc("#pName").fill("Мастерская")
     loc("#pSave").click()
