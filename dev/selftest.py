@@ -161,9 +161,12 @@ def main():
         s = b.wait(lambda s: s["state"] in ("done", "error", "idle"), 30)
         h = s["history"][-1] if s["history"] else {}
         check("печать закончилась сама после 2 оборотов", s["state"] == "done" and h.get("revs") == 2, s["msg"])
-        b.keys("KEY OK")  # «Как получилось?» → Норма
-        time.sleep(0.8)
-        h = b.state()["history"][-1]
+        # A click queued on the progress view must not rate the job. The
+        # firmware accepts feedback 450 ms after DONE reaches the screen.
+        time.sleep(0.65)
+        b.keys("KEY OK", gap=0.1)  # «Как получилось?» → Норма
+        s = b.wait(lambda v: v["history"] and v["history"][-1].get("result") is not None, 3, step=.1)
+        h = s["history"][-1]
         check("ответ «Как получилось?» с экрана записан", h.get("result") == "ok", str(h.get("result")))
 
         print("\n2. Печать со страницы: 3 оборота, проверка дозы")

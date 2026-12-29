@@ -58,3 +58,5 @@ hardware/**/*.glb
 hardware/**/*.hdr
 hardware/**/*.png
 /firmware/sim/web_test
+/firmware/sim/usb_test
+/firmware/sim/station_test
