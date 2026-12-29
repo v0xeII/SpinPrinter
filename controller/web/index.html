@@ -38,7 +38,7 @@ button,.drop{cursor:pointer;line-height:1.25;min-height:42px;padding:0 16px;disp
 button:hover:not(:disabled),.drop:hover,.drop.over{background:var(--strong)}
 button:disabled,.disabled{cursor:default;opacity:.5}
 button:active:not(:disabled){transform:translateY(1px)}
-button:focus-visible,input:focus-visible,select:focus-visible,.fit-handle:focus-visible,.drop:focus-within,a:focus-visible,summary:focus-visible{
+button:focus-visible,input:focus-visible,select:focus-visible,.fit-handle:focus-visible,.fit-band:focus-visible,.drop:focus-within,a:focus-visible,summary:focus-visible{
   outline:2px solid var(--pink);outline-offset:3px}
 svg{display:block;flex:none}
 .icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -184,7 +184,8 @@ button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
 #fitStart[aria-expanded=true]:after{transform:rotate(-45deg)}
 .fit-stage{background:var(--bg);border:1px solid var(--line);margin:14px 0;padding:12px 21px;border-radius:10px;user-select:none;touch-action:none;cursor:crosshair}
 .fit-track{height:116px;position:relative;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),var(--rule) 0 10%)}
-.fit-track:before{content:"";inset:0 50% 0 auto;z-index:1;position:absolute;border-left:1px dashed var(--soft);pointer-events:none}
+.fit-band:after{content:"";inset:0 50% 0 auto;position:absolute;border-left:1px dashed var(--soft);pointer-events:none}
+.fit-track:before{content:"";position:absolute;inset:0 calc(100% - var(--savedR)) 0 var(--savedL);border-inline:1px dotted var(--dim);pointer-events:none}
 .fit-band{position:absolute;inset:3px calc(100% - var(--right)) 3px var(--left);background:var(--tint);cursor:grab}
 .fit-handle{position:absolute;left:var(--left);width:40px;top:0;bottom:0;transform:translateX(-50%);cursor:ew-resize;touch-action:none}
 .fit-handle[data-edge=right]{left:var(--right)}
@@ -195,7 +196,15 @@ button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
 .fit-jog span{flex:1}
 .fit-jog button{width:50px}
 .fit-jog button[data-step="-1"]:before,.back:before{transform:rotate(-135deg)}
-#fitSave{width:100%;margin-top:16px}
+.fit-jog button[data-edge=width]:before{display:none}
+.fit-jog button[data-edge=width]{font-size:21px;font-weight:450}
+#fitSave{flex:1}
+#memory{margin:12px 0 0;border-block:1px solid var(--line);padding:10px 0}
+#memory summary{color:var(--soft);cursor:pointer;padding:6px 0}
+#memory button{display:flex;width:100%;justify-content:space-between;font-size:14px;color:var(--text);font-weight:500;gap:12px}
+#memory button span{width:38%;height:2px;position:relative;background:var(--line)}
+#memory button i{position:absolute;height:18px;top:-8px;background:var(--tint);border-inline:2px solid var(--pink)}
+#memory button:focus-visible{outline-offset:0}
 .fit-msg,.note{margin-top:10px;font-size:14px}
 #rpmNow{font-size:32px;font-weight:620;letter-spacing:-.03em}
 .wifi{margin-top:22px}
@@ -482,7 +491,7 @@ body:has(.sheet.open){overflow:hidden}
           <div id="fitEditor" hidden>
             <div class="fit-stage" id="fitStage">
               <div class="fit-track" id="fitTrack">
-                <div class="fit-band" aria-hidden="true"></div>
+                <div class="fit-band" id="fitBand" role="slider" tabindex="0" data-label="moveBand" data-edge="band"></div>
                 <div id="fitLeft" class="fit-handle" data-edge="left" role="slider" tabindex="0" aria-labelledby="leftLabel"></div>
                 <div id="fitRight" class="fit-handle" data-edge="right" role="slider" tabindex="0" aria-labelledby="rightLabel"></div>
               </div>
@@ -497,7 +506,18 @@ body:has(.sheet.open){overflow:hidden}
               <button class="ghost" data-edge="right" data-step="-1" data-label="rightBack"></button>
               <button class="ghost" data-edge="right" data-step="1" data-label="rightForward"></button>
             </div>
-            <button id="fitSave" data-i="save">Сохранить</button>
+            <div class="fit-jog">
+              <span data-i="width"></span>
+              <button class="ghost" data-edge="width" data-step="-1" data-label="narrow">−</button>
+              <button class="ghost" data-edge="width" data-step="1" data-label="widen">+</button>
+            </div>
+            <div class="fit-jog">
+              <span data-i="shift"></span>
+              <button class="ghost" data-edge="band" data-step="-1" data-label="panLeft"></button>
+              <button class="ghost" data-edge="band" data-step="1" data-label="panRight"></button>
+            </div>
+            <details id="memory"><summary data-i="fitRestore"></summary><div id="previous"></div></details>
+            <div class="row"><button id="fitSave" data-i="save"></button><button id="fitBack" class="ghost back" data-i="back"></button></div>
           </div>
           <div id="fitMessage" class="fit-msg" role="status"></div>
         </div>
@@ -767,6 +787,12 @@ const I18N = {
     "planLimit": "Экспозиция за пределами допуска.",
     "feedbackAlready": "Оценка уже получена или печать сменилась",
     "fitRestore": "Вернуть границы",
+    "fitOpening": "При открытии",
+    "fitStore": "Не удалось записать калибровку",
+    "width": "Ширина", "shift": "Сдвиг",
+    "moveBand": "Сдвиг всей проекции",
+    "narrow": "Сузить", "widen": "Расширить",
+    "panLeft": "Сдвинуть проекцию влево", "panRight": "Сдвинуть проекцию вправо",
     "newProfile": "Обновить профиль"
   },
   "en": {
@@ -968,6 +994,12 @@ const I18N = {
     "planLimit": "Outside the exposure tolerance.",
     "feedbackAlready": "Already rated or a different job finished",
     "fitRestore": "Restore edges",
+    "fitOpening": "On entry",
+    "fitStore": "Could not save alignment",
+    "width": "Width", "shift": "Shift",
+    "moveBand": "Shift the projection",
+    "narrow": "Narrow", "widen": "Widen",
+    "panLeft": "Shift left", "panRight": "Shift right",
     "newProfile": "Reload profile"
   }
 };
@@ -1601,33 +1633,53 @@ let fit=null, fitAction="", fitError="", fitTimer, fitPreview=null, fitGraceUnti
 const calibrating=()=>!!(fit || fitAction || S?.fit || S?.optics);
 const fitUnavailable=()=>S?.projector===false || S?.hdmi===false;
 const fitBlocked=()=>!!fitAction || !!S?.optics || S?.fit==="screen" || projectorBusy() || fitUnavailable();
+let previous=[], fitEpoch=0;
 function limits(edge){
-  return edge==="left" ? [0,fit.right-20] : [fit.left+20,fit.width];
+  switch(edge){
+    case "left": return [0,fit.right-20];
+    case "right": return [fit.left+20,fit.width];
+    case "band": return [0,fit.width-(fit.right-fit.left)];
+    case "width": return [-Math.floor((fit.right-fit.left-20)/2),Math.min(fit.left,fit.width-fit.right)];
+  }
 }
 function drawFit(){
   const start=$("fitStart"), screen=S?.fit==="screen", pending=!!fitAction;
   const blocked=fitBlocked();
+  start.hidden=!!fit;
   start.setAttribute("aria-expanded",String(!!fit));
-  start.disabled=fit ? pending : blocked;
-  start.textContent=t(fit?"fitClose":screen?"fitScreen":S?.fit==="web"?"fitResume":"fitStart");
+  start.disabled=blocked;
+  setText(start,t(screen?"fitScreen":S?.fit==="web"?"fitResume":"fitStart"));
   $("fitEditor").hidden=!fit;
   $("fit").setAttribute("aria-busy",String(pending));
-  $("fitMessage").textContent=fitError || (fitUnavailable() ? t("fitUnavailable") : "");
+  const span=fit?fit.right-fit.left:0;
+  const offset=fit?fit.left-Math.floor((fit.width-span)/2):0;
+  const bad=!fit?"":span<128?"fitNarrow":span>3840?"fitWide":Math.abs(offset)>2000?"fitOff":"";
+  setText($("fitMessage"),fitError || (fitUnavailable()?t("fitUnavailable"):bad?t(bad):""));
   if(!fit) return;
-  for(const handle of document.querySelectorAll(".fit-handle")){
-    const edge=handle.dataset.edge, [min,max]=limits(edge), value=fit[edge];
-    $("fitTrack").style.setProperty("--"+edge,(100*value/fit.width)+"%");
+  const track=$("fitTrack");
+  const px=v=>(100*v/fit.width).toFixed(4)+"%";
+  track.style.setProperty("--savedL",px(previous[0].left));
+  track.style.setProperty("--savedR",px(previous[0].right));
+  for(const handle of track.querySelectorAll("[data-edge]")){
+    const edge=handle.dataset.edge, [min,max]=limits(edge), value=edge==="band"?fit.left:fit[edge];
+    if(edge!=="band") track.style.setProperty("--"+edge,px(value));
     handle.setAttribute("aria-valuemin",min);
     handle.setAttribute("aria-valuemax",max);
     handle.setAttribute("aria-valuenow",value);
-    handle.setAttribute("aria-valuetext",(100*value/fit.width).toFixed(2)+"%");
+    handle.setAttribute("aria-valuetext",fixed(100*value/fit.width)+"%");
     handle.setAttribute("aria-disabled",String(blocked));
   }
   for(const btn of document.querySelectorAll(".fit-jog button")){
     const edge=btn.dataset.edge, [min,max]=limits(edge);
-    btn.disabled=blocked || (+btn.dataset.step<0 ? fit[edge]<=min : fit[edge]>=max);
+    const value=edge==="width"?0:edge==="band"?fit.left:fit[edge];
+    btn.disabled=blocked || (+btn.dataset.step<0 ? value<=min : value>=max);
   }
-  $("fitSave").disabled=blocked;
+  const memory=previous.map(({date,left,right},i)=>
+    `<button class="subtle" data-pick="${i}">${i?esc(date):t("fitOpening")}<span><i style="left:${px(left)};width:${px(right-left)}"></i></span></button>`).join("");
+  setHTML($("previous"),memory);
+  for(const btn of $("previous").children) btn.disabled=blocked;
+  $("fitSave").disabled=blocked||!!bad;
+  $("fitBack").disabled=pending;
 }
 async function postFit(action,edges={}){
   const request=new AbortController();
@@ -1637,6 +1689,7 @@ async function postFit(action,edges={}){
   catch { throw new Error(t("disconnected")); }
   finally { clearTimeout(timeout); }
   if(r.ok) return r.fit;
+  if(r.code==="fit_store") throw new Error(t("fitStore"));
   if(r.code==="fit_range"){
     const span=edges.right-edges.left;
     throw new Error(t(span<128?"fitNarrow":span>3840?"fitWide":"fitOff"));
@@ -1646,15 +1699,31 @@ async function postFit(action,edges={}){
   if(r.error==="Сначала начните подгонку") throw new Error(t("fitEnded"));
   throw new Error(r.error || t("disconnected"));
 }
+function setEdges(left,right){
+  if(!fit || fitBlocked() || (left===fit.left && right===fit.right)) return;
+  if(left<0 || right>fit.width || right-left<20) return;
+  fit.left=left;fit.right=right;
+  fitError="";
+  drawFit();
+  if(!fitTimer && !fitPreview) fitTimer=setTimeout(previewFit,50);
+}
 function moveEdge(edge,value){
   if(!fit || fitBlocked()) return;
   const [min,max]=limits(edge);
   const next=Math.max(min,Math.min(max,Math.round(value)));
-  if(next===fit[edge]) return;
-  fit[edge]=next;
-  drawFit();
-  if(!fitTimer && !fitPreview) fitTimer=setTimeout(previewFit,50);
+  if(edge==="width") setEdges(fit.left-next,fit.right+next);
+  else if(edge==="band") setEdges(next,next+fit.right-fit.left);
+  else setEdges(edge==="left"?next:fit.left,edge==="right"?next:fit.right);
 }
+$("previous").onclick=e=>{
+  const btn=e.target.closest("[data-pick]");
+  if(btn && !btn.disabled && fit){
+    const bounds=previous[+btn.dataset.pick];
+    setEdges(bounds.left,bounds.right);
+    $("memory").open=false;
+    $("fitBand").focus({preventScroll:true});
+  }
+};
 async function previewFit(){
   fitTimer=null;
   if(!fit || fitBlocked() || fitPreview) return;
@@ -1681,20 +1750,28 @@ async function alignVial(action){
   fitTimer=null;
   drag=null;
   fitError="";
+  const epoch=++fitEpoch;
   fitAction=action;
   render();
   try {
     if(fitPreview) await fitPreview.catch(()=>{});
-    if(S?.optics) return;
+    if(!S || S.optics || epoch!==fitEpoch) return;
     const edges=action==="save" ? {left:fit.left,right:fit.right} : {};
-    fit=await postFit(action,edges);
+    const result=await postFit(action,edges);
+    if(epoch!==fitEpoch) return;
+    fit=result;
+    if(fit && action==="start"){
+      previous=[{left:fit.left,right:fit.right},...(fit.previous||[])];
+      $("memory").open=false;
+    }
     // The first state event after starting may still describe the idle projector.
     fitGraceUntil=fit && S?.fit!=="web" ? performance.now()+1500 : 0;
     if(!fit && S?.fit==="web") S.fit=null;
     if(action==="save") toast(t("saved"));
   } catch(e) {
-    fitError=e.message;
+    if(epoch===fitEpoch) fitError=e.message;
   } finally {
+    if(epoch!==fitEpoch) return;
     fitAction="";
     if(S?.optics) syncFitStatus();
     render();
@@ -1711,16 +1788,19 @@ function syncFitStatus(){
     fitTimer=null;
   }
 }
-$("fitStart").onclick=()=>alignVial(fit?"cancel":"start");
+$("fitStart").onclick=()=>alignVial("start");
+$("fitBack").onclick=()=>alignVial("cancel");
 $("fitSave").onclick=()=>alignVial("save");
 document.querySelectorAll(".fit-jog button").forEach(b=>b.onclick=()=>{
-  if(fit) moveEdge(b.dataset.edge,fit[b.dataset.edge]+Number(b.dataset.step));
+  if(!fit) return;
+  const edge=b.dataset.edge;
+  moveEdge(edge,(edge==="width"?0:edge==="band"?fit.left:fit[edge])+Number(b.dataset.step));
 });
 $("fit").onkeydown=e=>{
   if(!fit || fitAction) return;
   if(e.key==="Escape"){ alignVial("cancel"); return; }
-  if(!e.target.matches(".fit-handle")) return;
-  const edge=e.target.dataset.edge, x=fit[edge], step=e.shiftKey?10:1;
+  if(!e.target.matches("[role=slider]")) return;
+  const edge=e.target.dataset.edge, x=edge==="band"?fit.left:fit[edge], step=e.shiftKey?10:1;
   const keys={ArrowLeft:x-step,ArrowDown:x-step,ArrowRight:x+step,ArrowUp:x+step,Home:0,End:fit.width};
   if(Object.hasOwn(keys,e.key)){ e.preventDefault(); moveEdge(edge,keys[e.key]); }
 };
@@ -1732,9 +1812,9 @@ $("fitStage").onpointerdown=e=>{
   if(!fit || fitBlocked() || drag || e.button!==0) return;
   const x=trackPosition(e);
   const edge=e.target.dataset.edge || (x<(fit.left+fit.right)/2?"left":"right");
-  drag={id:e.pointerId,edge,offset:e.target.dataset.edge?fit[edge]-x:0};
+  drag={id:e.pointerId,edge,offset:e.target.dataset.edge?(edge==="band"?fit.left:fit[edge])-x:0};
   e.currentTarget.setPointerCapture(e.pointerId);
-  $(edge==="left"?"fitLeft":"fitRight").focus({preventScroll:true});
+  $(edge==="left"?"fitLeft":edge==="right"?"fitRight":"fitBand").focus({preventScroll:true});
   moveEdge(edge,x+drag.offset);
 };
 $("fitStage").onpointermove=e=>{
@@ -1767,6 +1847,7 @@ function showPrinter(visible){
   closeSheet(true);
   clearTimeout(fitTimer);
   fit=drag=fitTimer=nextExposure=null;
+  ++fitEpoch;fitAction=fitError="";previous=[];
 }
 function connect(){
   if(!serviceOn || live) return;

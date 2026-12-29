@@ -45,7 +45,12 @@ static void hSend(const char* l) {
   else if (!strncmp(l, "EV EXPOSURE SET ", 16)) pending.push_back(std::string("EXPOSURE SAVED ") + (l + 16));
   else if (!strncmp(l, "EV OPTICS START ", 16)) pending.push_back(l + 3);
   else if (!strcmp(l, "EV OPTICS STOP")) pending.push_back("OPTICS END");
-  else if (!strcmp(l, "EV FIT START")) pending.push_back("FIT 1280 440 840");
+  else if (!strcmp(l, "EV FIT START")) {
+    pending.push_back("FIT 1280 440 840");
+    pending.push_back("VIAL 1280 395 885 28.12 14:31");
+    pending.push_back("VIAL 1280 208 798 21.12 10:14");
+    pending.push_back("VIAL 1280 604 924 18.12 20:03");
+  }
   else if (!strcmp(l, "EV FIT CANCEL")) pending.push_back("FIT END");
   else if (!strcmp(l, "EV WIFI SCAN")) {
     pending.push_back("WIFI BEGIN");
@@ -263,6 +268,16 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 10; ++i) key(K_UP, 80);
   shot("edge");
   key(K_OK);
+  key(K_DOWN); key(K_DOWN); key(K_OK);
+  for (int i = 0; i < 10; ++i) key(K_DOWN, 80);
+  shot("width");
+  key(K_OK); key(K_DOWN); key(K_OK);
+  for (int i = 0; i < 10; ++i) key(K_DOWN, 80);
+  shot("shift");
+  key(K_OK); key(K_DOWN); key(K_OK); key(K_DOWN);
+  shot("fit_memory");
+  key(K_OK); key(K_DOWN);
+  shot("fit_save");
   key(K_BACK);
   key(K_DOWN);
   key(K_OK, 750);

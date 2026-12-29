@@ -19,6 +19,7 @@
 #include "fonts.h"
 #include "lang.h"
 #include "wifi_menu.h"
+#include "vial_fit.h"
 #include "qrcodegen.h"
 #include "spinny.h"
 #include "board.h"
@@ -317,12 +318,7 @@ static void planTurns() {
 }
 
 // Bounds are [left, right) in the projector's native frame. Only SAVE commits them.
-struct FitView {
-  int width, left, right, sel, original;
-  bool dirty, saving;
-  float sent;
-};
-static FitView fit;
+static VialFit fit;
 static float fitRequested = -1;
 static ItemId opticsItem = I_NONE;
 static bool opticsReady = false;
@@ -1326,30 +1322,35 @@ void ui_key(Key k, uint32_t nowMs) {
   }
   if (screen == SC_FIT) {
     if (fit.saving) return;
-    if (editing) {
-      int& edge = fit.sel == 0 ? fit.left : fit.right;
+    if (fit.recalling) {
+      if (k == K_UP || k == K_DOWN) fit.pick = cycleWithBack(fit.pick, fit.choices, k);
+      else {
+        if (k == K_OK) fit.set(fit.items[fit.pick].bounds);
+        fit.recalling = false;
+      }
+    } else if (editing) {
       if (k == K_UP || k == K_DOWN) {
         int step = fast < 5 ? 1 : (fast < 12 ? 5 : 16);
-        int next = edge + (k == K_DOWN ? step : -step);
-        edge = fit.sel == 0 ? (int)clampf(next, 0, fit.right - 20)
-                            : (int)clampf(next, fit.left + 20, fit.width);
-        fit.dirty = true;
+        fit.step(k == K_DOWN ? step : -step);
       } else {
-        if (k == K_BACK) { edge = fit.original; fit.dirty = true; }
+        if (k == K_BACK) fit.set(fit.before);
         editing = false;
       }
     } else if (k == K_UP || k == K_DOWN) {
-      fit.sel = cycleWithBack(fit.sel, 3, k);
+      fit.sel = cycleWithBack(fit.sel, VialFit::COUNT, k);
     } else if (k == K_BACK) {
       H.send("EV FIT CANCEL");
       go(SC_MENU);
-    } else if (fit.sel == 2) {
+    } else if (fit.sel == VialFit::RECALL) {
+      if (fit.choices == 1) fit.set(fit.items[0].bounds);
+      else { fit.pick = 0; fit.recalling = true; }
+    } else if (fit.sel == VialFit::SAVE) {
       fit.saving = true;
       fit.dirty = false;
       fit.sent = now;
       sendf("EV FIT SAVE %d %d", fit.left, fit.right);
     } else {
-      fit.original = fit.sel == 0 ? fit.left : fit.right;
+      fit.before = {fit.left, fit.right};
       editing = true;
     }
     return;
@@ -1695,17 +1696,22 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (!strcmp(reply, "ERROR")) say(T(S_P_ERROR), 3);
     }
     return;
+  } else if (!strncmp(line, "VIAL ", 5)) {
+    int w, left, right;
+    char date[12], extra;
+    if (screen == SC_FIT && sscanf(line + 5, "%d %d %d %11[0-9.: ]%c", &w, &left, &right, date, &extra) == 4)
+      fit.remember(w, left, right, date);
+    return;
   } else if (!strncmp(line, "FIT ", 4)) {
     const char* reply = line + 4;
     int w, left, right;
     if (sscanf(reply, "%d %d %d", &w, &left, &right) == 3) {
-      if (fitRequested >= 0 && screen == SC_MENU && w >= 20 && left >= 0 && right <= w && right - left >= 20) {
-        fit = {w, left, right, 0, 0, false, false, -1};
+      if (fitRequested >= 0 && screen == SC_MENU && fit.begin(w, left, right)) {
         go(SC_FIT);
       } else H.send("EV FIT CANCEL");
-    } else if (screen == SC_FIT && !strcmp(reply, "RANGE")) {
+    } else if (screen == SC_FIT && (!strcmp(reply, "RANGE") || !strcmp(reply, "STORE"))) {
       fit.saving = false;
-      say(T(S_FIT_RANGE), 3);
+      say(T(!strcmp(reply, "STORE") ? S_FIT_STORE : S_FIT_RANGE), 3);
     } else if (fitRequested >= 0 || screen == SC_FIT) {
       if (screen == SC_FIT) go(SC_MENU);
       if (!strcmp(reply, "SAVED")) say(T(S_SAVED));
@@ -2017,7 +2023,7 @@ static const char* topTitle() {
   } else if (screen == SC_OPTICS) {
     snprintf(t, sizeof t, "%s", T(ITEM_NAME[opticsItem]));
   } else if (screen == SC_FIT) {
-    snprintf(t, sizeof t, "%s", T(S_P_FIT));
+    snprintf(t, sizeof t, "%s", T(fit.recalling ? S_FIT_MEMORY : S_P_FIT));
   } else if (screen == SC_PRINT) {
     snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
   } else if (screen == SC_RECORD) {
@@ -2575,27 +2581,66 @@ static void drawOptics(Canvas& c, float dx, float a) {
   else drawBackAction(c, x, 190, w, 41, a, true);
 }
 
+static void drawFitHistory(Canvas& c, int x, int w, float a) {
+  for (int i = 0; i < fit.choices; ++i) {
+    auto& entry = fit.items[i];
+    int y = 33 + i * 38;
+    bool sel = !backFocused && fit.pick == i;
+    if (sel) c.fillRoundRect(x, y, w, 34, 8, ACT, a);
+    int l = x + w - 134, line = 120;
+    int x0 = l + line * entry.bounds.left / fit.width;
+    int x1 = l + line * entry.bounds.right / fit.width;
+    uint16_t ink = sel ? DARK : PINK;
+    c.text(F_MD, x + 10, y + 23, i ? entry.date : T(S_FIT_OPENING), sel ? DARK : LIGHT, a);
+    c.fillRect(l, y + 16, line, 2, ink, .35f * a);
+    c.fillRect(x0, y + 10, x1 - x0, 14, ink, .24f * a);
+    c.fillRect(x0 - 1, y + 7, 2, 20, ink, a);
+    c.fillRect(x1 - 1, y + 7, 2, 20, ink, a);
+  }
+  drawBackAction(c, x, 193, w, 38, a);
+}
+
 static void drawFit(Canvas& c, float dx, float a) {
   int x = (int)dx + 10, w = L.W - 20, half = (w - 8) / 2;
-  int l = x + 4 + (w - 8) * fit.left / fit.width;
-  int r = x + 4 + (w - 8) * fit.right / fit.width;
-  int mid = (l + r) / 2;
-  c.fillRoundRect(x, 34, w, 91, 8, PANEL, a);
-  c.fillRect(l, 41, r - l, 77, PINK, 0.1f * a);
-  for (int y = 44; y < 116; y += 9) c.fillRect(mid, y, 1, 4, DIM, a);
+  if (fit.recalling) { drawFitHistory(c, x, w, a); return; }
+  auto pos = [=](int v) { return x + 8 + (w - 16) * v / fit.width; };
+  int l = pos(fit.left), r = pos(fit.right), mid = (l + r) / 2;
+  c.fillRoundRect(x, 33, w, 63, 8, PANEL, a);
+  c.fillRect(l, 38, r - l, 53, PINK, 0.1f * a);
+  for (int y = 40; y < 88; y += 9) c.fillRect(mid, y, 1, 4, DIM, a);
   for (int i = 0; i < 2; ++i) {
-    bool selected = !backFocused && fit.sel == i;
-    int pos = i == 0 ? l : r;
-    int thick = selected ? 3 : 1;
-    uint16_t col = selected ? PINK : LIGHT;
-    c.fillRect(pos - thick / 2, 40, thick, 79, col, a);
-    c.fillRect(pos - 3, 40, 7, 2, col, a);
-    c.fillRect(pos - 3, 117, 7, 2, col, a);
-    int bx = x + i * (half + 8);
-    drawChoice(c, bx, 134, half, 39, T(i == 0 ? S_EDGE_L : S_EDGE_R), selected, selected && editing, a);
+    int u = i ? r : l;
+    int original = pos(i ? fit.items[0].bounds.right : fit.items[0].bounds.left);
+    if (abs(original - u) > 3)
+      for (int y = 42; y < 88; y += 5) c.fillRect(original, y, 1, 2, DIM, .7f * a);
+    bool active = !backFocused && (fit.sel == i || fit.sel == VialFit::WIDTH || fit.sel == VialFit::SHIFT);
+    int thick = active ? 3 : 1;
+    uint16_t col = active ? PINK : LIGHT;
+    c.fillRect(u - thick / 2, 39, thick, 51, col, a);
+    c.fillRect(u - 4, 39, 9, 2, col, a);
+    c.fillRect(u - 4, 88, 9, 2, col, a);
+    if (active && r - l >= 40) {
+      int arrow = (fit.sel == VialFit::SHIFT ? mid : u) + (i ? -7 : 7);
+      int dir = i ? 1 : -1;
+      if (fit.sel == VialFit::SHIFT) { arrow = mid + dir * 12; }
+      c.line(arrow - dir * 5, 59, arrow, 64, 2, col, a);
+      c.line(arrow, 64, arrow - dir * 5, 69, 2, col, a);
+      if (fit.sel == VialFit::SHIFT) c.fillRect(mid - 10, 63, 21, 2, col, a);
+    }
   }
-  if (fit.saving) drawChoice(c, x, 190, w, 41, "…", true, true, a);
-  else drawActions(c, x, 190, w, 41, T(S_SAVE), fit.sel == 2, a);
+  for (int i = 0; i < 4; ++i) {
+    const char* text = T(i == 0 ? S_EDGE_L : i == 1 ? S_EDGE_R : i == 2 ? S_FIT_WIDTH : S_FIT_SHIFT);
+    bool selected = !backFocused && fit.sel == i;
+    drawChoice(c, x + (i % 2) * (half + 8), 103 + i / 2 * 42, half, 36, text, selected, selected && editing, a);
+  }
+  if (fit.saving) drawChoice(c, x, 192, w, 39, "…", true, true, a);
+  else {
+    bool recall = fit.sel == VialFit::RECALL, save = fit.sel == VialFit::SAVE;
+    int first = 92, back = 75;
+    drawChoice(c, x, 192, first, 39, T(fit.choices > 1 ? S_FIT_UNDO : S_FIT_RESET), recall, recall, a);
+    drawChoice(c, x + first + 6, 192, w - first - back - 12, 39, T(S_SAVE), save, save, a);
+    drawBackAction(c, x + w - back, 192, back, 39, a);
+  }
 }
 
 // the silhouette centred on (cx, cy): one rectangle per run of set pixels in a row (cheap)

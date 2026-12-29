@@ -32,6 +32,7 @@
   const profile={id:"lab-42",name:"Мастерская",projector:{hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
   const wifi={ap:["ap","offline"].includes(window.__scenario), web:window.__scenario!=="offline", token:"demo",state:"idle"};
   let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
+  let memory=[{left:395,right:885,date:"28.12 14:31"},{left:208,right:798,date:"21.12 10:14"}];
   function plan(f,b) {
     const factor=b.factor??1, need=f.plan_revs*factor, revs=b.revs||Math.max(1,Math.round(need||5));
     const r=f.rpm*revs/need, rpm=b.rpm||(need && Math.abs(r/f.rpm-1)<.2001?r:f.rpm);
@@ -100,11 +101,13 @@
       case "/api/motor": status.motor_rpm=b.on?b.rpm:0;break;
       case "/api/settings": Object.assign(status.settings,b);break;
       case "/api/fit":
-        if(b.action==="start") draft={...savedFit};
+        if(b.action==="start") draft={...savedFit,previous:memory};
         if(["preview","save"].includes(b.action)) Object.assign(draft,{left:b.left,right:b.right});
         if(b.action==="save"){
           if(draft.right-draft.left<128) return json({ok:false,code:"fit_range"});
-          savedFit={...draft};setup[2]=draft.right-draft.left;setup[3]=draft.left-Math.floor((draft.width-setup[2])/2);
+          memory=[{...savedFit,date:"29.12 17:20"},...memory].filter(p=>p.left!==draft.left||p.right!==draft.right).slice(0,3);
+          savedFit={width:draft.width,left:draft.left,right:draft.right};
+          setup[2]=draft.right-draft.left;setup[3]=draft.left-Math.floor((draft.width-setup[2])/2);
         }
         if(["save","cancel"].includes(b.action)) draft=null;
         status.fit=draft?"web":null;
