@@ -93,6 +93,57 @@ def verify_projection_geometry(frame):
     print("Sections: all 6 positions match (+9, +6), both directions and uneven angles OK")
 
 
+def verify_interruption(page, url, pr):
+    """The printer has several independent clients, none owns the whole UI."""
+    viewport(page, 375, 640)
+    loc = page.locator
+    page.goto(url)
+    expect(loc("#files .go")).to_have_count(2)
+    loc("#files .go").last.click()
+    expect(loc("#shGo")).to_be_enabled()
+    loc("#shFrames").click()
+    expect(loc("#film")).to_be_visible()
+    with pr.lock:
+        pr.job = dict(file="С экрана.spin", time_s=30, rpm=4, revs=2, progress=.27)
+        pr.state = "print"
+    expect(loc('#heroBtns [data-act="stop"]')).to_have_count(1)
+    expect(loc("#sheet")).to_be_hidden()
+    expect(loc('[data-act="stop"]')).to_be_in_viewport()
+    assert not page.evaluate("document.querySelector('.wrap').inert")
+    assert page.evaluate("!filmRequest && !prepared && !original")
+    expect(loc("#files .go").first).to_be_disabled()
+    loc('[data-act="stop"]').click()
+    page.wait_for_function("() => !submitting")
+    assert pr.stop_flag.wait(1)
+    with pr.lock:
+        pr.state, pr.job = "idle", None
+        pr.stop_flag.clear()
+    expect(loc("#files .go").first).to_be_enabled()
+    loc("#files .go").first.click()
+    expect(loc("#shGo")).to_be_enabled()
+    fid = pr.lib.list()[0]["id"]
+    with mock.patch.object(pr, "send_shape"):
+        assert pr.ask(fid) is None
+    expect(loc("#sheet")).to_be_hidden()
+    loc('[data-act="decline"]').click()
+    expect(loc('[data-act="decline"]')).to_have_count(0)
+    assert pr.request["state"] == "cancelled"
+    assert not pr.history
+    with pr.lock:
+        pr.request = None
+        pr.state, pr.motor_requested, pr.motor_rpm = "done", True, 3.2
+        pr.warm.connected = False
+    expect(loc('[data-act="motorOff"]')).to_be_in_viewport()
+    expect(loc("#files .go").first).to_be_disabled()
+    loc('[data-act="motorOff"]').click()
+    expect(loc('[data-act="motorOff"]')).to_have_count(0)
+    assert not pr.motor_requested and "SPIN 0" in pr.esp.sent
+    with pr.lock:
+        pr.state, pr.motor_rpm, pr.warm.connected = "idle", 0, True
+    viewport(page)
+    print("Web: remote start, stop from viewer, remote confirmation and manual rotation OK")
+
+
 def verify_web(page, url, pr):
     page.goto(url)
     verify_logo(page)
@@ -177,10 +228,22 @@ def verify_web(page, url, pr):
     expect(loc("#shSum")).to_contain_text("Предел")
     expect(loc("#shGo")).to_be_disabled()
     loc("#shRpm").fill("1.8")
+    expect(loc("#shTurns")).to_have_value("6")
+    expect(loc("#autoTurns")).to_have_attribute("aria-pressed", "true")
     loc("#shTurns").fill("4")
     expect(loc("#shGo")).to_be_enabled()
     assert pr.state == "idle"
     loc("#autoTurns").click()
+    expect(loc("#shGo")).to_be_enabled()
+    expect(loc("#shTurns")).to_have_value("6")
+    expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "false")
+    expect(loc("#shRpm")).to_have_value("1.8")
+    loc("#shTurns").fill("4")
+    loc("#shFactor").fill("110")
+    expect(loc("#shTurns")).to_have_value("7")
+    expect(loc("#autoTurns")).to_have_attribute("aria-pressed", "true")
+    loc("#shFactor").fill("100")
+    loc("#autoRpm").click()
     expect(loc("#shGo")).to_be_enabled()
     expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "true")
     loc("#shRpm").fill("1.8")
@@ -526,6 +589,7 @@ def main():
             page.on("request", lambda r: errors.append(r.url[:100]) if urlparse(r.url).scheme in
                     ("http", "https") and not r.url.startswith(url) else None)
             page.set_default_timeout(6500)
+            verify_interruption(page, url, pr)
             verify_web(page, url, pr)
             if args.compare:
                 verify_comparison(page, args.compare)

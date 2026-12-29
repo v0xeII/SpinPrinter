@@ -483,7 +483,7 @@ body:has(.sheet.open){overflow:hidden}
     <section class="hero" aria-labelledby="state">
       <div class="info">
         <p class="eyebrow"><i></i><span id="context"></span></p>
-        <h1 id="state" role="status"></h1>
+        <h1 id="state" role="status" tabindex="-1"></h1>
         <div id="progress" hidden>
           <div class="metric-row">
             <dl><dt data-i="left"></dt><dd id="leftTime"></dd></dl>
@@ -1179,11 +1179,18 @@ function toast(msg){
   clearTimeout(el._timer);
   el._timer=setTimeout(()=>el.classList.remove("show"),3100);
 }
+const requests=new Set();
 async function api(path,body,method,signal){
   if(!serviceOn || (!S && (body || method))) return {ok:false,error:t("disconnected")};
-  const r=await fetch(path,{signal,method:method||(body?"POST":"GET"),headers:{"Content-Type":"application/json"},
-    cache:"no-store",body:body?JSON.stringify(body):undefined});
-  return r.json();
+  const owned=signal?null:new AbortController();
+  // Long lists over the serial bridge can take significantly longer than commands.
+  const timer=owned && setTimeout(()=>owned.abort(),body?15000:45000);
+  if(owned) requests.add(owned);
+  try{
+    const r=await fetch(path,{signal:signal||owned.signal,method:method||(body?"POST":"GET"),
+      headers:{"Content-Type":"application/json"},cache:"no-store",body:body?JSON.stringify(body):undefined});
+    return await r.json();
+  }finally{clearTimeout(timer);requests.delete(owned);}
 }
 function message(r){
   return r?.code==="stale"?t("stale"):r?.code==="busy"||r?.error==="busy"?t("busy"):r?.error || t("failed");
@@ -1248,6 +1255,10 @@ function render(){
     $("track").firstElementChild.style.width=(100*progress)+"%";
     if(S.drops) notice=t(S.engine==="angle"?"hdmiLate":"drops")+" "+S.drops;
     btns=stop;
+  } else if(manualSpin() && !S.optics){
+    title=t("motorRunning");
+    notice=issue;
+    btns='<button class="ghost" data-act="motorOff" '+(S.esp?"":"disabled")+'>'+t("speedStop")+'</button>';
   } else if(S.optics || S.fit || fit || fitAction){
     context=t("calibration");
     title=S.optics?t(S.optics):t(S.fit==="screen"?"fitScreen":"fitActive");
@@ -1270,9 +1281,6 @@ function render(){
         context=h.file;meta=t("how");
         btns='<div class="row">'+["under","ok","over"].map(r=>`<button class="ghost" data-act="result" data-n="${Number(h.n)}" data-result="${r}">${t(r)}</button>`).join("")+'</div>';
       }
-    } else if(S.motor_rpm>.01 && !issue){
-      title=t("motorRunning");
-      btns=`<button class="ghost" data-act="motorOff">${t("speedStop")}</button>`;
     }
     if(!notice) notice=issue || (S.warmup_left_s>0?t("warmLeft")+" "+fmtT(S.warmup_left_s):"");
     if(last && !btns && !issue && !projectorBusy()){
@@ -1286,10 +1294,10 @@ function render(){
   setText($("context"),context);setText($("state"),title);
   setText($("meta"),meta);setText($("notice"),notice);
   setHTML($("heroBtns"),btns);
-  const locked=projectorBusy() || calibrating();
-  if($("files")._locked!==locked){
-    $("files")._locked=locked;
-    document.querySelectorAll("#files button").forEach(b=>b.disabled=locked||!!b.dataset.bad);
+  const locked=projectorBusy() || calibrating(), fileLock=editorBusy();
+  if($("files")._locked!==fileLock){
+    $("files")._locked=fileLock;
+    document.querySelectorAll("#files button[data-id]").forEach(b=>b.disabled=fileLock||!!b.dataset.bad);
   }
   $("mOn").disabled=locked||!S.esp||!$("rpmSet").validity.valid;
   $("mOff").disabled=locked||!S.esp;
@@ -1475,7 +1483,7 @@ function renderHist(){
   if(!S || tab!=="log") return;
   const records=logRows();
   $("moreLog").hidden=records.length<=logCount;
-  const locked=projectorBusy()||calibrating();
+  const locked=editorBusy();
   const marker=[lang,logCount,filesRequest,filesReady,locked,records.length,records[0]?.n,records[0]?.result,records[0]?.presented_frames,loadingLog].join("/");
   if($("hist")._render===marker) return;
   $("hist")._render=marker;
@@ -1751,7 +1759,7 @@ $("guide").onclick=()=>{
   $("guide").setAttribute("aria-pressed",show);
 };
 function openSheet(n,h=null){
-  if(!S || projectorBusy() || calibrating() || submitting) return;
+  if(!S || editorBusy() || submitting) return;
   const f=FILES.find(x=>x.id===decodeURIComponent(n));
   if(!f || f.error || !f.rpm){toast(t("stale"));loadFiles();return;}
   sel=f.id;
@@ -1788,7 +1796,7 @@ function openSheet(n,h=null){
   updatePlan();
 }
 function updatePrintButton(){
-  const blocked=!S?t("disconnected"):calibrating()||projectorBusy()?t("busy"):
+  const blocked=!S?t("disconnected"):editorBusy()?t("busy"):
     S.hdmi===false?t("hdmi"):!S.esp?t("noEsp"):!S.projector?t("fitUnavailable"):"";
   setText($("blockReason"),blocked);
   $("shGo").disabled=!$("film").hidden || !planReady || submitting || !!blocked || !$("delay").validity.valid;
@@ -1864,11 +1872,12 @@ async function calculate(version,f,body){
     if(pendingPlan===request) pendingPlan=null;
   }
 }
-$("shFactor").oninput=$("revs").oninput=()=>updatePlan(true);
+$("revs").oninput=()=>updatePlan(true);
+$("shFactor").oninput=()=>{turnsManual=false;updatePlan(true);};
 $("shTurns").oninput=()=>{turnsManual=true;updatePlan(true);};
-$("shRpm").oninput=()=>{speedManual=turnsManual=true;updatePlan(true);};
-$("autoTurns").onclick=()=>{turnsManual=!turnsManual;if(!turnsManual) speedManual=false;updatePlan();};
-$("autoRpm").onclick=()=>{speedManual=!speedManual;if(speedManual) turnsManual=true;updatePlan();};
+$("shRpm").oninput=()=>{speedManual=true;updatePlan(true);};
+$("autoTurns").onclick=()=>{turnsManual=!turnsManual;updatePlan();};
+$("autoRpm").onclick=()=>{speedManual=!speedManual;updatePlan();};
 $("delay").oninput=updatePrintButton;
 function closeSheet(force=false){
   if(submitting && !force) return;
@@ -1893,7 +1902,7 @@ sheet.onclick=e=>{if(e.target===sheet) closeSheet();};
 $("shGo").onclick=async()=>{
   updatePrintButton();
   if($("shGo").disabled || !prepared) return;
-  const {video_revs,...plan}=prepared, session=live;
+  const {video_revs,...plan}=prepared, session=live, version=planVersion;
   const body={...plan,delay_s:+$("delay").value,per_job:true};
   submitting=true;
   updatePrintButton();
@@ -1906,15 +1915,16 @@ $("shGo").onclick=async()=>{
       await loadFiles();
     }
     if(!live || live!==session || !S) throw new Error(t("disconnected"));
-    if(calibrating() || projectorBusy()) throw new Error(t("busy"));
+    if(version!==planVersion || editorBusy()) throw new Error(t("busy"));
     const r=await api("/api/print",body);
     if(!r.ok) throw new Error(message(r));
-    if(live===session){
+    if(live===session && version===planVersion){
       closeSheet(true);
       if(S && !["wait","print"].includes(S.state)) {S.state="wait";render();}
+      revealActivity();
     }
   } catch(e){
-    if(live===session){
+    if(live===session && version===planVersion){
       stopPlan();
       $("shSum").textContent=e.message||t("disconnected");
     }
@@ -1960,6 +1970,8 @@ $("warmN").onchange=async()=>{
 const expN=$("expN"), expRange=$("expRange");
 const projectorBusy=()=>!S || S.state==="print" || S.state==="wait" || S.request?.state==="waiting_confirm" ||
   S.firmware?.state==="flashing" || S.update?.state==="updating";
+const manualSpin=()=>S?.manual_motor ?? (S?.motor_rpm>.01 && !["wait","print"].includes(S?.state));
+const editorBusy=()=>projectorBusy() || calibrating() || manualSpin();
 let movingExposure=false, savingExposure=false, nextExposure=null;
 function drawExposure(){
   expN.disabled=expRange.disabled=projectorBusy() || calibrating();
@@ -2265,6 +2277,7 @@ $("wireRetry").onclick=loadPins;
 function showPrinter(visible){
   for(const id of ["printer","cEsp","cProj","cMotor"]) $(id).hidden=!visible;
   if(visible) return;
+  for(const req of requests) req.abort();
   S=PROF=sel=null;
   $("wiring").open=false;
   clearPins();
@@ -2279,6 +2292,10 @@ function showPrinter(visible){
   fit=drag=fitTimer=nextExposure=null;
   ++fitEpoch;fitAction=fitError="";previous=[];
 }
+function revealActivity(){
+  document.querySelector(".hero").scrollIntoView({block:"start"});
+  $("state").focus({preventScroll:true});
+}
 function connect(){
   if(!serviceOn || live) return;
   const es=live=new EventSource("/api/events?view=panel");
@@ -2288,8 +2305,12 @@ function connect(){
     S=JSON.parse(e.data);
     if(esp!==S.esp && $("wiring").open) loadPins();
     syncFitStatus();
+    // Another browser, the slicer or the dial can take over while a file is open.
+    const interruptedSheet=!sheet.hidden && editorBusy();
+    if(interruptedSheet) closeSheet(true);
     render();
     showPrinter(true);
+    if(interruptedSheet) revealActivity();
     if(!prev) { drawWifi(); if(tab==="log") loadLog(); }
     if(prev && prev!==S.state && !["wait","print"].includes(S.state)){
       loadFiles();
