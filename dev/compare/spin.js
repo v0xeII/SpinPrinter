@@ -233,6 +233,17 @@ class SpinFilm {
   }
   async frame(sample,left,right,current=()=>true,progress=()=>{}) {
     const {views,frames_per_rev:total,width,height}=this.row;
+    if(typeof sample==="object" && Number.isInteger(sample?.row)){
+      const row=sample.row;
+      requireSpin(row>=0 && row<120);
+      const gray=new Uint8Array(views*192);
+      let frame;
+      for(let i=0;i<views;i++){
+        frame=await this.frame(i,left,right,current);
+        gray.set(frame.gray.subarray(row*192,row*192+192),i*192);
+      }
+      return {gray,views,total,left:frame.left,right:frame.right,row,direction:this.row.reversed?1:-1};
+    }
     if(sample==="peak"){
       this.sweeps++;
       try {

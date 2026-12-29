@@ -39,14 +39,19 @@ function combineSamples(output,frame) {
 }
 // Orthographic line integrals of three tiny solids. Used by both simulated
 // controllers only; these intensity values are illustrations, never print data.
-function sampleProjection(model, sample, left, right) {
+function sampleProjection(model, sample, left, right, row) {
+  if(typeof sample==="object"){
+    const gray=new Uint8Array(36*192);
+    for(let i=0;i<36;i++) gray.set(sampleProjection(model,i,left,right,sample.row),i*192);
+    return {gray,views:36,total:360,left:Math.round(left*.15),right:Math.round(right*.15),row:sample.row,direction:-1};
+  }
   if(sample==="peak"){
     let result=null;
     for(let i=0;i<36;i++) result=combineSamples(result,sampleProjection(model,i,left,right));
     return markEdges(result);
   }
   const phi=sample*Math.PI/18, cs=Math.cos(phi), sn=Math.sin(phi);
-  const gray=new Uint8Array(192*120);
+  const scan=Number.isInteger(row), gray=new Uint8Array(scan?192:192*120);
   const l=Math.round(left*.15), r=Math.round(right*.15), mid=Math.round((l+r)/2);
   function solid(x,y,z) {
     if(model===1) {
@@ -62,15 +67,16 @@ function sampleProjection(model, sample, left, right) {
     const rod=v=>Math.abs(v-Math.round(v/10)*10)<1.5;
     return rod(x+5)+rod(y+5)+rod(z+5)>=2;
   }
-  for(let y=-26;y<=26;y++) for(let u=-27;u<=27;u++) {
+  for(let y=scan?row-60:-26;y<=(scan?row-60:26);y++) for(let u=-27;u<=27;u++) {
     if(mid+u<0 || mid+u>=192) continue;
     let sum=0;
     for(let d=-52;d<=52;d++) {
       const v=d*.5;
       if(solid(u*cs-v*sn,y,u*sn+v*cs)) sum++;
     }
-    gray[(60+y)*192+mid+u]=Math.round(255*Math.pow(sum/68,.7));
+    gray[(scan?0:60+y)*192+mid+u]=Math.round(255*Math.pow(sum/68,.7));
   }
+  if(scan) return gray;
   return markEdges({left:l,right:r,views:36,number:sample*10+1,total:360,gray});
 }
 
