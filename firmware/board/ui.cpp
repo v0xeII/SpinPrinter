@@ -148,6 +148,7 @@ static void beep(int snd) {
 static ScreenId screen = SC_BOOT;
 static float now = 0, last = 0, enterT = 0, fps = 60;
 static uint32_t bootMs = 0;
+static bool redraw = true;
 
 static PageView pv, oldPv;
 static int stackPage[6], stackSel[6], depth = 0;
@@ -227,6 +228,7 @@ static void refreshAddress() {
 }
 
 void ui_access_point(const char* ssid, const char* key, bool client) {
+  redraw = true;
   snprintf(apName, sizeof apName, "%s", ssid);
   snprintf(apKey, sizeof apKey, "%s", key);
   apClient = client;
@@ -234,6 +236,7 @@ void ui_access_point(const char* ssid, const char* key, bool client) {
 }
 
 void ui_station(const char* ssid, const char* address, bool web) {
+  redraw = true;
   snprintf(espIp, sizeof espIp, "%s", address);
   snprintf(espSsid, sizeof espSsid, "%s", ssid);
   espWeb = web && espIp[0];
@@ -1124,6 +1127,7 @@ static void startPrint() {
 
 // ================================================================ public API
 void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
+  redraw = true;
   H = hal;
   S = s;
   bootMs = nowMs;
@@ -1270,6 +1274,7 @@ static void wifiKey(Key k) {
 }
 
 void ui_key(Key k, uint32_t nowMs) {
+  redraw = true;
   now = (nowMs - bootMs) / 1000.f;
   bool wasSleepy = (now - lastInput) > 60;
   fast = (k == lastKey && now - lastKeyT < 0.18f) ? fast + 1 : 0;
@@ -1491,6 +1496,7 @@ void ui_line(const char* line, uint32_t nowMs) {
   }
   lastRx = now;
   if (!everRx) { everRx = true; say(T(S_PI_HELLO)); }
+  if (strcmp(line, "PING")) redraw = true;
   char b[112];
   // lines that want the screen: count as activity, so a sleeping screen wakes up for them
   if (!strncmp(line, "MSG ", 4) || !strncmp(line, "ASK ", 4) || !strncmp(line, "STATE ", 6) ||
@@ -3324,9 +3330,8 @@ static void think(float dt, bool visible, float s) {
 }
 
 // ================================================================ frame
-int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush)(int)) {
-  if (c.W != L.W || c.H != L.H) layout(c.W, c.H);
-  backTarget(0, 0, 0, 0);  // a scroll or transition can move Back off screen
+int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush)(int), bool canRetain) {
+  if (c.W != L.W || c.H != L.H) { layout(c.W, c.H); redraw = true; }
   now = ((nowMs - bootMs) + subMs) / 1000.f;
   float dt = clampf(now - last, 0.001f, 0.07f);
   last = now;
@@ -3397,7 +3402,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   // list geometry (animated between "beside Spinny" and "without him")
   if (!piOk()) selectedPi = false;
   static bool hadPi;
-  if (hadPi != piOk()) { hadPi = piOk(); refreshAddress(); }
+  if (hadPi != piOk()) { hadPi = piOk(); refreshAddress(); redraw = true; }
   bool dial = screen == SC_CONNECT && qrOk;
   leftDial.target = dial ? 1 : 0;
   leftDial.step(dt, 8);
@@ -3466,7 +3471,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   bootHide.step(dt, 5);
   if (screen == SC_BOOT) bootHide.v = 1;  // after the step, or he would show through a little
   float sa = SHOW_MASCOT ? clampf(1 - leftDial.v * 1.6f, 0, 1) * (1 - spHide.v) * axoFade.v * (1 - bootHide.v) : 0;
-  float da = clampf(leftDial.v * 1.6f - 0.6f, 0, 1);
 #ifdef UI_PROBE
   extern float ui_probe_sa;
   ui_probe_sa = sa;
@@ -3476,6 +3480,38 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
 #endif
 
   float ce = easeOut((now - enterT) / 0.24f);
+  float currentRpm = H.motorRpm();
+  // Reuse only a fully settled drawing. Input, fades, timeouts, automatic stops
+  // and display recovery still run at the original rate, before this point.
+  bool quietPage = (screen == SC_MENU && pv.page != PG_MOTOR && !listing && fitRequested < 0 &&
+                    (navDir == 0 || nav.v >= 0.999f) && pv.pill.v == top && pv.scroll.v == pv.scroll.target) ||
+                   screen == SC_PRINT || screen == SC_CONNECT || screen == SC_PINS || screen == SC_RECORD ||
+                   screen == SC_SETUP || (screen == SC_FRAMES && film.state == ProjectionView::READY);
+  bool settled = quietPage && !SHOW_MASCOT && now - lastInput > 1 && now - enterT > 1 && !editing &&
+                 updState != UPD_CHECKING && exposureSentT < 0 &&
+                 !fwFlashing && !updRun && startingAt < 0 && toast.target == 0 && fabsf(toast.v) < 0.01f &&
+                 confirm.target == 0 && fabsf(confirm.v) < 0.01f;
+  // The initial menu has no navigation animation (navDir == 0).
+  // Keep the 60 Hz response while moving and the normal 30 Hz print tick.
+  bool still = (settled && currentRpm < 0.01f && now - lastInput > 3) ||
+               (screen == SC_PRINT && ce >= 1 && toast.v < 0.01f);
+  static float stillSince = -1;
+  if (!still) stillSince = -1;
+  else if (stillSince < 0) stillSince = now;
+  int rate = still && now - stillSince > 2 ? 30 : 60;
+
+  static bool wasSettled, wasPressed, wasOld;
+  static float previousRpm;
+  bool keep = canRetain && flush && settled && wasSettled && !redraw && pressed == wasPressed &&
+              currentRpm == previousRpm && wasOld == oldController();
+  wasPressed = pressed;
+  wasSettled = settled;
+  wasOld = oldController();
+  previousRpm = currentRpm;
+  redraw = false;
+  if (keep) return rate;
+
+  backTarget(0, 0, 0, 0);  // a scroll or transition can move Back off screen
   if (stripRows <= 0 || !flush) stripRows = c.H;
   for (int y = 0; y < c.H; y += stripRows) {
     c.band(y, stripRows < c.H - y ? stripRows : c.H - y);
@@ -3547,15 +3583,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     if (flush) flush(y);
   }
 
-  // frame rate: a steady 60 whenever anything is alive on screen (changing it on the fly is what
-  // looks like stutter). Only a fully still screen or a sleeping Spinny drops to 30.
-  bool still = (sa < 0.01f || m == MOOD_SLEEPY) && da < 0.01f && H.motorRpm() < 0.01f && screen == SC_MENU &&
-               now - lastInput > 3 && !editing && nav.v > 0.99f && toast.v < 0.01f && confirm.v < 0.01f;
-  if (screen == SC_PRINT && ce >= 1 && toast.v < 0.01f) still = true;
-  static float stillSince = -1;
-  if (!still) stillSince = -1;
-  else if (stillSince < 0) stillSince = now;
-  return still && now - stillSince > 2 ? 30 : 60;
+  return rate;
 }
 
 void ui_stats(float frameMs, float kbPerFrame, float drawMs, int cap) {

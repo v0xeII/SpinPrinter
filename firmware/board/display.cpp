@@ -217,6 +217,9 @@ static uint32_t sendRect(const uint16_t* b, const DirtyRect& r, int top) {
   return (uint32_t)r.w * r.h * 2;
 }
 
+static BandRefresh refresh;
+bool display_refresh_due() { return refresh.due(); }
+
 uint32_t display_push(int top) {
   constexpr int MAXRECTS = 24;
   static DirtyRect rects[MAXRECTS];
@@ -226,15 +229,7 @@ uint32_t display_push(int top) {
     rects[0] = {0, 0, W, DISPLAY_ROWS};
     n = 1;
   }
-  // Periodically refresh one band even if the screen content hasn't changed.
-  static int healY = 0;
-  static unsigned frame = 0;
-  if (!top) ++frame;
-  if (!(frame & 7) && !first && n < MAXRECTS && healY >= top && healY < top + DISPLAY_ROWS) {
-    rects[n++] = {0, healY - top, W, DIRTY_BAND};
-    healY = (healY + DIRTY_BAND) % H;
-    ++frame;
-  }
+  if (!first) refresh.append(rects, n, MAXRECTS, top, DISPLAY_ROWS, W, H);
   uint32_t bytes = 0;
   for (int i = 0; i < n; ++i) bytes += sendRect(fbStatic, rects[i], top);
   if (top + DISPLAY_ROWS == H) first = false;

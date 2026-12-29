@@ -68,5 +68,8 @@ bool ui_back_hit(int x, int y);  // simulator mouse, in display pixels
 void ui_line(const char* line, uint32_t nowMs);  // a text line received from the Pi
 // draw one frame; returns the frame rate it wants next (60 or 30). subMs: fraction of a millisecond,
 // for even motion. The screen is 320x240 (config.h).
-int ui_frame(Canvas& c, uint32_t nowMs, float subMs = 0, int stripRows = 0, void (*flush)(int) = nullptr);
+// A persistent display may keep a settled image. Timers, input and link checks
+// always run. Force a draw for screenshots and periodic panel refreshes.
+int ui_frame(Canvas& c, uint32_t nowMs, float subMs = 0, int stripRows = 0, void (*flush)(int) = nullptr,
+             bool canRetain = false);
 void ui_stats(float frameMs, float kbPerFrame, float drawMs = -1, int capFps = 0);  // STATS over USB
