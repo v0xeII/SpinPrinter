@@ -871,10 +871,10 @@ def optics_pattern(root, mode, w, h, left, right):
 
 
 def pattern(root, name, w, h, offset=0, vial=400):
-    d = os.path.join(root, "patterns")
-    os.makedirs(d, exist_ok=True)
-    p = os.path.join(d, f"{name}_{w}x{h}_{offset}_{vial}.pgm")
-    if os.path.exists(p):
+    key = f"{name}_{w}x{h}_{offset}_{vial}"
+    p = os.path.join(root, "patterns", key + ".pgm")
+    # Older versions wrote directly to the cache. A full card could leave only the header.
+    if os.path.isfile(p) and os.path.getsize(p) == len(f"P5 {w} {h} 255\n") + w * h:
         return p
     cx, cy = w // 2 + offset, h // 2
 
@@ -928,8 +928,7 @@ def pattern(root, name, w, h, offset=0, vial=400):
         fn = lambda y: bytes(bar)
     else:
         return None
-    write_pgm(p, w, h, fn)
-    return p
+    return _target_file(root, key, w, h, fn)
 
 
 # =============================================================================== .spin files
@@ -1341,6 +1340,8 @@ class Library:
         self.meta_path = os.path.join(root, "library.json")
         self.meta = load_json(self.meta_path, {})
         self.dirty = False
+        self.generation = 0  # panel events only read this counter, never the filesystem
+        self._usb_snapshot = self._usb_scan = None
         self.resume_thumbs = set(self.meta)
         self.thumb_jobs = {}
         self.thumb_worker = None
@@ -1758,6 +1759,8 @@ class Library:
 
     def list(self):
         out, lib = [], []
+        with self.lock:
+            self._usb_scan = scan = object()
         for item in self._usb_files():
             try:
                 out.append(self._entry(*item, listing=True))
@@ -1770,6 +1773,14 @@ class Library:
                 pass
         lib.sort(key=lambda f: -f.get("added", 0))
         self._flush()
+        # Observe USB changes during normal scans only. Ignore row order and
+        # the manual turns suffix, which set_revs already announced.
+        snapshot = frozenset((f["id"], f.get("revision", "").partition(":")[0]) for f in out)
+        with self.lock:
+            if self._usb_scan is scan and snapshot != self._usb_snapshot:
+                if self._usb_snapshot is not None:
+                    self.generation += 1
+                self._usb_snapshot = snapshot
         return out + lib
 
     def _mounted(self, fid, path):
@@ -1830,6 +1841,9 @@ class Library:
     def added(self, name):
         entry = self._entry("lib/" + name, self.lib_path(name), "lib")
         self._flush()
+        if not entry.get("error"):
+            with self.lock:
+                self.generation += 1
         return entry
 
     def remove(self, fid):
@@ -1841,9 +1855,12 @@ class Library:
     def _remove_locked(self, fid):
         with self.lock:
             self.thumb_jobs.pop(self.thumb_path(fid), None)
-        for p in (self.lib_path(fid[4:]), self.thumb_path(fid), self.thumb_path(fid)[:-4] + ".png"):
+        source, removed = self.lib_path(fid[4:]), False
+        for p in (source, self.thumb_path(fid), self.thumb_path(fid)[:-4] + ".png"):
             try:
                 os.unlink(p)
+                if p == source:
+                    removed = True
             except FileNotFoundError:
                 pass
         d = self.spin_dir(fid)
@@ -1861,6 +1878,8 @@ class Library:
             self.sources.pop(fid, None)
             self.frame_inputs.pop(fid, None)
             self._save()
+            if removed:
+                self.generation += 1
         return True
 
     def forget(self, fid):
@@ -1886,13 +1905,17 @@ class Library:
                     return False
             except OSError:
                 return False
+            revs = max(0.01, float(revs))
+            if revs == m.get("revs"):
+                return True
             with self.lock:
-                self.meta[fid] = dict(m, revs=max(0.01, float(revs)))
+                self.meta[fid] = dict(m, revs=revs)
                 try:
                     self._save()
                 except OSError:
                     self.meta[fid] = m
                     raise
+                self.generation += 1
             return True
 
 
@@ -2028,6 +2051,17 @@ PROFILE_DEFAULTS = {"irradiance_mw_cm2": None, "contrast": None, "vial_diameter_
                     "vial_n": None, "motor_gear": 1.0, "motor_dir": "ccw_from_top"}
 
 
+def _setting_number(value):
+    """Keep numeric strings from older clients, never treat a switch as a measurement."""
+    if isinstance(value, bool) or (isinstance(value, str) and "_" in value):
+        return None
+    try:
+        x = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if math.isfinite(x) else None
+
+
 class Printer:
     """Exposure = a whole number of turns, ended exactly on the turn boundary.
 
@@ -2085,6 +2119,8 @@ class Printer:
         self.job = None
         self.request = None  # the last print sent from SpinSlicer that waits for a yes on the screen
         self.board_dir_inv = None  # the board's DIR setting, as it last said (CFG)
+        self.board_gear = None  # once reported, only the board can change this ratio
+        self.unconfirmed_motor = set()  # CFG fields that differ from the last successful save
         self.msg = ""
         self.sync_ms = None
         self.drops = 0
@@ -2145,27 +2181,44 @@ class Printer:
         """Absolute percent for the screen. FL BEGIN still carries the old rounded delta."""
         return f"{100 * self.settings['factor']:.2f}".rstrip("0").rstrip(".")
 
+    SETTINGS_ERROR = "Не удалось записать настройки"
+    MOTOR_SYNC_ERROR = "Настройки мотора не сохранились. Попробуй ещё раз"
+    STALE_PROFILE = "Профиль изменился"
+    GEAR_ON_BOARD = "Передаточное число меняется на экране принтера"
+    PREVIEW_ERROR = "Проектор не принял изображение"
+    CONTROL_LIMITS = {"factor": (0.3, 3.0), "warmup_min": (0, 60), "delay_s": (0, 600)}
+
     def set_controls(self, changes, *, resin=None, screen=False):
-        """Commit a settings edit once. A pending confirmation keeps its general exposure."""
+        """A waiting job keeps its timing and both exposure corrections."""
         with self.lock:
-            if self.optics:
+            if self.controls_busy():
                 return "busy"
-            if "factor" in changes:
-                if self.controls_busy():
-                    return "busy"
-                if not 0.3 <= changes["factor"] <= 3.0:
-                    return "Экспозиция должна быть от 30 до 300%"
-                changes["factor"] = round(changes["factor"], 4)
+            edits = {}
+            for key, raw in changes.items():
+                if key not in self.CONTROL_LIMITS:
+                    return "Неизвестный параметр настроек"
+                lo, hi = self.CONTROL_LIMITS[key]
+                value = _setting_number(raw)
+                if value is None or not lo <= value <= hi:
+                    return f"Для {key} нужно число от {lo:g} до {hi:g}"
+                edits[key] = round(value, 4) if key == "factor" else value
             if resin is not None:
                 rid, value = resin
+                if not isinstance(rid, str) or not 1 <= len(rid.strip()) <= 40 or not rid.strip().isprintable():
+                    return "Нужен идентификатор смолы длиной до 40 символов"
+                value = _setting_number(value)
+                if value is None or not 0.3 <= value <= 3.0:
+                    return "Коэффициент смолы должен быть от 0,3 до 3"
                 factors = dict(self.settings.get("resin_factors") or {})
-                factors[str(rid)[:40]] = round(max(0.3, min(3.0, float(value))), 4)
-                changes["resin_factors"] = factors
+                factors[rid.strip()] = round(value, 4)
+                edits["resin_factors"] = factors
+            if not edits:
+                return "Не указаны настройки"
             try:
-                self.save_settings(changes)
+                self.save_settings(edits)
             except OSError:
-                return "Не удалось записать настройки"
-            if "factor" in changes:
+                return self.SETTINGS_ERROR
+            if "factor" in edits:
                 self.esp.send(("EXPOSURE SAVED " if screen else "EXPOSURE ") + self.exposure_pct())
             return None
 
@@ -2327,11 +2380,22 @@ class Printer:
         return files
 
     # ---- the printer profile for SpinSlicer
+    def profile_revision(self, snapshot=None):
+        """Only operator edits count. A change in free disk space is not a new profile."""
+        with self.lock:
+            s = self.settings if snapshot is None else snapshot
+            values = [s["printer_id"], s.get("printer_name"), s["profile"], self.pw, self.ph,
+                      s.get("calibrated"), s["vial_px"], s["offset_px"]]
+            return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
     def profile(self):
-        s, p = self.settings, self.settings["profile"]
-        hz = self.display_hz()
+        with self.lock:
+            s = self.settings.copy()
+            p = s["profile"] = s["profile"].copy()
+            direction, hz, revision = self.motor_dir, self.display_hz(), self.profile_revision(s)
         return {
             "api": API_VERSION, "spin_version": SPIN_VERSION, "features": FEATURES,
+            "revision": revision,
             "id": s["printer_id"], "name": s.get("printer_name") or socket.gethostname(),
             "projector": {"width": self.pw, "height": self.ph, "hz": hz,
                           "irradiance_mw_cm2": p.get("irradiance_mw_cm2"), "contrast": p.get("contrast")},
@@ -2342,7 +2406,7 @@ class Printer:
                              "center_offset_px": [s["offset_px"], 0], "vial_width_px": s["vial_px"]}
                             if s.get("calibrated") else
                             {"offset_px": None, "offset_x_px": None, "center_offset_px": None, "vial_width_px": None}),
-            "motor": {"gear": p.get("motor_gear"), "direction": self.motor_dir},
+            "motor": {"gear": p.get("motor_gear"), "direction": direction},
             "exposure": {"factor": s["factor"]},
             "software": {"controller": VERSION, "firmware": self.esp.version or None,
                          # Older slicers use these keys to check on-device confirmation support.
@@ -2354,16 +2418,30 @@ class Printer:
     def set_profile(self, b):
         """Edit from the web page: {"name": …, "irradiance_mw_cm2": …, …}; empty / null = not known."""
         with self.lock:
-            if self.optics:
+            if not isinstance(b, dict):
+                return "Нужен JSON-объект"
+            if "revision" in b and b["revision"] != self.profile_revision():
+                return self.STALE_PROFILE
+            if self.controls_busy():
                 return "busy"
+            if self.unconfirmed_motor and ("motor_dir" in b or "motor_gear" in b):
+                self.esp.send("GET")
+                return self.MOTOR_SYNC_ERROR
             return self._set_profile(b)
 
     def _set_profile(self, b):
-        if not isinstance(b, dict):
-            return "нужен JSON-объект"
+        if not b.keys() - {"revision"} or b.keys() - {"revision", "name", *PROFILE_FIELDS}:
+            return "Проверь поля профиля принтера"
+        edits = {}
         if "name" in b:
-            self.settings["printer_name"] = SAFE.sub(" ", str(b["name"] or "")).strip()[:40]
+            name = b["name"] if b["name"] is not None else ""
+            if not isinstance(name, str) or not name.strip().isprintable() or len(name.strip()) > 40:
+                return "Имя принтера должно быть строкой длиной до 40 символов"
+            edits["printer_name"] = name.strip()
         prof = dict(self.settings["profile"])
+        if "vial_diameter_mm" in b or "vial_wall_mm" in b:
+            # Validate the pair together, including numeric strings in an older profile.
+            b = {"vial_diameter_mm": prof["vial_diameter_mm"], "vial_wall_mm": prof["vial_wall_mm"], **b}
         for k, (kind, lo, hi) in PROFILE_FIELDS.items():
             if k not in b:
                 continue
@@ -2377,17 +2455,40 @@ class Printer:
             elif v is None or v == "":
                 prof[k] = PROFILE_DEFAULTS[k]
             else:
-                try:
-                    v = float(v)
-                except (TypeError, ValueError):
-                    return f"{k}: нужно число"
-                if not (lo <= v <= hi):
+                v = _setting_number(v)
+                if v is None:
+                    return f"Для {k} нужно число"
+                if not (lo <= v <= hi or (k == "contrast" and v == 0)):  # SpinSlicer's ideal black
                     return f"{k}: от {lo:g} до {hi:g}"
                 prof[k] = v
-        self.settings["profile"] = prof
-        self.save_settings()
+        if "vial_diameter_mm" in b:
+            diameter, wall = prof["vial_diameter_mm"], prof["vial_wall_mm"]
+            if diameter is not None and wall is not None and diameter <= 2 * wall:
+                return "Диаметр колбы должен быть больше двойной толщины стенки"
+        direction_changed = prof["motor_dir"] != self.motor_dir
+        if (direction_changed or prof["motor_gear"] != self.settings["profile"]["motor_gear"]) and (
+                self.motor_requested or self.motor_rpm != 0):
+            return "busy"
+        if "motor_gear" in b and self.board_gear is not None and prof["motor_gear"] != self.board_gear:
+            return self.GEAR_ON_BOARD
+        edits["profile"] = prof
+        if all(self.settings.get(k) == v for k, v in edits.items()):
+            return None
+        err = self._save_profile(edits)
+        if not err and direction_changed:
+            self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
+        return err
+
+    def _save_profile(self, edits):
+        try:
+            self.save_settings(edits)
+        except OSError:
+            return self.SETTINGS_ERROR
         if self.on_profile:
-            self.on_profile()
+            try:
+                self.on_profile()
+            except OSError as e:  # the periodic mDNS refresh can publish the saved name later
+                log("profile announcement:", e)
         return None
 
     def status(self):
@@ -2423,7 +2524,9 @@ class Printer:
         state = self.status()
         d = self._fields(state, ("state", "msg", "esp", "esp_version", "projector", "hdmi", "warmup_left_s",
                                  "wait", "motor_rpm", "manual_motor", "drops", "fit", "optics", "version", "engine"))
+        d["library_rev"] = self.lib.generation
         d["settings"] = self._fields(state["settings"], ("last_id", "delay_s", "factor", "warmup_min", "default_revs"))
+        d["profile_rev"] = self.profile_revision()
         if state.get("job") and d["state"] in ("wait", "print"):
             d["job"] = self._fields(state["job"], ("file", "rpm", "revs", "turn", "left_s", "progress",
                                                     "decoded_frames", "frames_per_rev"))
@@ -2485,6 +2588,9 @@ class Printer:
         if (self.busy() or self.motor_requested or self.fit_owner or self.optics or self.wifi_busy
                 or self.fw_state["state"] == "flashing" or self.upd_state["state"] == "updating"):
             return "busy", None, None, None
+        if self.unconfirmed_motor:
+            self.esp.send("GET")
+            return self.MOTOR_SYNC_ERROR, None, None, None
         f, path = self.lib.resolve(fid)
         if f and f.get("error"):
             return f["error"], None, None, None
@@ -2649,34 +2755,45 @@ class Printer:
                     self.esp.send("UPD RUN pi")
                 elif self.upd_state["state"] not in ("checking", "available"):
                     self.esp.send("UPD IDLE")
-        self.esp.send("GET")  # its direction and gear come back as a CFG line
-        self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
+            self.esp.send("GET")  # its direction and gear come back as a CFG line
+            if "motor_dir_inv" not in self.unconfirmed_motor:
+                self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
         self.esp.send("EXPOSURE " + self.exposure_pct())
         self.ask_again()
 
     def board_cfg(self, dir_inv=None, gear=None):
-        prof = dict(self.settings["profile"])
-        changed = False
-        if dir_inv is not None:
-            self.board_dir_inv = dir_inv
-            base = prof.get("motor_dir_inv")
-            if base is None:  # first time: this is what the direction on record goes with
-                prof["motor_dir_inv"] = dir_inv
-                changed = True
-            elif dir_inv != base:  # flipped on the screen: the vial turns the other way now
-                prof["motor_dir"] = "cw_from_top" if self.motor_dir == "ccw_from_top" else "ccw_from_top"
-                prof["motor_dir_inv"] = dir_inv
-                log("motor direction changed on the printer's screen:", prof["motor_dir"])
-                changed = True
-        if gear and gear > 0 and abs(float(prof.get("motor_gear") or 0) - gear) > 1e-6:
-            prof["motor_gear"] = gear
-            changed = True
-        if changed:
-            self.settings["profile"] = prof
-            self.save_settings()
-            if self.on_profile:
-                self.on_profile()
-        self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
+        with self.lock:
+            if dir_inv not in (None, 0, 1) or (gear is not None and not (_num(gear) and 0.1 <= gear <= 50)):
+                return
+            # A first CFG establishes the reference. A later change was already
+            # applied on the board, so an outstanding print cannot use the old setup.
+            flipped = dir_inv is not None and self.board_dir_inv not in (None, dir_inv)
+            geared = gear is not None and self.board_gear not in (None, gear)
+            if (flipped or geared) and (self.busy() or (self.request and self.request["state"] == "waiting_confirm")):
+                self.stop("Изменились настройки мотора")
+            prof = dict(self.settings["profile"])
+            reported = {}
+            if dir_inv is not None:
+                if prof.get("motor_dir_inv") not in (None, dir_inv):
+                    prof["motor_dir"] = "cw_from_top" if self.motor_dir == "ccw_from_top" else "ccw_from_top"
+                reported["motor_dir_inv"] = dir_inv
+            if gear is not None:
+                reported["motor_gear"] = gear
+            prof.update(reported)
+            if prof != self.settings["profile"]:
+                err = self._save_profile({"profile": prof})
+                if err:
+                    self.unconfirmed_motor.update(k for k, v in reported.items() if self.settings["profile"].get(k) != v)
+                    self.esp.send("MSG " + self.MOTOR_SYNC_ERROR)
+                    return err
+            # A partial CFG cannot vouch for a setting that it did not include.
+            self.unconfirmed_motor.difference_update(reported)
+            if dir_inv is not None:
+                self.board_dir_inv = dir_inv
+            if gear is not None:
+                self.board_gear = gear
+            if "motor_dir_inv" not in self.unconfirmed_motor:
+                self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
 
     def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None, plan_id=None,
               received=None):
@@ -2706,7 +2823,9 @@ class Printer:
         changes = {"last_id": fid}
         if rpm is None:  # an explicit speed and its exposure settings are for this job only
             changes["delay_s"] = delay_s
-            if not per_job:
+            # A legacy client can request 5–2000% for one job. The dial only stores 30–300%.
+            lo, hi = self.CONTROL_LIMITS["factor"]
+            if not per_job and lo <= p["factor"] <= hi:
                 changes["factor"] = p["factor"]
             if not f.get("plan_revs"):
                 changes["default_revs"] = p["revs"]
@@ -2944,14 +3063,41 @@ class Printer:
 
     def calibrate(self, offset=None, vial=None, show=None):
         with self.lock:
-            if self.busy() or self.fit_owner or self.optics or self._updating():
+            if self.controls_busy() or self.motor_requested or self.motor_rpm != 0:
                 return "busy"
-            if offset is not None or vial is not None:
-                self._save_calibration(self.settings["offset_px"] if offset is None else max(-2000, min(2000, int(offset))),
-                                       self.settings["vial_px"] if vial is None else max(20, min(4000, int(vial))))
+            edit = offset is not None or vial is not None
+            offset = _setting_number(self.settings["offset_px"] if offset is None else offset)
+            vial = _setting_number(self.settings["vial_px"] if vial is None else vial)
+            if offset is None or not offset.is_integer() or not -2000 <= offset <= 2000:
+                return "Сдвиг должен быть целым числом от −2000 до 2000 пикселей"
+            if vial is None or not vial.is_integer() or not 20 <= vial <= 4000:
+                return "Ширина колбы должна быть целым числом от 20 до 4000 пикселей"
+            offset, vial = int(offset), int(vial)
             name = show or self.pattern
-            if show or name != "black":
-                return self.show_pattern(name)
+            try:
+                if name != "black":
+                    if name not in ("white", "grid", "focus", "circle", "center", "vial"):
+                        return "unknown pattern"
+                    if self.warm.connected is False or not self.proj.ok:
+                        return "projector not connected (HDMI)"
+                    path = pattern(self.data, name, self.pw, self.ph, offset, vial)
+                    if not path:
+                        return "unknown pattern"
+                if edit:
+                    self._save_calibration(offset, vial)
+            except OSError:
+                return self.SETTINGS_ERROR
+            if name != "black":
+                try:
+                    if self.proj.show_image(path) is not False:
+                        self.pattern, self.pattern_t = name, time.monotonic()
+                        return None
+                except OSError:
+                    pass
+                self._black()
+                return self.PREVIEW_ERROR
+            if show:
+                self._black()
 
     def _target_size_error(self):
         if self.warm.connected is False or not self.proj.ok:
@@ -3463,15 +3609,20 @@ class Printer:
             self.answer(p[0] == "GO", received=received)
         elif p[0] == "CFG":  # EV CFG DIR 0 GEAR 1.0000 (a change on the screen) / CFG RPM … DIR … GEAR … (GET)
             kv = dict(zip(p[1::2], p[2::2]))
+            # One truncated field must not apply a fresh DIR with stale gearing or SPIN.
+            if (2 * len(kv) + 1 != len(p) or kv.get("DIR", "0") not in ("0", "1")
+                    or kv.get("SPIN", "0") not in ("0", "1")):
+                return
+            gear = None
+            if "GEAR" in kv:
+                gear = _setting_number(kv["GEAR"])
+                if gear is None or not 0.1 <= gear <= 50 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", kv["GEAR"]):
+                    return
             with self.lock:
-                if kv.get("SPIN") in ("0", "1") and not self.busy():
+                if "SPIN" in kv and not self.busy():
                     self.motor_requested = kv["SPIN"] == "1"
-            try:
-                d = int(kv["DIR"]) if "DIR" in kv else None
-                g = float(kv["GEAR"]) if "GEAR" in kv else None
-            except ValueError:
-                d = g = None
-            self.board_cfg(d if d in (0, 1) else None, g)
+                if "DIR" in kv or gear is not None:
+                    self.board_cfg(int(kv["DIR"]) if "DIR" in kv else None, gear)
         elif p[0] == "STOP":
             self.stop("с экрана принтера")
         elif p[0] == "RESULT" and (len(p) == 2 or (len(p) == 3 and p[2].isdecimal())):
@@ -3494,10 +3645,10 @@ class Printer:
                         self.esp.send("FIT ERROR")
         elif p[0] == "PATTERN" and len(p) > 1:
             self.show_pattern(p[1])
-        elif p[0] == "OFFSET" and len(p) > 1:
-            self.calibrate(offset=int(p[1]))
-        elif p[0] == "VIALW" and len(p) > 1:
-            self.calibrate(vial=int(p[1]))
+        elif p[0] in ("OFFSET", "VIALW") and len(p) == 2:
+            err = self.calibrate(offset=p[1]) if p[0] == "OFFSET" else self.calibrate(vial=p[1])
+            if err == self.SETTINGS_ERROR:
+                self.esp.send("MSG " + err)
         elif ev in ("FWUPDATE", "UPDCHECK", "UPDATE"):
             target = {"FWUPDATE": self.firmware_update, "UPDCHECK": self.check_updates, "UPDATE": self.run_update}[ev]
             try:
@@ -4920,6 +5071,8 @@ def error_code(err):
         return "stale"
     if e == Printer.NO_SCREEN:
         return "no_screen"
+    if e == Printer.MOTOR_SYNC_ERROR:
+        return "motor_sync"
     return "other"
 
 
@@ -5035,7 +5188,7 @@ class Handler(BaseHTTPRequestHandler):
     def _content(self, data, ctype, code=200):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        if ctype.startswith(("text/html", "application/json")):
+        if ctype.startswith(("text/html", "text/css", "application/json")):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Vary", "Accept-Encoding")
             # Only compress on explicit opt-in, never streamed events or thumbnails.
@@ -5103,6 +5256,15 @@ class Handler(BaseHTTPRequestHandler):
         panel = q.get("view") == ["panel"]
         if u.path in ("/", "/index.html"):
             return self._file(os.path.join(HERE, "web", "index.html"), "text/html; charset=utf-8")
+        if u.path == "/api/type.css":
+            # A single HTML file also supports old offline SD updaters. The
+            # ESP copy omits just the body font. Never stream a whole page as CSS.
+            try:
+                with open(os.path.join(HERE, "web", "index.html"), "rb") as src:
+                    css, end, _ = src.read().partition(b'<style id="onest">')[2].partition(b"</style>")
+            except OSError:
+                end = None
+            return self._content(css if end else b"", "text/css; charset=utf-8", 200 if end else 404)
         if u.path == "/api/wifi":
             # Credentials are accepted only by the board on its own access point.
             return self._json({"ap": False})
@@ -5245,6 +5407,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": ok})
         self._json({"error": "not found"}, 404)
 
+    def _edit_error(self, err, **extra):
+        status, code = {
+            "busy": (409, "busy"), Printer.STALE_PROFILE: (409, "stale"),
+            Printer.GEAR_ON_BOARD: (409, "board_setting"), Printer.SETTINGS_ERROR: (500, "store"),
+            Printer.MOTOR_SYNC_ERROR: (409, "motor_sync"),
+            "projector not connected (HDMI)": (409, "no_hdmi"), Printer.PREVIEW_ERROR: (503, "projector"),
+        }.get(err, (400, "bad_request"))
+        return self._json(dict(ok=False, error=err, code=code, **extra), status)
+
     def _post(self):
         a = self.app
         p = a.printer
@@ -5283,24 +5454,25 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/result":
             return self._json(p.submit_result(text(b, "result"), num(b, "n", kind=int)))
         if u.path == "/api/settings":
-            changes = {}
-            for k in ("warmup_min", "delay_s"):
-                if b.get(k) is not None:
-                    changes[k] = num(b, k, lo=0.0, hi=60.0)
-            if b.get("factor") is not None:  # the general exposure correction (projector settings card)
-                changes["factor"] = num(b, "factor", lo=0.3, hi=3.0)
-            rf = b.get("resin_factor")  # {"resin_id": …, "value": 1.0}: SpinSlicer applied it to the dose
-            if rf is not None:
-                if not isinstance(rf, dict) or not text(rf, "resin_id"):
+            rf = None
+            if "resin_factor" in b:  # SpinSlicer applied the correction to the dose
+                rf = b.pop("resin_factor")
+                if not isinstance(rf, dict) or rf.keys() - {"resin_id", "value"}:
                     raise BadRequest("resin_factor: {resin_id, value}")
-                rf = text(rf, "resin_id"), num(rf, "value", 1.0, lo=0.3, hi=3.0)
-            err = p.set_controls(changes, resin=rf)
+                rf = rf.get("resin_id"), rf.get("value", 1.0)
+            with p.lock:
+                err = p.set_controls(b, resin=rf)
+                settings = p.settings.copy()
             if err:
-                return self._json({"ok": False, "error": err, "code": error_code(err)}, 409 if err == "busy" else 500)
-            return self._json({"ok": True, "settings": p.settings})
+                return self._edit_error(err)
+            return self._json({"ok": True, "settings": settings})
         if u.path == "/api/printer":
-            err = p.set_profile(b)
-            return self._json({"ok": err is None, "error": err, "printer": p.profile()}, 200 if err is None else 400)
+            with p.lock:
+                err = p.set_profile(b)
+                profile = p.profile()
+            if err:
+                return self._edit_error(err, printer=profile)
+            return self._json({"ok": True, "error": None, "printer": profile})
         if u.path == "/api/stop":
             err = p.stop()
             return self._json({"ok": False, "error": err} if err else {"ok": True})
@@ -5337,8 +5509,17 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/fit":
             return self._json(p.fit("web", text(b, "action"), b.get("left"), b.get("right")))
         if u.path == "/api/calibration":
-            err = p.calibrate(num(b, "offset_px", kind=int), num(b, "vial_px", kind=int), text(b, "show"))
-            return self._json({"ok": err is None, "error": err, "settings": p.settings}, 409 if err else 200)
+            if not b or b.keys() - {"offset_px", "vial_px", "show"} or any(v is None for v in b.values()):
+                raise BadRequest("Проверь поля калибровки")
+            with p.lock:
+                err = p.calibrate(b.get("offset_px"), b.get("vial_px"), text(b, "show"))
+                settings = p.settings.copy()
+            if err == p.PREVIEW_ERROR and ("offset_px" in b or "vial_px" in b):
+                # The settings and CAL notification already committed. Only the optional preview failed.
+                return self._json({"ok": True, "error": None, "settings": settings, "warning": err})
+            if err:
+                return self._edit_error(err, settings=settings)
+            return self._json({"ok": True, "error": None, "settings": settings})
         self._json({"error": "not found"}, 404)
 
 

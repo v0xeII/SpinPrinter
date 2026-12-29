@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src about: blob:; img-src data: blob:; media-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; font-src data:; frame-src about: blob:; img-src data: blob:; media-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>SpinPrinter · Сравнение прошивки</title>
 <link id="brandIcon" rel="icon" type="image/svg+xml" href="@@BRAND_ICON@@">
 <style>
@@ -175,7 +175,7 @@ body.drag dialog{outline:3px dashed var(--rose);outline-offset:-10px}
 </div>
 <div class="controls" id="webOptions" hidden>
   <div class="seg" id="webVersions"><button aria-pressed="false" data-value="base">Было</button><button aria-pressed="true" data-value="next">Стало</button></div>
-  <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="preparing">Подготовка кадров</option><option value="print">Печать</option><option value="incomplete">Пропущены кадры</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
+  <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="confirm">Запрос из слайсера</option><option value="preparing">Подготовка кадров</option><option value="print">Печать</option><option value="incomplete">Пропущены кадры</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
 </div>
 </div>
 <div id="sourceLine" hidden>
@@ -404,6 +404,7 @@ function loadWeb() {
   webRead=null;
   webSequence++;
   const page=decoder.decode(decode64(webCode[webVersion]))
+    .replace(/^const thumbSrc=.*;$/m, 'const thumbSrc=f=>window.__demoThumb(encodeURIComponent(f.id));')
     .replaceAll('/api/thumb?id=${n}&v=${f.size}', () => '${window.__demoThumb(n)}')
     .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
   const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail,session:webSequence}:null;

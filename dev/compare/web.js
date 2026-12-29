@@ -62,9 +62,12 @@
     });
   }
   const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
+    library_rev:0,profile_rev:1,
     settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,default_revs:5,prints:14},
     manual_motor:false,motor_rpm:0,motor_angle:0,history,drops:0};
-  const profile={id:"lab-42",name:"Мастерская",projector:{hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
+  const profile={id:"lab-42",name:"Мастерская",projector:{width:1280,height:800,hz:60,irradiance_mw_cm2:null,contrast:null},vial:{diameter_mm:24,wall_mm:1.2,n_glass:1.5},motor:{direction:"cw_from_top",gear:1}};
+  profile.revision=status.profile_rev;
+  profile.calibration={vial_width_px:400,offset_x_px:0};
   const wifi={ap:["ap","offline"].includes(window.__scenario), web:window.__scenario!=="offline", token:"demo",state:"idle"};
   let savedFit={left:440,right:840,width:1280}, draft, start=0, source=null;
   let memory=[{left:395,right:885,date:"28.12 14:31"},{left:208,right:798,date:"21.12 10:14"}];
@@ -92,6 +95,7 @@
     status.settings.last_id=f.id;
   }
   if(window.__scenario==="print") begin(files[0],{},.41);
+  if(window.__scenario==="confirm") status.request={state:"waiting_confirm",name:files[0].name};
   if(window.__scenario==="preparing") {
     begin(files[0],{});
     status.state="wait";
@@ -138,16 +142,19 @@
     switch(pathname) {
       case "/api/files":
         if(options.method!=="DELETE") return json(files.map(f=>({...f,suggested:plan(f,{factor:status.settings.factor})})));
-        { const i=files.findIndex(f=>f.id===searchParams.get("id")); if(i>=0) files.splice(i,1); }
+        { const i=files.findIndex(f=>f.id===searchParams.get("id")); if(i>=0){files.splice(i,1);status.library_rev++;} }
         break;
       case "/api/pins": return json({pins:[9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21],buzzer:20});
       case "/api/history": return json({prints:history});
       case "/api/printer":
         if(!options.body) return json(profile);
-        Object.assign(profile,{name:b.name,motor:{direction:b.motor_dir,gear:b.motor_gear},
-          vial:{diameter_mm:b.vial_diameter_mm,wall_mm:b.vial_wall_mm,n_glass:b.vial_n}});
-        Object.assign(profile.projector,{contrast:b.contrast,irradiance_mw_cm2:b.irradiance_mw_cm2});
-        setup[4]=b.motor_dir; setup[5]=b.motor_gear;
+        if(b.revision && b.revision!==profile.revision) return json({ok:false,code:"stale",printer:profile},409);
+        for(const [key,obj,prop] of [["name",profile,"name"],["motor_dir",profile.motor,"direction"],["motor_gear",profile.motor,"gear"],
+          ["vial_diameter_mm",profile.vial,"diameter_mm"],["vial_wall_mm",profile.vial,"wall_mm"],["vial_n",profile.vial,"n_glass"],
+          ["contrast",profile.projector,"contrast"],["irradiance_mw_cm2",profile.projector,"irradiance_mw_cm2"]])
+          if(key in b) obj[prop]=b[key];
+        setup[4]=profile.motor.direction;setup[5]=profile.motor.gear;
+        profile.revision=++status.profile_rev;
         return json({ok:true,printer:profile});
       case "/api/frame": {
         const f=files.find(v=>v.id===searchParams.get("id"));
@@ -167,14 +174,16 @@
         return json(plan(file,b));
       case "/api/revs":
         if(file?.format!=="video") return json({error:"Это не видео"},400);
-        Object.assign(file,videoRevs(file,b.revs));break;
+        Object.assign(file,videoRevs(file,b.revs));status.library_rev++;break;
+      case "/api/request/cancel": status.request=null;break;
       case "/api/print": if(!file) return json({error:"Файл не найден"},404); begin(file,b);break;
       case "/api/stop": Object.assign(status,{job:null,state:"idle",motor_rpm:0,manual_motor:false,optics:null,wait:null}); break;
       case "/api/result": {
         const h=history.at(-1);
-        if(!h || h.result || (b.n!=null && b.n!==h.n)) return json({ok:false});
+        if(!h || (b.n!=null && b.n!==h.n)) return json({ok:false,code:"stale"});
+        if(h.result) return json({ok:false,code:"already"});
         const sign={ok:0,under:1,over:-1}[b.result];
-        if(sign==null) return json({ok:false});
+        if(sign==null) return json({ok:false,code:"invalid"});
         h.result=b.result;
         const k=1+sign*Math.min(.15,Math.max(.02,(h.tolerance_pct||5)/100));
         if(h.resin?.name){
@@ -193,6 +202,8 @@
           memory=[{...savedFit,date:"29.12 17:20"},...memory].filter(p=>p.left!==draft.left||p.right!==draft.right).slice(0,3);
           savedFit={width:draft.width,left:draft.left,right:draft.right};
           setup[2]=draft.right-draft.left;setup[3]=draft.left-Math.floor((draft.width-setup[2])/2);
+          profile.calibration={vial_width_px:setup[2],offset_x_px:setup[3]};
+          profile.revision=++status.profile_rev;
         }
         if(["save","cancel"].includes(b.action)) draft=null;
         status.fit=draft?"web":null;
@@ -212,7 +223,9 @@
         this.responseText='{"ok":true}';
       } else this.responseText='{"ok":false,"error":"В эмуляторе доступны файлы .spin"}';
       this.onload?.();
+      this.onloadend?.();
     }
+    abort(){this.onabort?.();this.onloadend?.();}
   };
   document.addEventListener("click",event=>{
     if(!event.target.closest("a")) return;

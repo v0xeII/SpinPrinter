@@ -1,5 +1,6 @@
 """Replacements, stale USB jobs and large libraries using local fake media."""
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -45,6 +46,115 @@ class MediaIntegrity(Tmp):
         h._body = lambda: dict(id=fid, revs=revs, **kw)
         h._json = lambda data, status=200: (status, data)
         return h._post()
+
+    def test_idle_panel_stream_announces_slicer_upload_only_once(self):
+        h = server.Handler.__new__(server.Handler)
+        h.app = mock.Mock(printer=self.p, lib=self.lib)
+        h.path = "/api/events?view=panel"
+        h.send_response, h.send_header, h.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+        h.close_connection = True
+        h.wfile = io.BytesIO()
+        self.assertEqual(self.p.panel_files(), [])
+        ticks = iter(("upload", "refresh", "refresh", "close"))
+
+        def between_events(_seconds):
+            step = next(ticks)
+            if step == "upload":
+                self.assertEqual(self.upload("cube.spin", spin_bytes())[0], 200)
+            elif step == "refresh":
+                self.assertEqual(self.p.panel_files()[0]["id"], "lib/cube.spin")
+            else:
+                raise BrokenPipeError
+
+        with mock.patch.object(server.time, "sleep", side_effect=between_events), \
+                mock.patch.object(server.time, "monotonic", return_value=100):
+            h.do_GET()
+        events = [json.loads(line[6:]) for line in h.wfile.getvalue().splitlines() if line.startswith(b"data: ")]
+        self.assertEqual([event.get("library_rev") for event in events], [0, 1])
+        self.assertNotIn(b"cube.spin", h.wfile.getvalue())
+
+    def test_only_successful_file_changes_advance_panel_revision(self):
+        self.assertEqual(self.upload("cube.spin", b"broken")[0], 400)
+        self.assertEqual(self.lib.generation, 0)
+        self.assertEqual(self.upload("cube.spin", spin_bytes())[0], 200)
+        self.assertEqual(self.lib.generation, 1)
+        with mock.patch.object(self.lib, "_spin_images", side_effect=OSError("disk full")):
+            self.assertEqual(self.upload("cube.spin", spin_bytes(video=b"failed"))[0], 500)
+        self.assertEqual(self.lib.generation, 1)
+        self.assertEqual(self.upload("cube.spin", spin_bytes(video=b"new"))[0], 200)
+        self.assertEqual(self.lib.generation, 2)
+        self.assertIsNone(self.p.ask("lib/cube.spin"))
+        self.assertEqual(self.upload("cube.spin", spin_bytes())[0], 409)
+        self.p.cancel_request()
+        self.assertEqual(self.lib.generation, 2)
+        self.assertTrue(self.lib.remove("lib/cube.spin"))
+        self.assertEqual(self.lib.generation, 3)
+        self.lib.remove("lib/cube.spin")
+        self.assertEqual(self.p.panel_files(), [])
+        self.assertEqual(self.p.panel_status()["library_rev"], 3)
+
+    def test_only_saved_video_changes_advance_revision_even_on_usb(self):
+        (self.usb / "clip.mp4").write_bytes(b"selected")
+        row = self.lib.list()[0]
+        fid = row["id"]
+        before = self.lib.generation
+        with mock.patch.object(self.lib, "_save", side_effect=OSError("no space")):
+            self.assertEqual(self.set_turns(fid, 1.5)[0], 500)
+        self.assertEqual(self.lib.generation, before)
+        self.assertEqual(self.set_turns(fid, 1.5, revision=row["revision"])[0], 200)
+        self.assertEqual(self.lib.generation, before + 1)
+        self.assertEqual(self.set_turns(fid, 2, revision=row["revision"])[0], 409)
+        self.assertEqual(self.set_turns(fid, 1.5)[0], 200)
+        self.assertEqual(self.p.panel_files()[0]["revs"], 1.5)
+        self.assertEqual(self.lib.generation, before + 1)
+
+    def test_panel_revision_reads_no_media_and_observes_normal_usb_scans(self):
+        self.assertEqual(self.lib.list(), [])
+        make_spin(self.archive)
+        failed = AssertionError("an idle event touched storage")
+        with mock.patch.object(self.lib, "usb_dirs_fn", side_effect=failed), \
+                mock.patch("builtins.open", side_effect=failed), mock.patch.object(os, "stat", side_effect=failed):
+            self.assertEqual(self.p.panel_status()["library_rev"], 0)
+        self.p.send_list(0)
+        self.assertEqual(self.p.panel_status()["library_rev"], 1)
+        self.p.panel_files()
+        self.lib.resolve(self.fid)
+        self.assertEqual(self.lib.generation, 1)
+        make_spin(self.archive, video=b"replacement")
+        self.lib.list()
+        self.assertEqual(self.lib.generation, 2)
+        self.lib.usb_dirs_fn = lambda: []
+        self.lib.list()
+        self.p.panel_files()
+        self.assertEqual(self.lib.generation, 3)
+
+    def test_slow_usb_scan_cannot_reannounce_an_unplugged_drive(self):
+        make_spin(self.archive)
+        self.lib.list()
+        scanned, release = threading.Event(), threading.Event()
+        files = self.lib._usb_files
+
+        def delayed():
+            yield from files()
+            if threading.current_thread() is reader:
+                scanned.set()
+                release.wait(3)
+
+        previous = []
+        reader = threading.Thread(target=lambda: previous.extend(self.lib.list()))
+        with mock.patch.object(self.lib, "_usb_files", side_effect=delayed):
+            reader.start()
+            try:
+                self.assertTrue(scanned.wait(2))
+                self.lib.usb_dirs_fn = lambda: []
+                self.assertEqual(self.p.panel_files(), [])
+                self.assertEqual(self.lib.generation, 1)
+            finally:
+                release.set()
+                reader.join(3)
+        self.assertEqual([f["id"] for f in previous], [self.fid])
+        self.assertEqual(self.p.panel_files(), [])
+        self.assertEqual(self.lib.generation, 1)
 
     def test_equal_size_and_timestamp_replacement_invalidates_confirmation(self):
         make_spin(self.archive, video=b"A" * 2048)
