@@ -892,7 +892,7 @@ class SpinError(ValueError):
 
 
 def _num(v, positive=False):
-    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= sys.float_info.max
     return ok and (not positive or v > 0)
 
 
@@ -934,18 +934,27 @@ def check_spin_meta(meta, names=None):
     return meta
 
 
+def _spin_manifest(z):
+    names = z.namelist()
+    if "spin.json" not in names:
+        raise SpinError("в файле нет spin.json")
+    if names.count("spin.json") != 1 or z.getinfo("spin.json").file_size > (4 << 20):
+        raise SpinError("нужен один spin.json размером до 4 МБ")
+    try:
+        meta = json.loads(z.read("spin.json").decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise SpinError("spin.json не читается (это не JSON)") from None
+    check_spin_meta(meta, names)
+    if names.count(meta["video"].get("file") or "video.mp4") != 1:
+        raise SpinError("в .spin несколько видео с одним именем")
+    return meta
+
+
 def read_spin(path):
     """spin.json of a .spin file, checked. Raises SpinError."""
     try:
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            if "spin.json" not in names:
-                raise SpinError("в файле нет spin.json")
-            try:
-                meta = json.loads(z.read("spin.json").decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                raise SpinError("spin.json не читается (это не JSON)") from None
-            return check_spin_meta(meta, names)
+            return _spin_manifest(z)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
         raise SpinError(f"файл .spin повреждён ({e})") from None
 
@@ -953,13 +962,13 @@ def read_spin(path):
 def extract_spin(path, dst):
     """Unpack video.mp4 (and preview.png, slicer.json) of a .spin into the folder dst, checking the
     video's SHA-256 on the way. Returns spin.json. Raises SpinError; a half-written folder is removed."""
-    meta = read_spin(path)
     os.makedirs(dst, exist_ok=True)
-    vf = meta["video"].get("file") or "video.mp4"
-    want = (meta["video"].get("sha256") or "").lower()
     out = os.path.join(dst, "video.mp4")
     try:
         with zipfile.ZipFile(path) as z:
+            meta = _spin_manifest(z)
+            vf = meta["video"].get("file") or "video.mp4"
+            want = (meta["video"].get("sha256") or "").lower()
             h = hashlib.sha256()
             with z.open(vf) as src, open(out + ".part", "wb") as f:
                 while True:
@@ -974,6 +983,10 @@ def extract_spin(path, dst):
             os.replace(out + ".part", out)
             names = z.namelist()
             for extra in ("preview.png", "slicer.json"):
+                try:
+                    os.unlink(os.path.join(dst, extra))
+                except FileNotFoundError:
+                    pass
                 if extra in names and z.getinfo(extra).file_size < 8 << 20:
                     data = z.read(extra)
                     if extra == "preview.png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -1047,9 +1060,13 @@ RPM_IN_NAME = re.compile(r"_(\d+(?:\.\d+)?)rpm", re.IGNORECASE)  # OpenCAL conve
 
 def safe_name(name):
     name = os.path.basename(urllib.parse.unquote(name)).strip()
-    name = SAFE.sub("_", name)[:120]
+    name = SAFE.sub("_", name).strip(" .") or "print"
     if not name.lower().endswith(PRINT_EXT):
         name += ".mp4"
+    if len(name) > 120:
+        # Keep the extension and the job suffix used by the slicer.
+        tag = hashlib.sha256(name.encode()).hexdigest()[:8]
+        name = name[:86] + "-" + tag + "-" + name[-24:]
     return name
 
 
@@ -1214,8 +1231,15 @@ class Library:
         self.meta_path = os.path.join(root, "library.json")
         self.meta = load_json(self.meta_path, {})
         self.frame_inputs = {}  # only already-listed .spin sources, keyed by their opaque file ID
+        self.sources = {}  # IDs observed during a scan or an upload, never paths supplied by the client
         self.usb_dirs_fn = usb_dirs_fn
         self.lock = threading.Lock()
+        # A screen list and two phones can all discover the same new USB file together.
+        # Don't hold the global metadata lock across an extraction, probe or checksum.
+        self.file_locks = [threading.RLock() for _ in range(32)]
+
+    def _guard(self, fid):
+        return self.file_locks[hash(fid) % len(self.file_locks)]
 
     def _save(self):
         save_json(self.meta_path, self.meta, indent=1)
@@ -1251,6 +1275,12 @@ class Library:
         except SpinError as e:
             log("bad .spin", path, e)
             return {"error": str(e), "format": "spin"}
+        info = self._spin_details(d, meta)
+        self._spin_images(fid, d, info)
+        return info
+
+    @staticmethod
+    def _spin_details(d, meta):
         video = os.path.join(d, "video.mp4")
         plan = spin_plan(meta)
         v = meta["video"]
@@ -1258,7 +1288,11 @@ class Library:
         if len(info) < 4:
             info = dict(probe(video) or {}, **info)
             info.pop("plan", None)
-        info.update(plan=plan, video=video, format="spin", title=meta.get("name"))
+        info.update(plan=plan, format="spin", title=meta.get("name"))
+        return info
+
+    def _spin_images(self, fid, d, info):
+        info["video"] = os.path.join(d, "video.mp4")
         thumb = self.thumb_path(fid)
         png = thumb[:-4] + ".png"
         preview = os.path.join(d, "preview.png")
@@ -1272,17 +1306,53 @@ class Library:
                 dst.write(src.read())
             info["preview"] = True
         else:
-            self._thumb_from_video(video, thumb)
-        return info
+            self._thumb_from_video(info["video"], thumb)
 
-    def _info(self, fid, path):
-        """Cached metadata; re-probed (a .spin: unpacked again) when the file changes."""
+    @staticmethod
+    def _stat(path):
         st = os.stat(path)
         key = f"{st.st_size}:{st.st_mtime_ns}"
         if path.lower().endswith(SPIN_EXT):
-            key += ":vial"  # refresh older cached plans that omitted printer.projector.vial_width_px
+            key += ":vial"
+        return st, key
+
+    def _cache(self, fid, info, st, key, old):
+        m = dict(info, key=key, size=st.st_size, added=old.get("added", time.time()), revs=old.get("revs"))
         with self.lock:
-            m = self.meta.get(fid)
+            self.meta[fid] = m
+            self._save()
+        return m
+
+    def accept_upload(self, name, src, info, unpacked):
+        """Publish only a complete, verified upload. Stage and destination share a filesystem."""
+        fid = "lib/" + name
+        dst = self.lib_path(name)
+        with self._guard(fid):
+            os.replace(src, dst)
+            with self.lock:
+                self.frame_inputs.pop(fid, None)
+                self.meta.pop(fid, None)
+            if unpacked:
+                d = self.spin_dir(fid)
+                os.makedirs(d, exist_ok=True)
+                for n in ("video.mp4", "preview.png", "slicer.json"):
+                    pending, target = os.path.join(unpacked, n), os.path.join(d, n)
+                    if os.path.exists(pending):
+                        os.replace(pending, target)
+                    elif os.path.exists(target):
+                        os.unlink(target)
+                self._spin_images(fid, d, info)
+            else:
+                self._thumb_from_video(dst, self.thumb_path(fid))
+            st, key = self._stat(dst)
+            self._cache(fid, info, st, key, {})
+            return self.added(name)
+
+    def _info(self, fid, path):
+        """Cached metadata; re-probed (a .spin: unpacked again) when the file changes."""
+        st, key = self._stat(path)
+        with self.lock:
+            old = m = self.meta.get(fid)
         if m is not None and m.get("video") and not os.path.exists(m["video"]):
             m = None  # the unpacked video is gone: unpack again
         if m is None or m.get("key") != key:
@@ -1291,11 +1361,9 @@ class Library:
             else:
                 info = probe(path) or {}
                 self._thumb_from_video(path, self.thumb_path(fid))
-            old = m or self.meta.get(fid) or {}
-            m = dict(info, key=key, size=st.st_size, added=old.get("added", time.time()), revs=old.get("revs"))
-            with self.lock:
-                self.meta[fid] = m
-                self._save()
+            if self._stat(path)[1] != key:
+                raise OSError("file changed while reading")
+            m = self._cache(fid, info, st, key, old or {})
         return m
 
     @staticmethod
@@ -1320,6 +1388,13 @@ class Library:
         return changed
 
     def _entry(self, fid, path, source):
+        with self._guard(fid):
+            row = self._entry_locked(fid, path, source)
+            with self.lock:
+                self.sources[fid] = (path, source)
+            return row
+
+    def _entry_locked(self, fid, path, source):
         m = self._info(fid, path)
         name = os.path.basename(path)
         # A stick mounted by another service may already have lost the Cyrillic
@@ -1412,32 +1487,49 @@ class Library:
         for n in os.listdir(self.root):
             p = os.path.join(self.root, n)
             if os.path.isfile(p) and not n.startswith(".") and not n.endswith(".part"):
-                lib.append(self._entry("lib/" + n, p, "lib"))
+                try:
+                    lib.append(self._entry("lib/" + n, p, "lib"))
+                except FileNotFoundError:  # removed by another client after listdir
+                    pass
         lib.sort(key=lambda f: -f.get("added", 0))
         return out + lib
 
     def resolve(self, fid):
         """id -> (entry, path of the video to play) or (None, None). A .spin plays its unpacked video."""
-        for f in self.list():
-            if f["id"] == fid:
-                if f.get("format") == "spin":
-                    with self.lock:
-                        m = self.meta.get(fid) or {}
-                    return f, m.get("video")
-                if fid.startswith("lib/"):
-                    return f, self.lib_path(fid[4:])
-                _, label, rel = fid.split("/", 2)
-                for mount in self.usb_dirs_fn():
-                    if os.path.basename(mount.rstrip("/")) == label:
-                        return f, os.path.join(mount, rel)
-        return None, None
+        with self.lock:
+            source = self.sources.get(fid)
+        if source is None:
+            self.list()  # e.g. a direct slicer request immediately after a restart
+            with self.lock:
+                source = self.sources.get(fid)
+        if source is None:
+            return None, None
+        path, origin = source
+        if origin == "usb":
+            _, label, rel = fid.split("/", 2)
+            if not any(os.path.basename(m.rstrip("/")) == label and os.path.join(m, rel) == path
+                       for m in self.usb_dirs_fn()):
+                return None, None
+        with self._guard(fid):
+            try:
+                f = self._entry_locked(fid, path, origin)
+            except OSError:
+                return None, None
+            if f.get("format") == "spin":
+                with self.lock:
+                    return f, self.meta[fid].get("video")
+            return f, path
 
     def added(self, name):
         return self._entry("lib/" + name, self.lib_path(name), "lib")
 
     def remove(self, fid):
-        if not fid.startswith("lib/"):
+        if not fid.startswith("lib/") or safe_name(fid[4:]) != fid[4:]:
             return False
+        with self._guard(fid):
+            return self._remove_locked(fid)
+
+    def _remove_locked(self, fid):
         for p in (self.lib_path(fid[4:]), self.thumb_path(fid), self.thumb_path(fid)[:-4] + ".png"):
             try:
                 os.unlink(p)
@@ -1455,18 +1547,20 @@ class Library:
             pass
         with self.lock:
             self.meta.pop(fid, None)
+            self.sources.pop(fid, None)
             self.frame_inputs.pop(fid, None)
             self._save()
         return True
 
     def forget(self, fid):
-        with self.lock:
+        with self._guard(fid), self.lock:
+            self.sources.pop(fid, None)
             self.frame_inputs.pop(fid, None)
             if self.meta.pop(fid, None) is not None:
                 self._save()
 
     def set_revs(self, fid, revs):
-        with self.lock:
+        with self._guard(fid), self.lock:
             if fid in self.meta:
                 self.meta[fid]["revs"] = max(0.01, float(revs))
                 self._save()
@@ -1698,6 +1792,10 @@ class Printer:
 
     def busy(self):
         return self.state in ("wait", "print")
+
+    def file_in_use(self, fid):
+        return bool((self.busy() and self.job and self.job.get("id") == fid) or
+                    (self.request and self.request["state"] == "waiting_confirm" and self.request["id"] == fid))
 
     def controls_busy(self):
         return (self.busy() or self.fit_owner is not None or self.optics is not None or self.wifi_busy
@@ -4280,36 +4378,40 @@ class Handler(BaseHTTPRequestHandler):
         if n <= 0 or n > 4 << 30:
             return self._json({"error": "bad size"}, 400)
         name = safe_name(u.path[len("/api/files/"):])
-        dst = a.lib.lib_path(name)
-        tmp = dst + ".part"
-        left = n
-        with open(tmp, "wb") as f:
-            while left > 0:
-                chunk = self.rfile.read(min(1 << 20, left))
-                if not chunk:
-                    break
-                f.write(chunk)
-                left -= len(chunk)
-            f.flush()
-            os.fsync(f.fileno())
-        if left:
-            os.unlink(tmp)
-            return self._json({"ok": False, "error": "upload interrupted"}, 400)
-        spin = name.lower().endswith(SPIN_EXT)
-        if spin:
-            try:
-                read_spin(tmp)
-            except SpinError as e:
-                os.unlink(tmp)
-                log("rejected", name, e)
-                return self._json({"ok": False, "error": str(e)}, 400)
-        os.replace(tmp, dst)
-        a.lib.forget("lib/" + name)  # a new file under an old name: unpack it again
-        info = a.lib.added(name)
-        if info.get("error"):  # e.g. the video's SHA-256 does not match
-            a.lib.remove("lib/" + name)
-            log("rejected", name, info["error"])
-            return self._json({"ok": False, "error": info["error"]}, 400)
+        try:
+            # Separate work directories for concurrent uploads, including identical names.
+            # Don't hold the printer lock while receiving or decoding a large file.
+            with tempfile.TemporaryDirectory(prefix=".upload-", dir=a.lib.root) as stage:
+                tmp = os.path.join(stage, name)
+                with open(tmp, "wb") as f:
+                    while n:
+                        chunk = self.rfile.read(min(1 << 20, n))
+                        if not chunk:
+                            return self._json({"ok": False, "error": "upload interrupted"}, 400)
+                        f.write(chunk)
+                        n -= len(chunk)
+                    f.flush()
+                    os.fsync(f.fileno())
+                unpacked = None
+                if name.lower().endswith(SPIN_EXT):
+                    unpacked = os.path.join(stage, "video")
+                    meta = extract_spin(tmp, unpacked)
+                    prepared = a.lib._spin_details(unpacked, meta)
+                else:
+                    prepared = probe(tmp) or {}
+                with a.printer.lock:
+                    blocked = a.printer.file_in_use("lib/" + name)
+                    if not blocked:
+                        info = a.lib.accept_upload(name, tmp, prepared, unpacked)
+                if blocked:
+                    return self._json({"ok": False, "error": "Файл занят печатью", "code": "busy"}, 409)
+        except SpinError as e:
+            log("rejected", name, e)
+            return self._json({"ok": False, "error": str(e)}, 400)
+        except OSError as e:
+            self.close_connection = True
+            log("upload failed", name, e)
+            return self._json({"ok": False, "error": "Не удалось записать файл"}, 500)
         log("uploaded", name)
         self._json({"ok": True, "name": name, "info": a.printer.annotate([info])[0]})
 
@@ -4317,7 +4419,19 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path == "/api/files":
-            ok = self.app.lib.remove(q.get("id", [""])[0])
+            fid = q.get("id", [""])[0]
+            revision = q.get("rev", [None])[0]
+            with self.app.printer.lock:
+                blocked = self.app.printer.file_in_use(fid)
+                stale = False
+                if not blocked and revision is not None:
+                    entry, _ = self.app.lib.resolve(fid)
+                    stale = not entry or entry["revision"] != revision
+                ok = not (blocked or stale) and self.app.lib.remove(fid)
+            if blocked:
+                return self._json({"ok": False, "error": "Файл занят печатью", "code": "busy"}, 409)
+            if stale:
+                return self._json({"ok": False, "error": Printer.STALE_FILE, "code": "stale"}, 409)
             return self._json({"ok": ok})
         self._json({"error": "not found"}, 404)
 

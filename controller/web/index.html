@@ -1160,7 +1160,7 @@ async function api(path,body,method,signal){
   return r.json();
 }
 function message(r){
-  return r?.code==="stale"?t("stale"):r?.error==="busy"?t("busy"):r?.error || t("failed");
+  return r?.code==="stale"?t("stale"):r?.code==="busy"||r?.error==="busy"?t("busy"):r?.error || t("failed");
 }
 async function send(path,body={}){
   try{
@@ -1346,8 +1346,9 @@ $("files").onclick=async e=>{
   if(!f || f.source==="usb" || projectorBusy() || !confirm(t("del")+"\n"+f.name)) return;
   try{
     b.disabled=true;
-    const r=await api("/api/files?id="+n,null,"DELETE");
-    if(!r.ok) toast(t("failedDelete"));
+    const rev=f.revision?"&rev="+encodeURIComponent(f.revision):"";
+    const r=await api("/api/files?id="+n+rev,null,"DELETE");
+    if(!r.ok) toast(r.code?message(r):t("failedDelete"));
     await loadFiles();
   } catch{toast(t("disconnected"));} finally{b.disabled=false;}
 };
@@ -1399,7 +1400,7 @@ async function enqueue(files){
       const file=uploadQueue.shift();
       const response=await uploadFile(file);
       if(response?.ok) done++;
-      else errors.push(file.name+" · "+(response?.error||t("failedUpload")));
+      else errors.push(file.name+" · "+(response?.error?message(response):t("failedUpload")));
     }
     if(session!==live) return;
     if(errors.length) toast(errors[0]);
