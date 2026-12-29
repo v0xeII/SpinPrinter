@@ -27,14 +27,14 @@
 ## Шаги
 
 Если вы меняли `controller/web/index.html`, сначала выполните `python3 firmware/tools/embed_web.py`
-и сохраните `firmware/board/web_page.h` в том же коммите. Команды ниже берут старый путь
+с параметром `--best` и сохраните `firmware/board/web_page.h` в том же коммите. Команды ниже берут старый путь
 к установщику из тега `v0.8.10`. Если этого тега нет локально, скачайте его командой
 `git fetch origin tag v0.8.10`.
 
 ```bash
 set -e
 git checkout main && git pull
-python3 dev/version.py 0.8.14         # пример номера следующего релиза
+python3 dev/version.py 0.8.15         # пример номера следующего релиза
 python3 firmware/tools/embed_web.py --check
 python3 -m unittest discover tests
 python3 dev/selftest.py
@@ -42,18 +42,20 @@ legacy=$(git ls-tree -r --name-only v0.8.10 | grep '/get[.]sh$')
 test -n "$legacy" && test ! -e "$legacy" || exit 1
 install -D -m 755 controller/get.sh "$legacy"
 git add "$legacy"
-git commit -am "Version 0.8.14"
-git tag v0.8.14
+git commit -am "Version 0.8.15"
+git tag v0.8.15
 git rm -- "$legacy"
 git commit -m "Keep the legacy update path only in the release tag"
 git push origin main
-git push origin v0.8.14
+git push origin v0.8.15
 ```
 
 Дальше всё делает CI (`.github/workflows/firmware.yml`):
 
 1. проверяет, что коммит тега входит в историю `main` и что версии совпадают;
-2. собирает прошивку и публикует на GitHub файл `firmware-vX.Y.Z-merged.bin` и его копию под прежним именем для старых служб.
+2. собирает прошивку и оба профиля распиновки. Публикует `firmware-vX.Y.Z-merged.bin`,
+   копию под прежним именем для старых служб и комплект `SpinPrinter-X.Y.Z-Windows.zip`.
+   Описание берётся из `docs/releases/vX.Y.Z.md`, если такой файл есть.
 3. перезапускает себя на `main`, и страница флешера начинает прошивать новую версию.
 
 Если поменялась распиновка, в том же релизе должны быть `config.h`, `docs/wiring*.svg`,

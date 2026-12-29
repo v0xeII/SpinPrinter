@@ -1,6 +1,6 @@
 # Прошивка экрана и мотора
 
-Firmware: 0.8.14
+Firmware: 0.8.15
 
 **Русский** · [English](README.en.md)
 

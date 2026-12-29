@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "config.h"
 #include "gfx.h"
 #include "ui.h"
 
@@ -175,7 +176,7 @@ int main(int argc, char** argv) {
   line("URL http://192.168.1.42");
   line("HOST spinprinter.local");
   line("NET Workshop");
-  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2");
+  line("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=" FW_VERSION " ui=2 wscan=1");
   frames(1300);
   shot("boot");
   frames(3500);

@@ -35,6 +35,12 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             python3 dev/version.py --tag "$GITHUB_REF_NAME"
+            python3 firmware/tools/embed_web.py --check
+            legacy=$(git ls-tree -r --name-only v0.8.10 | grep '/get[.]sh$')
+            test -n "$legacy" && cmp controller/get.sh "$legacy" || {
+              echo "::error::Missing or inconsistent installer for older controllers"
+              exit 1
+            }
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
               || { echo "::error::$GITHUB_REF_NAME is not on main: tag a commit of main"; exit 1; }
           else
@@ -53,6 +59,14 @@ jobs:
           done
       - name: compile (ESP32-C3)
         run: arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DSPIN_RELEASE=1" --build-path build firmware/board
+      - name: build and verify the Windows update kit (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          site="$RUNNER_TEMP/kit"
+          mkdir -p "$site"
+          cp flasher/manifest.json "$site/"
+          python3 firmware/tools/build_profiles.py --fqbn "$FQBN" --build build-profiles --site "$site"
+          python3 dev/windows_kit.py --site "$site"
       - name: release files (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -63,9 +77,13 @@ jobs:
           # Controllers up to 0.8.13 download this fixed URL before updating themselves.
           LEGACY="spinscreen-${GITHUB_REF_NAME}-merged.bin"
           cp "$BIN" "$LEGACY"
-          NOTES="Update both the Raspberry Pi service and the ESP32 firmware. Under Connect, scan the QR code to open the printer page. Without a router, join the printer’s access point first and scan the next code to open the same page. Choose Connect to Wi-Fi to join a 2.4 GHz network. Enter the displayed IP in SpinSlicer. Wi-Fi Pi remains available separately. Flash from https://v0xeii.github.io/SpinPrinter/flasher/ and leave Erase device unchecked to keep your settings. For ribbon cables (display on GPIO 5–9 in CS, RESET, DC, MOSI, SCK order, encoder SW/DT/CLK on 4/3/2, STEP on 0), use [the ribbon profile](https://v0xeii.github.io/SpinPrinter/flasher/?screen=ribbon). The merged image is for a fresh board with standard wiring. [Wiring diagram](https://v0xeii.github.io/SpinPrinter/flasher/wiring.svg)."
-          gh release create "$GITHUB_REF_NAME" "$BIN" "$LEGACY#Firmware for older controllers" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" --notes "$NOTES" \
-            || gh release upload "$GITHUB_REF_NAME" "$BIN" "$LEGACY#Firmware for older controllers" --clobber
+          KIT="build/SpinPrinter-${GITHUB_REF_NAME#v}-Windows.zip"
+          NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+          args=(--generate-notes)
+          if [[ -s "$NOTES" ]]; then args=(--notes-file "$NOTES"); fi
+          assets=("$BIN" "$LEGACY#Firmware for older controllers" "$KIT")
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "SpinPrinter $GITHUB_REF_NAME" "${args[@]}" \
+            || gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           # the flasher follows the latest release: build it again from main's workflow
           # (Pages only accepts deployments from main)
           gh workflow run firmware.yml --ref main

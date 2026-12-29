@@ -1,6 +1,6 @@
 # Display and motor firmware
 
-Firmware: 0.8.14
+Firmware: 0.8.15
 
 [Русский](README.md) · **English**
 

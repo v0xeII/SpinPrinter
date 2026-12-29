@@ -7,20 +7,23 @@ See docs/OFFLINE_UPDATE.ru.md. Never imports or runs code from the SD on the PC.
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import uuid
-
+from pathlib import Path
 
 PACKAGE = "spinprinter-update"
 MOUNT = Path("/boot/firmware")
 SERVICE = Path("/opt/spinprinter/server.py")
-# Offline upgrades keep the systemd unit and player that are already installed.
+# Preserve the existing systemd unit, installation directory and executable names.
 LEGACY_SERVICE = Path("/opt/spinpi/spinpi.py")
 WEB = Path("web/index.html")
-RELEASE = (0, 8, 14)
+PLAYER_SOURCES = ("player.c", "out_drm.c", "out_null.c", "out_sdl.c", "out.h")
+RELEASE_VERSION = "0.8.15"
+RELEASE = tuple(map(int, RELEASE_VERSION.split(".")))
 # systemd-run-generator executes the commands in order. Even a late mount must
 # succeed before Python runs. Do not retry on a broken or read-only card.
 BOOT_ARGS = (
@@ -32,7 +35,7 @@ BOOT_ARGS = (
 
 
 def version(data):
-    match = re.search(rb'^VERSION = "(\d+)\.(\d+)\.(\d+)"\r?$', data, re.M)
+    match = re.search(rb'^VERSION = "(\d+)\.(\d+)\.(\d+)"\r?$', data, re.MULTILINE)
     if not match:
         raise ValueError("Не удалось определить версию службы.")
     return tuple(map(int, match.groups()))
@@ -42,9 +45,18 @@ def label(v):
     return ".".join(map(str, v))
 
 
-def checksums(data, page):
-    return (f"{hashlib.sha256(data).hexdigest()}  server.py\n"
-            f"{hashlib.sha256(page).hexdigest()}  web/index.html\n").encode("ascii")
+def read_sources(folder):
+    files = {name: (folder / name).read_bytes() for name in PLAYER_SOURCES}
+    if not re.search(rb'^#define VERSION "' + re.escape(RELEASE_VERSION.encode()) + rb'"\r?$',
+                     files["player.c"], re.MULTILINE):
+        raise ValueError(f"Нужны исходники плеера из комплекта {RELEASE_VERSION}.")
+    return files
+
+
+def checksums(data, page, sources):
+    items = [("server.py", data), (WEB.as_posix(), page)]
+    items.extend(("projector/" + name, sources[name]) for name in PLAYER_SOURCES)
+    return "".join(f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in items).encode("ascii")
 
 
 def validate(data, page):
@@ -58,10 +70,10 @@ def validate(data, page):
 
 def replace(path, data, mode=None):
     """Write and check the new file before replacing the old one on the same volume."""
-    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    tmp = Path(out.name)
+    tmp = None
     try:
-        with out:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            tmp = Path(out.name)
             out.write(data)
             if mode is not None:
                 os.chmod(tmp, mode)
@@ -71,7 +83,8 @@ def replace(path, data, mode=None):
             raise OSError("Ошибка записи на карту памяти.")
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def armed(original):
@@ -97,6 +110,7 @@ def prepare(boot, source):
     data = source.read_bytes()
     page = (source.parent / WEB).read_bytes()
     validate(data, page)
+    sources = read_sources(source.parent.parent / "projector")
     folder = boot / PACKAGE
     if not folder.is_symlink() and all((folder / f).is_file() for f in ("result.txt", "apply.py", "cmdline.txt")):
         # A previous completed install may have used the same version number.
@@ -107,7 +121,10 @@ def prepare(boot, source):
     replace(folder / "apply.py", Path(__file__).read_bytes())
     replace(folder / "server.py", data)
     replace(folder / WEB, page)
-    replace(folder / "sha256", checksums(data, page))
+    (folder / "projector").mkdir()
+    for name, contents in sources.items():
+        replace(folder / "projector" / name, contents)
+    replace(folder / "sha256", checksums(data, page, sources))
     if cmd.read_bytes() != original:
         raise ValueError("Файл cmdline.txt изменился во время подготовки.")
     replace(cmd, updated)  # make this the very last write
@@ -129,43 +146,77 @@ def installed_service():
     return SERVICE if SERVICE.is_file() else LEGACY_SERVICE
 
 
+def build_player(work, sources):
+    # Compile for the installed Pi's architecture. Use the same DRM-only build as
+    # install.sh, with a fixed source list, no shell or build script from the card.
+    for name, contents in sources.items():
+        replace(work / name, contents)
+    try:
+        drm = subprocess.run(["pkg-config", "--cflags", "--libs", "libdrm"], cwd=work, check=True,
+                             capture_output=True, text=True, timeout=10)
+        files = [name for name in PLAYER_SOURCES if name.endswith(".c")]
+        subprocess.run(["gcc", "-O2", "-std=gnu11", "-DHAVE_DRM", *files, "-o", "player",
+                        "-llz4", "-lpthread", "-lm", *shlex.split(drm.stdout)],
+                       cwd=work, check=True, capture_output=True, timeout=150)
+        executable = work / "player"
+        reported = subprocess.run([str(executable), "--version"], cwd=work, check=True,
+                                  capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Не удалось собрать плеер. Проверь gcc, pkg-config, libdrm-dev и liblz4-dev. "
+                         "Прежняя версия сохранена.") from error
+    if reported.stdout.strip() != ("player " + RELEASE_VERSION).encode():
+        raise ValueError("Не совпадает версия собранного плеера.")
+    return executable.read_bytes()
+
+
 def install(folder, service):
-    player = "spinproj" if service.name == LEGACY_SERVICE.name else "player"
+    player = service.with_name("spinproj" if service.name == LEGACY_SERVICE.name else "player")
     web = service.parent / WEB
     if (service.parent.is_symlink() or web.parent.is_symlink() or
-            any(p.is_symlink() or not p.is_file() for p in (service, web, service.parent / player))):
+            any(p.is_symlink() or not p.is_file() for p in (service, web, player))):
         raise ValueError("Не найдена установленная служба SpinPrinter.")
     data = (folder / "server.py").read_bytes()
     page = (folder / WEB).read_bytes()
-    if checksums(data, page) != (folder / "sha256").read_bytes():
+    sources = read_sources(folder / "projector")
+    if checksums(data, page, sources) != (folder / "sha256").read_bytes():
         raise ValueError("Повреждён файл обновления.")
     validate(data, page)
-    old, old_page = service.read_bytes(), web.read_bytes()
+    old = service.read_bytes()
     current = version(old)
     if not (0, 8, 12) <= current <= RELEASE:
         raise ValueError(f"Обновление {label(current)} → {label(RELEASE)} не поддерживается.")
-    if old == data and old_page == page:
-        return f"Уже установлена версия {label(RELEASE)}."
 
-    # Keep earlier backups. Stage both files on the destination filesystem so
-    # out-of-space errors occur before either live file changes.
-    backup = Path(tempfile.mkdtemp(prefix=f"before-{label(RELEASE)}-", dir=service.parent))
-    (backup / WEB).parent.mkdir()
     with tempfile.TemporaryDirectory(dir=service.parent) as tmp:
         staged = Path(tmp)
-        for path, saved, before, after in ((service, backup / service.name, old, data),
-                                           (web, backup / WEB, old_page, page)):
+        binary = build_player(staged, sources)
+        # Keep the service version unchanged until both dependencies are in place.
+        changes = [(player, player.read_bytes(), binary), (web, web.read_bytes(), page), (service, old, data)]
+        if all(before == after for _, before, after in changes):
+            return f"Уже установлена версия {label(RELEASE)}."
+
+        # Reserve backup and rollback space on the destination filesystem before
+        # touching any installed file. Keep the backup after a successful rollback.
+        backup = Path(tempfile.mkdtemp(prefix=f"before-{label(RELEASE)}-", dir=service.parent))
+        (backup / WEB).parent.mkdir()
+        for path, before, after in changes:
             mode = path.stat().st_mode & 0o777
-            replace(saved, before, mode)
-            replace(staged / path.name, after, mode)
-        # Reserve rollback space before swapping either file. Keep both backups intact.
-        rollback = staged / "original.html"
-        replace(rollback, old_page, web.stat().st_mode & 0o777)
-        os.replace(staged / web.name, web)
+            replace(backup / path.relative_to(service.parent), before, mode)
+            replace(staged / ("old-" + path.name), before, mode)
+            replace(staged / ("new-" + path.name), after, 0o755 if path == player else mode)
+        replaced = []
         try:
-            os.replace(staged / service.name, service)
-        except OSError:
-            os.replace(rollback, web)
+            for path, _, _ in changes:
+                os.replace(staged / ("new-" + path.name), path)
+                replaced.append(path)
+        except OSError as error:
+            failed = []
+            for path in reversed(replaced):
+                try:
+                    os.replace(staged / ("old-" + path.name), path)
+                except OSError:
+                    failed.append(path.name)
+            if failed:
+                raise OSError(f"Не удалось восстановить {', '.join(failed)}. Резервная копия в {backup}.") from error
             raise
     return f"Установлена версия {label(RELEASE)}. Резервная копия в {backup}."
 
@@ -178,7 +229,7 @@ def apply_once(boot, service):
     folder = boot / PACKAGE
     try:
         status = install(folder, service)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - record failures and allow the disarmed card to reboot
         status = f"Ошибка установки. {exc}"
     # With the normal boot restored, let systemd reboot even on a bad payload.
     try:
