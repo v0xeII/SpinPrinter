@@ -1815,9 +1815,18 @@ class Printer:
     STALE_FILE = "Файл изменился. Открой его заново."
     STALE_LIST = "Список изменился. Открой «Печать» заново."
 
-    def _check(self, fid, revs=None, factor=None, rpm=None, revision=None):
+    STALE_PLAN = "Условия печати изменились. Проверь расчёт ещё раз."
+
+    def plan_id(self, f, plan):
+        """Detect changed inputs between a preview and the final start under the printer lock."""
+        values = [f["id"], f.get("revision"), self.job_setup(), self.angle_mode, self.display_hz(),
+                  plan["revs"], float(plan["rpm"]), float(plan["factor"]), plan["resin_factor"]]
+        return hashlib.sha256(json.dumps(values).encode()).hexdigest()[:24]
+
+    def _check(self, fid, revs=None, factor=None, rpm=None, revision=None, plan_id=None):
         """(error, file, path, plan): what start() needs, and why it cannot start (None = it can)."""
-        if self.busy() or self.fit_owner or self.optics or self.wifi_busy:
+        if (self.busy() or self.fit_owner or self.optics or self.wifi_busy
+                or self.fw_state["state"] == "flashing" or self.upd_state["state"] == "updating"):
             return "busy", None, None, None
         f, path = self.lib.resolve(fid)
         if f and f.get("error"):
@@ -1832,6 +1841,8 @@ class Printer:
             p = self.plan_for(f, revs, factor, rpm)
         except PrintError as error:
             return str(error), None, None, None
+        if plan_id is not None and plan_id != self.plan_id(f, p):
+            return self.STALE_PLAN, None, None, None
         if p["reversed"] and not self.angle_mode:
             return "Видео рассчитано на другое направление вращения. Нужен режим angle", None, None, None
         if not self.RPM_RANGE[0] <= p["rpm"] <= self.RPM_RANGE[1]:
@@ -1848,12 +1859,12 @@ class Printer:
     ASK_TIMEOUT_S = 600.0
     NO_SCREEN = "экран принтера не подключён"
 
-    def ask(self, fid, revs=None, factor=None, delay_s=None, *, per_job=False, rpm=None, revision=None):
+    def ask(self, fid, revs=None, factor=None, delay_s=None, *, per_job=False, rpm=None, revision=None, plan_id=None):
         with self.lock:
-            return self._ask(fid, revs, factor, delay_s, per_job, rpm, revision)
+            return self._ask(fid, revs, factor, delay_s, per_job, rpm, revision, plan_id)
 
-    def _ask(self, fid, revs, factor, delay_s, per_job, rpm=None, revision=None):
-        err, f, _path, p = self._check(fid, revs, factor, rpm, revision)
+    def _ask(self, fid, revs, factor, delay_s, per_job, rpm=None, revision=None, plan_id=None):
+        err, f, _path, p = self._check(fid, revs, factor, rpm, revision, plan_id)
         if err:
             return err
         if not self.esp.connected:
@@ -1869,7 +1880,7 @@ class Printer:
         self.request = {"state": "waiting_confirm", "id": fid, "name": f["name"], "revs": p["revs"],
                         "time_s": p["time_s"], "error": None, "t": time.monotonic(),
                         "args": dict(fid=fid, revs=revs, factor=p["factor"], delay_s=delay_s, per_job=per_job,
-                                     rpm=rpm, revision=f.get("revision")),
+                                     rpm=rpm, revision=f.get("revision"), plan_id=self.plan_id(f, p)),
                         "lines": lines}
         self.send_shape(fid)
         for line in lines:
@@ -1978,15 +1989,15 @@ class Printer:
                 self.on_profile()
         self.esp.send(f"MDIR {'ccw' if self.motor_dir == 'ccw_from_top' else 'cw'}")
 
-    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None):
+    def start(self, fid, revs=None, factor=None, delay_s=None, *, rpm=None, per_job=False, revision=None, plan_id=None):
         # Two starts at once (a yes on the screen and Print on the page) both found the printer idle,
         # because the job thread set "wait" only once it ran: two threads drove one motor. Now the
         # check and "wait" happen together, under the lock.
         with self.lock:
-            return self._start(fid, revs, factor, delay_s, rpm, per_job, revision)
+            return self._start(fid, revs, factor, delay_s, rpm, per_job, revision, plan_id=plan_id)
 
-    def _start(self, fid, revs, factor, delay_s, rpm, per_job, revision=None, resin_factor=None):
-        err, f, path, p = self._check(fid, revs, factor, rpm, revision)
+    def _start(self, fid, revs, factor, delay_s, rpm, per_job, revision=None, resin_factor=None, plan_id=None):
+        err, f, path, p = self._check(fid, revs, factor, rpm, revision, plan_id)
         if err:
             return err
         if resin_factor is not None and p["resin_factor"] != resin_factor:
@@ -2073,17 +2084,17 @@ class Printer:
                 "printer_id": self.settings["printer_id"], "reversed": j.get("reversed", False),
                 "frame0_angle_deg": j.get("phase", 0.0), "engine": engine, "result": None}
 
-    def result(self, verdict):
+    def result(self, verdict, number=None):
         """Feedback after a print: under / ok / over. Moves the correction for next time: the resin's
         when the print named one, else the general one. Returns the correction now, in %."""
         with self.lock:
-            return self._result(verdict)
+            return self._result(verdict, number)
 
-    def _result(self, verdict):
+    def _result(self, verdict, number=None):
         if not self.history or verdict not in ("under", "ok", "over"):
             return None
         h = self.history[-1]
-        if h.get("result") is not None:
+        if h.get("result") is not None or (number is not None and number != h.get("n")):
             # The web page and the dial may both submit feedback for this print.
             return None
         tol = h.get("tolerance_pct") or 5.0
@@ -2387,13 +2398,17 @@ class Printer:
 
     def _run_selection(self, args):
         # A fresh page invalidates every numeric index on the previous one.
-        if len(args) != 6 or not all(v.isdecimal() for v in args[:3]):
+        # A truncated manual speed can still be a valid number. Require the complete line.
+        if len(args) != 7 or args[-1] != "end" or not all(v.isdecimal() for v in args[:3]):
             return self.STALE_LIST
         generation, index, revs = map(int, args[:3])
         if (generation != self.list_generation or index >= len(self.list_selection)
                 or not self.list_selection[index]):
             return self.STALE_LIST
         try:
+            numbers = args[3:5] if args[5] == "auto" else args[3:6]
+            if not all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", v) for v in numbers):
+                raise ValueError
             pct, delay = map(float, args[3:5])
             rpm = None if args[5] == "auto" else float(args[5])
             if not (1 <= revs <= 100000 and 5 <= pct <= 2000 and 0 <= delay <= 600):
@@ -3680,6 +3695,8 @@ def error_code(err):
                         ("request from another site", "foreign"), ("Content-Type", "foreign")):
         if e.startswith(start):
             return code
+    if e in (Printer.STALE_PLAN, Printer.STALE_FILE):
+        return "stale"
     if e == Printer.NO_SCREEN:
         return "no_screen"
     return "other"
@@ -3944,7 +3961,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(per_job, bool):
                 raise BadRequest("per_job: true/false")
             submit = p.ask if b.get("confirm") else p.start
-            err = submit(*args, per_job=per_job, rpm=num(b, "rpm"), revision=text(b, "revision", None))
+            err = submit(*args, per_job=per_job, rpm=num(b, "rpm"), revision=text(b, "revision", None),
+                         plan_id=text(b, "plan_id", None))
             return self._json({"ok": err is None, "error": err, "code": error_code(err), "request": p.request_view()},
                               409 if err == p.NO_SCREEN else 200)
         if u.path == "/api/plan":  # what a print would be with these settings (for the web form)
@@ -3954,14 +3972,16 @@ class Handler(BaseHTTPRequestHandler):
             if f["format"] == "video" and b.get("video_revs") is not None:
                 f = a.lib.with_video_revs(f, num(b, "video_revs", lo=0.01, hi=100000))
             try:
-                plan = p.plan_for(f, num(b, "revs", lo=1, hi=100000, kind=int), num(b, "factor", lo=0.05, hi=20),
-                                  num(b, "rpm"))
+                with p.lock:
+                    plan = p.plan_for(f, num(b, "revs", lo=1, hi=100000, kind=int),
+                                      num(b, "factor", lo=0.05, hi=20), num(b, "rpm"))
+                    preview = dict(plan, revision=f.get("revision"), setup=p.job_setup(), plan_id=p.plan_id(f, plan),
+                                   frames_per_rev=p.frames_per_turn(f), display_hz=p.display_hz())
             except PrintError as error:
                 return self._json({"error": str(error)}, 400)
-            return self._json(dict(plan, revision=f.get("revision"), setup=p.job_setup(),
-                                   frames_per_rev=p.frames_per_turn(f), display_hz=p.display_hz()))
+            return self._json(preview)
         if u.path == "/api/result":
-            pct = p.result(text(b, "result"))
+            pct = p.result(text(b, "result"), num(b, "n", kind=int))
             return self._json({"ok": pct is not None, "factor_pct": pct})
         if u.path == "/api/settings":
             changes = {}

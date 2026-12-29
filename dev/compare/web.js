@@ -37,7 +37,7 @@
     const r=f.rpm*revs/need, rpm=b.rpm||(need && Math.abs(r/f.rpm-1)<.2001?r:f.rpm);
     return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
       resin_factor:1, tolerance_pct:5, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
-      cadence_ok:true, other_printer:f.other_printer, max_rpm:10, revision:f.revision,setup:setup.slice(),frames_per_rev:360,display_hz:60};
+      cadence_ok:true, other_printer:f.other_printer, max_rpm:10, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:360,display_hz:60};
   }
   function begin(f,b,progress=0) {
     const p=plan(f,b);

@@ -1103,7 +1103,7 @@ static void startPrint() {
   if (paged) {
     char speed[20] = "auto";
     if (su.rpm > 0) snprintf(speed, sizeof speed, "%.4f", (double)su.rpm);
-    sendf("EV RUN %d %d %d %.2f %.1f %s", generation, suFile, su.turns,
+    sendf("EV RUN %d %d %d %.2f %.1f %s end", generation, suFile, su.turns,
           (double)(100 + su.factor), (double)su.delay, speed);
   } else if (su.rpm > 0) {
     sendf("EV PRINT_RPM %d %d %.*f %.0f %.4f", suFile, su.turns, decimals, (double)su.factor, (double)su.delay, (double)su.rpm);
