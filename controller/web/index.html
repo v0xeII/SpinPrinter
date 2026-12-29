@@ -262,7 +262,21 @@ body:has(.sheet.open){overflow:hidden}
 #counter{font-size:15px;font-variant-numeric:tabular-nums}
 #film .actions{padding-top:10px;flex-wrap:wrap}
 #film .actions .back{margin-left:auto}
-#film #sweep[aria-pressed=true]{border-color:var(--pink);color:var(--pink);background:var(--tint)}
+#film .actions{gap:8px;justify-content:flex-start}
+#film .actions [aria-pressed=true]{border-color:var(--pink);color:var(--pink);background:var(--tint)}
+#sectionView{position:absolute;inset:0;display:grid;grid-template-columns:36% 61%;gap:3%;padding:11px 9px;background:#090a0d}
+#sectionView figure{margin:0;min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);gap:5px;text-align:center}
+#sectionView figcaption{font-size:13px;font-weight:500;line-height:1.2;color:#d4d2db}
+#sectionView canvas{width:100%;height:100%;object-fit:contain;min-width:0;min-height:0}
+#sectionFace{cursor:crosshair;touch-action:none}
+#sectionHint{font-size:13px;color:var(--dim);margin-top:5px}
+#sectionHeight{width:100%}
+@media(max-width:440px){
+  #film .actions{gap:5px}
+  #film .actions button{font-size:14px;padding:0 10px}
+  #sectionView{padding:7px 4px;gap:2%}
+  #sectionView figcaption{font-size:12px}
+}
 #spill{position:absolute;bottom:8px;left:8px;padding:4px 8px;font-size:13px;border-radius:4px;background:#1f170c;color:#ffca76}
 .box .meta,.box .plan{font-size:14px;margin-top:3px;overflow-wrap:anywhere}
 #shPv{width:82px;height:82px;object-fit:contain;flex:none;border-radius:9px}
@@ -606,6 +620,10 @@ body:has(.sheet.open){overflow:hidden}
     <div id="film" hidden>
       <div class="viewer">
         <canvas id="frameCanvas" width="192" height="120" data-label="showFrames" hidden></canvas>
+        <div id="sectionView" hidden>
+          <figure><figcaption data-i="front"></figcaption><canvas id="sectionFace" width="216" height="360" data-label="sectionLevel"></canvas></figure>
+          <figure><figcaption data-i="topView"></figcaption><canvas id="sectionMap" width="224" height="224" data-label="section"></canvas></figure>
+        </div>
         <span id="edgeGuide" hidden></span><span id="filmMessage" role="status"></span>
         <span id="spill" role="status" hidden></span>
       </div>
@@ -614,8 +632,11 @@ body:has(.sheet.open){overflow:hidden}
         <button id="guide" class="auto" aria-pressed="true" data-i="edges" hidden></button>
       </div>
       <input id="seek" type="range" min="0" max="35" step="1" value="0" data-label="showFrames">
+      <input id="sectionHeight" type="range" min="0" max="119" step="1" value="60" data-label="sectionLevel" hidden>
+      <p id="sectionHint" hidden></p>
       <div class="row actions">
         <button id="sweep" class="ghost" aria-pressed="false" data-i="sweep"></button>
+        <button id="section" class="ghost" aria-pressed="false" data-i="section" hidden></button>
         <button id="retryFrame" class="ghost" data-i="retry" hidden></button>
         <button class="ghost back" id="frameBack" data-i="back"></button>
       </div>
@@ -733,6 +754,11 @@ const I18N = {
     "pinError": "Не удалось получить распиновку ESP32-C3",
     "showFrames": "Посмотреть проекции",
     "sweep": "За оборот",
+    "section": "Срез",
+    "sectionLevel": "Высота в кадре",
+    "front": "Спереди",
+    "topView": "Сверху",
+    "sectionHint": "Средняя яркость по {n} кадрам без учёта оптики и свойств смолы.",
     "samples": "В выборке",
     "spillLeft": "Свет за левым краем",
     "spillRight": "Свет за правым краем",
@@ -956,6 +982,11 @@ const I18N = {
     "pinError": "Board wiring unavailable",
     "showFrames": "View projections",
     "sweep": "One turn",
+    "section": "Slice",
+    "sectionLevel": "Height in frame",
+    "front": "Front",
+    "topView": "Top",
+    "sectionHint": "Mean brightness across {n} frames. Optics and resin properties are excluded.",
     "samples": "Samples",
     "spillLeft": "Light past left edge",
     "spillRight": "Light past right edge",
@@ -1486,8 +1517,148 @@ function clearFilm(){
   filmRequest?.abort();
   filmRequest=null;
 }
-function toggleFilm(open){
+let sectionSource=null;
+const slicing=()=>$("section").getAttribute("aria-pressed")==="true";
+function sectionMode(on){
   clearFilm();
+  sectionSource=null;
+  $("section").setAttribute("aria-pressed",on);
+  $("counter").setAttribute("for",on?"sectionHeight":"seek");
+  $("sectionView").hidden=$("sectionHint").hidden=$("sectionHeight").hidden=true;
+  $("seek").hidden=on;
+  if(on){
+    $("sweep").setAttribute("aria-pressed","false");
+    $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=$("spill").hidden=true;
+  }
+}
+// An ideal parallel-ray preview, indexed in the coordinates of the first frame.
+// x points right, y points up on the top view. Use actual sampled angles (a
+// frame count need not be a multiple of 36). Keep one scale for every height.
+function meanSection(rows,v,size){
+  const n=v.views, span=v.right-v.left, mid=(v.left+v.right-1)*.5;
+  const sum=new Float32Array(size*size);
+  for(let k=0;k<n;k++){
+    const angle=v.direction*2*Math.PI*Math.floor(k*v.total/n)/v.total;
+    const dx=Math.cos(angle)*span/size, dy=Math.sin(angle)*span/size;
+    const base=192*k;
+    for(let j=0;j<size;j++){
+      let u=mid+(j+.5-size*.5)*dy+(.5-size*.5)*dx;
+      for(let i=0;i<size;i++,u+=dx){
+        const p=Math.min(v.right-1,Math.max(v.left,u)), a=Math.floor(p);
+        const lo=rows[base+a], hi=rows[base+Math.min(v.right-1,a+1)];
+        sum[j*size+i]+=(lo+(hi-lo)*(p-a))/n;
+      }
+    }
+  }
+  return sum;
+}
+const lightScale=(()=>{
+  const stops=[[0,14,13,22],[10,44,28,57],[27,109,38,86],[65,193,52,102],[112,250,104,141],[179,255,177,154],[255,255,251,226]];
+  return Array.from({length:256},(_,value)=>{
+    let i=1;
+    while(value>stops[i][0]) i++;
+    const a=stops[i-1], b=stops[i], f=(value-a[0])/(b[0]-a[0]);
+    return [1,2,3].map(c=>Math.round(a[c]*(1-f)+b[c]*f));
+  });
+})();
+function drawSection(rows,v){
+  const canvas=$("sectionMap"), ctx=canvas.getContext("2d"), size=canvas.width;
+  const levels=meanSection(rows,v,size), image=ctx.createImageData(size,size);
+  for(let i=0;i<levels.length;i++){
+    const x=(i%size)+.5-size*.5, y=Math.floor(i/size)+.5-size*.5;
+    if(x*x+y*y>(size*.5)**2) continue;
+    const rgb=lightScale[Math.max(0,Math.min(255,Math.round(levels[i])))];
+    image.data.set(rgb,4*i);
+    image.data[4*i+3]=255;
+  }
+  ctx.putImageData(image,0,0);
+  ctx.strokeStyle="#b4a7b877";ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.arc(size/2,size/2,size/2-1,0,2*Math.PI);ctx.stroke();
+  canvas.style.opacity=1;
+}
+function drawSectionFace(row){
+  const v=sectionSource, front=$("sectionFace"), ctx=front.getContext("2d");
+  const w=Math.min(192,v.right-v.left+12), l=Math.min(192-w,Math.max(0,Math.round((v.right+v.left-w)/2)));
+  front.width=w*3;
+  ctx.drawImage($("frameCanvas"),l,0,w,120,0,0,front.width,360);
+  ctx.fillStyle="#ff94b1a6";
+  for(let y=0;y<360;y+=10) for(const x of [v.left,v.right]) ctx.fillRect((x-l)*3-1,y,2,5);
+  const y=row*3;
+  ctx.fillStyle="#08090c";ctx.fillRect(0,y-1,w*3,5);
+  ctx.fillStyle="#ff8db5";ctx.fillRect(0,y,w*3,3);
+  for(const x of [8,front.width-8]){ctx.beginPath();ctx.arc(x,y+1.5,6,0,2*Math.PI);ctx.fill();}
+  const text=t("sectionLevel")+" "+Math.round((119-row)*100/119)+"%";
+  $("counter").textContent=text;
+  $("sectionHeight").setAttribute("aria-valuetext",text);
+}
+function showSectionSource(v,raw){
+  if(v.left<0 || v.right>192 || v.right-v.left<8 || v.views<6) throw new Error();
+  sectionSource=v;
+  // Start in the middle of the occupied rows, even for an off-centre object.
+  let lo=120, hi=-1;
+  for(let y=0;y<120;y++) for(let x=v.left;x<v.right;x++){
+    if(raw.charCodeAt(192*y+x)<16) continue;
+    lo=Math.min(lo,y);hi=Math.max(hi,y);break;
+  }
+  const row=hi>=lo?Math.floor((lo+hi)/2):59;
+  $("edgeGuide").hidden=$("guide").hidden=$("frameCanvas").hidden=$("spill").hidden=true;
+  $("sectionHeight").value=119-row;
+  $("sectionHint").textContent=t("sectionHint").replace("{n}",v.views);
+  $("sectionView").hidden=$("sectionHeight").hidden=$("sectionHint").hidden=false;
+  $("sectionMap").getContext("2d").clearRect(0,0,224,224);
+  drawSectionFace(row);
+  return row;
+}
+async function requestSection(row,request){
+  const v=sectionSource;
+  const url="/api/frame?"+new URLSearchParams({id:sel,rev:original.revision,sample:"section",row});
+  const data=await api(url,null,"GET",request.signal);
+  if(filmRequest!==request || sectionSource!==v || !slicing()) return;
+  if(data.row!==row || data.left!==v.left || data.right!==v.right || data.views!==v.views ||
+     data.total!==v.total || ![1,-1].includes(data.direction)) throw new Error();
+  const raw=atob(data.gray);
+  if(raw.length!==192*v.views) throw new Error();
+  drawSection(Uint8Array.from(raw,x=>x.charCodeAt(0)),data);
+}
+function failedFrame(){
+  $("sectionView").hidden=$("sectionHint").hidden=$("sectionHeight").hidden=true;
+  $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=$("spill").hidden=true;
+  $("filmMessage").textContent=t("frameError");
+  $("counter").textContent="";
+  $("retryFrame").hidden=false;
+  sectionSource=null;
+}
+function moveSection(){
+  if(!sectionSource || !slicing()) return;
+  clearFilm();
+  const row=119-Number($("sectionHeight").value);
+  drawSectionFace(row);
+  $("sectionMap").style.opacity=.35;
+  filmTimer=setTimeout(async()=>{
+    const request=filmRequest=new AbortController();
+    const timeout=setTimeout(()=>request.abort(),10000);
+    try{await requestSection(row,request);}
+    catch{if(filmRequest===request) failedFrame();}
+    finally{clearTimeout(timeout);}
+  },75);
+}
+function pickHeight(e){
+  const canvas=$("sectionFace");
+  if(e.type==="pointerdown") canvas.setPointerCapture(e.pointerId);
+  else if(!canvas.hasPointerCapture(e.pointerId)) return;
+  const b=canvas.getBoundingClientRect(), h=Math.min(b.height,b.width*canvas.height/canvas.width);
+  const row=Math.min(119,Math.max(0,Math.floor(120*((e.clientY-b.top-b.height/2)/h+.5))));
+  if(+$("sectionHeight").value!==119-row){
+    $("sectionHeight").value=119-row;
+    moveSection();
+  }
+}
+$("sectionFace").onpointerdown=$("sectionFace").onpointermove=pickHeight;
+$("sectionHeight").oninput=moveSection;
+$("section").onclick=()=>{sectionMode(!slicing());readFrame();};
+function toggleFilm(open){
+  sectionMode(false);
+  $("section").hidden=true;
   $("sheetFields").hidden=open;
   $("shFrames").hidden=open||!original?.views;
   $("film").hidden=!open;
@@ -1510,7 +1681,7 @@ function toggleFilm(open){
 }
 async function readFrame(){
   clearFilm();
-  const sweep=$("sweep").getAttribute("aria-pressed")==="true";
+  const sweep=slicing() || $("sweep").getAttribute("aria-pressed")==="true";
   const request=filmRequest=new AbortController(), i=sweep?"peak":+$("seek").value;
   const timer=setTimeout(()=>request.abort(),28000);
   $("counter").textContent=$("frameCanvas").hidden?"":t("loading");
@@ -1533,6 +1704,14 @@ async function readFrame(){
       dest[4*n+3]=255;
     }
     ctx.putImageData(frame,0,0);
+    $("section").hidden=!(v.left>=0 && v.right<=canvas.width && v.right-v.left>=8 && v.views>=6);
+    if(slicing()){
+      if($("section").hidden) throw new Error();
+      const row=showSectionSource(v,raw);
+      $("filmMessage").textContent="";
+      await requestSection(row,request);
+      return;
+    }
     canvas.hidden=false;
     const marks=$("edgeGuide");
     $("guide").hidden=!(v.left>=0 && v.right>v.left && v.right<=canvas.width);
@@ -1548,17 +1727,14 @@ async function readFrame(){
     $("seek").setAttribute("aria-valuetext",$("counter").textContent);
   }catch(e){
     if(request!==filmRequest) return;
-    $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=true;
-    $("spill").hidden=true;
-    $("filmMessage").textContent=t("frameError");
-    $("counter").textContent="";
-    $("retryFrame").hidden=false;
+    failedFrame();
   }finally{clearTimeout(timer);}
 }
 $("shFrames").onclick=()=>toggleFilm(true);
 $("frameBack").onclick=()=>toggleFilm(false);
 $("retryFrame").onclick=()=>readFrame();
 $("sweep").onclick=()=>{
+  if(slicing()) sectionMode(false);
   $("sweep").setAttribute("aria-pressed",$("sweep").getAttribute("aria-pressed")!=="true");
   readFrame();
 };
@@ -1697,7 +1873,7 @@ $("delay").oninput=updatePrintButton;
 function closeSheet(force=false){
   if(submitting && !force) return;
   stopPlan();
-  clearFilm();
+  sectionMode(false);
   sheet.hidden=true;sheet.classList.remove("open");
   document.querySelector(".wrap").inert=false;
   if(sheetTrigger?.isConnected) sheetTrigger.focus({preventScroll:true});

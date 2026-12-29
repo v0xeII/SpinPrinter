@@ -70,9 +70,33 @@ def verify_logo(frame):
         "c5be1bb8e8292cfd0d33e21c941f031add1bf66294ff20d4897e5ce7fbb68fc3")
 
 
+def verify_projection_geometry(frame):
+    # A lit point at (+9, +6) seen from above. Synthesize its horizontal
+    # positions analytically. Test two directions, a shifted optical axis and
+    # unevenly spaced sampled frame numbers on a 37-frame turn.
+    result = frame.evaluate("""() => {
+      const cases=[];
+      for(const total of [37,360,1200]) for(const dir of [-1,1]){
+        const rows=new Uint8Array(36*192);
+        for(let i=0;i<36;i++){
+          const a=Math.floor(i*total/36)*2*Math.PI/total;
+          const u=108 + 9*Math.cos(a)-dir*6*Math.sin(a);
+          for(let x=0;x<192;x++) rows[i*192+x]=Math.round(250*Math.exp(-.5*((x-u)/.85)**2));
+        }
+        const data=meanSection(rows,{direction:dir,left:78,right:139,total,views:36},61);
+        const idx=data.indexOf(Math.max(...data));
+        cases.push([idx%61-30,30-Math.floor(idx/61),Math.round(data[idx])]);
+      }
+      return cases;
+    }""")
+    assert all(x == 9 and y == 6 and v > 200 for x,y,v in result), result
+    print("Sections: all 6 positions match (+9, +6), both directions and uneven angles OK")
+
+
 def verify_web(page, url, pr):
     page.goto(url)
     verify_logo(page)
+    verify_projection_geometry(page)
     loc = page.locator
     expect(loc("#printer")).to_be_visible()
     expect(loc("#files .go")).to_have_count(2)
@@ -110,6 +134,7 @@ def verify_web(page, url, pr):
         loc("#retryFrame").click()
         expect(loc("#counter")).to_have_text("Кадр 1 / 1200")
         expect(loc("#guide")).to_be_hidden()
+        expect(loc("#section")).to_be_hidden()
         pr.settings["calibrated"] = True
         loc("#sweep").click()
         expect(loc("#counter")).to_have_text("В выборке · 36")
@@ -118,6 +143,25 @@ def verify_web(page, url, pr):
             const [r,g,b]=$("frameCanvas").getContext("2d").getImageData(0,0,1,1).data;
             return r===85 && r>g && g>b;
         }""")
+        loc("#section").click()
+        expect(loc("#sectionView")).to_be_visible()
+        expect(loc("#sectionMap")).to_have_css("opacity","1")
+        expect(loc("#shGo")).to_be_hidden()
+        expect(loc("#counter")).to_have_text("Высота в кадре 50%")
+        loc("#sectionHeight").press("Home")
+        expect(loc("#counter")).to_have_text("Высота в кадре 0%")
+        loc("#sectionHeight").press("End")
+        expect(loc("#counter")).to_have_text("Высота в кадре 100%")
+        page.wait_for_function('() => $("sectionMap").style.opacity==="1"')
+        assert page.evaluate("""() => {
+            const c=$("sectionMap").getContext("2d").getImageData(112,112,1,1).data;
+            return c[3]===255 && c[0]>c[2] && c[2]>c[1];
+        }""")
+        loc("#sectionFace").click()
+        expect(loc("#counter")).to_have_text("Высота в кадре 50%")
+        loc("#section").click()
+        expect(loc("#sectionView")).to_be_hidden()
+        expect(loc("#seek")).to_be_visible()
         pr.settings["calibrated"] = False
         loc("#seek").press("End")
         expect(loc("#sweep")).to_have_attribute("aria-pressed", "false")
@@ -450,6 +494,18 @@ def verify_local_file(page):
     expect(f.locator("#counter")).to_have_text("В выборке · 36", timeout=27000)
     assert page.evaluate("openedFilm.frames.size===36")
     expect(f.locator("#spill")).to_be_hidden()
+    f.locator("#section").click()
+    expect(f.locator("#sectionView")).to_be_visible()
+    f.wait_for_function('() => $("sectionMap").style.opacity==="1"')
+    before=f.evaluate('$("sectionMap").toDataURL()')
+    f.locator("#sectionHeight").press("PageUp")
+    f.wait_for_function('() => $("sectionMap").style.opacity==="1"')
+    assert before != f.evaluate('$("sectionMap").toDataURL()')
+    for w in (320,375,720,1280):
+        viewport(page,w)
+        no_scroll(f,"local section")
+        assert f.evaluate('() => {const e=$("film");return e.scrollWidth<=e.clientWidth}')
+    viewport(page)
     loc("#closeFilm").click()
     expect(loc("#sourceLine")).to_be_hidden()
     expect(page.frames[-1].locator("#files .go").first).to_contain_text("Решётка.spin")

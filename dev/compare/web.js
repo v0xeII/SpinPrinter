@@ -136,8 +136,10 @@
       case "/api/frame": {
         const f=files.find(v=>v.id===searchParams.get("id"));
         if(!f || f.revision!==searchParams.get("rev")) return json({error:"unavailable"},409);
-        const value=searchParams.get("sample"), sample=value==="peak"?"peak":Number(value);
-        const frame=f.revision===window.__local?.row.revision ? await localFrame(f,sample,savedFit,options.signal) :
+        const value=searchParams.get("sample");
+        const sample=value==="section"?{row:+searchParams.get("row")}:value==="peak"?"peak":Number(value);
+        const local=f.revision===window.__local?.row.revision;
+        const frame=local?await localFrame(f,sample,savedFit,options.signal):
           sampleProjection(Number(f.revision.at(-1)),sample,savedFit.left,savedFit.right);
         if(!frame) return json({error:"unavailable"},409);
         frame.gray=btoa(String.fromCharCode(...frame.gray));
