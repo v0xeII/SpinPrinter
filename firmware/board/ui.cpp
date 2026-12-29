@@ -326,7 +326,11 @@ static float runoutSpeed() { return clampf(S.rpm, RPM_MIN, 4.f); }
 static float progress = 0;
 static int secLeft = -1;
 static bool infinite = false;
-static int turnsTotal = 0, drops = 0, waitSec = 0;
+static int turnsTotal = 0, drops = 0, waitSec = 0, liveTurn = 0;
+static bool printDetail = false;
+static float startingAt = -1;
+struct JobInfo { float seconds, pct, delay; int frames; float rpm; };
+static JobInfo job;
 static char waitKind[8] = "";
 static int doneSel = 1;  // Недосвет / Норма / Пересвет
 static bool stopping = false;
@@ -366,14 +370,11 @@ static float updRunT = 0;
 static bool asleep = false;  // backlight off after S.sleepMin idle minutes
 
 // the part's silhouette (SHAPE lines, from the .spin preview): 1 bit a pixel, rows of (w+7)/8 bytes.
-// The print screen shows it inside the progress ring, lighting up as the dose builds.
+// Keep the preview still. The timing and turn number come from the controller.
 static const int SHAPE_MAX = 64;
 static uint8_t shapeBits[SHAPE_MAX * SHAPE_MAX / 8];
 static int shapeW = 0, shapeH = 0;
 static bool shapeOk = false;
-
-struct Particle { float x, y, vx, vy, r; uint16_t c; };
-static Particle conf[48];
 
 // Rows of the lists.
 static int ROW_H = 30, PILL_H = 26, ROW_PAD = 13, ROW_TY = 6;  // row pitch, pill height, text inset, baseline
@@ -497,24 +498,16 @@ static void go(ScreenId s, bool opticsEnded = false) {
   edit.target = 0;
   if (prev == SC_PRINT && s != SC_PRINT) printRpm = 0;
   if (s == SC_ASK) askSent = false;
+  if (s != SC_SETUP) startingAt = -1;
   if (s == SC_PRINT) {
+    printDetail = false;
+    toast.target = 0;
     stopping = false;
     stopAskT = -10;
     drops = 0;
   }
   if (s == SC_SETUP) suSel = suCount;  // print button
-  if (s == SC_DONE) {
-    doneSel = 1;
-    for (auto& p : conf) {
-      p.x = L.W / 2.f + (rand() % 220 - 110);
-      p.y = -10 - rand() % 70;
-      p.vx = (rand() % 100 - 50) * 0.6f;
-      p.vy = (rand() % 60) * 1.f;
-      p.r = 1.2f + (rand() % 10) * 0.15f;
-      int k = rand() % 3;
-      p.c = k == 0 ? PINK : (k == 1 ? HOT : LIGHT);
-    }
-  }
+  if (s == SC_DONE) { doneSel = 1; toast.target = 0; }
 }
 
 // ================================================================ formatting
@@ -1047,6 +1040,8 @@ static void startPrint() {
   if (!piOk()) { say(T(S_NEED_PI)); return; }
   const FileEntry& f = files[suFile];
   if (f.maxRpm > 0 && setupRpm() > f.maxRpm + 0.0001f) { suSel = 0; return; }
+  if (startingAt >= 0 || now - enterT < 0.18f) return;
+  startingAt = now;
   int decimals = jobExposure ? 2 : 0;
   if (su.rpm > 0) {
     sendf("EV PRINT_RPM %d %d %.*f %.0f %.4f", suFile, su.turns, decimals, (double)su.factor, (double)su.delay, (double)su.rpm);
@@ -1161,6 +1156,7 @@ static bool hasBackButton() {
     case SC_MENU: return depth > 0;
     case SC_FIT: return !fit.saving;
     case SC_WIFI: return networks.stage != WifiMenu::JOINING;
+    case SC_ASK: return !askSent;
     case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
     default: return false;  // In particular, BACK during printing is a stop request.
   }
@@ -1326,6 +1322,7 @@ void ui_key(Key k, uint32_t nowMs) {
       break;
     }
     case SC_SETUP: {
+      if (startingAt >= 0) return;
       if (k == K_UP || k == K_DOWN) {
         suSel = cycleWithBack(suSel, suCount + 1, k);
       } else if (k == K_OK) {
@@ -1346,13 +1343,16 @@ void ui_key(Key k, uint32_t nowMs) {
       if (k == K_BACK && !stopping) {
         if (now - stopAskT < 3) { stopping = true; H.send("EV STOP"); }
         else { stopAskT = now; say(T(S_STOP_AGAIN), 3); }
-      } else if (k == K_OK) {
-        say(HT(S_HOLD_STOP), 1.5f);
+      } else if (!stopping && (k == K_OK || k == K_DOWN || k == K_UP)) {
+        printDetail = !printDetail;
+        stopAskT = -10;
+        toast.target = 0;
       }
       break;
     case SC_ASK:
       if (askSent) break;
-      if (k == K_OK) { askSent = true; H.send("EV GO"); hop(6); }
+      if (k == K_UP || k == K_DOWN) backFocused = !backFocused;
+      else if (k == K_OK && now - askT >= 0.45f) { askSent = true; H.send("EV GO"); }
       else if (k == K_BACK) { H.send("EV NO"); go(SC_MENU); say(T(S_ASK_NO)); }
       break;
     case SC_ERR:
@@ -1615,7 +1615,8 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strncmp(line, "PROG ", 5)) {
     float p = 0;
     int s = -1;
-    sscanf(line + 5, "%f %d", &p, &s);
+    liveTurn = 0;
+    sscanf(line + 5, "%f %d %d", &p, &s, &liveTurn);
     infinite = p < 0;
     waitKind[0] = 0;  // the light is on
     progress = infinite ? 0 : clampf(p / 100.f, 0, 1);
@@ -1630,8 +1631,8 @@ void ui_line(const char* line, uint32_t nowMs) {
     int used = 0;
     if (sscanf(a, "%d %d %n", &askTurns, &askSec, &used) >= 2) {
       copyArg(askName, sizeof askName, a + used);
-      if (screen != SC_ASK) { beep(SND_ASK); askT = now; askWarnN = 0; }
-      go(SC_ASK);
+      askWarnN = 0;
+      if (screen != SC_ASK) { beep(SND_ASK); askT = now; go(SC_ASK); }
       mood(MOOD_HAPPY, 1.5f);
       hop(6);
     }
@@ -1643,7 +1644,11 @@ void ui_line(const char* line, uint32_t nowMs) {
     mdir = !strncmp(line + 5, "ccw", 3) ? 1 : 0;
     return;
   } else if (!strncmp(line, "TURNS ", 6)) {
-    turnsTotal = atoi(line + 6);
+    job = {};
+    turnsTotal = liveTurn = 0;
+    // The original TURNS line has just the first field.
+    if (sscanf(line + 6, "%d %f %f %f %d %f", &turnsTotal, &job.seconds, &job.pct, &job.delay,
+               &job.frames, &job.rpm) != 6) job = {};
     return;
   } else if (!strncmp(line, "DROPS ", 6)) {
     drops = atoi(line + 6);
@@ -1683,6 +1688,8 @@ void ui_line(const char* line, uint32_t nowMs) {
   } else if (!strncmp(line, "NET ", 4)) {
     copyArg(wifi, sizeof wifi, line + 4);
   } else if (!strncmp(line, "FILE ", 5)) {
+    job = {};
+    turnsTotal = liveTurn = 0;
     copyArg(fileName, sizeof fileName, line + 5);
     printRpm = S.rpm;
   } else if (!strncmp(line, "MSG ", 4)) {
@@ -1894,7 +1901,7 @@ static const char* topTitle() {
   } else if (screen == SC_FIT) {
     snprintf(t, sizeof t, "%s", T(S_P_FIT));
   } else if (screen == SC_PRINT) {
-    snprintf(t, sizeof t, "%s", T(S_PRINTING));
+    snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
   } else if (screen == SC_SETUP) {
     snprintf(t, sizeof t, "%s", T(S_T_FILES));
   } else if (screen == SC_CONNECT) {
@@ -1989,6 +1996,10 @@ static void drawTopBar(Canvas& c) {
     char tt[64];
     int room = headerRight - 8;
     if (room > 16) {
+      if (screen == SC_PRINT) {
+        c.fillCircle(153, 14, printDetail ? 2 : 3, printDetail ? FAINT : PINK);
+        c.fillCircle(164, 14, printDetail ? 3 : 2, printDetail ? PINK : FAINT);
+      }
       if (screen == SC_WIFI && !scanOnPi && Canvas::textWidth(F_SM, title) > room)
         title = S.lang ? "ESP32 · 2.4 GHz" : "ESP32 · 2,4 ГГц";
       bool home = screen == SC_MENU && pv.page == PG_MAIN;
@@ -2321,7 +2332,8 @@ static void drawSetup(Canvas& c, float dx, float a) {
   const int by = L.H - 51, printWidth = 90, backWidth = 70;
   const int buttons = printWidth + 6 + backWidth, room = w - buttons - 12;
   c.fillRect(x + 4, by - 6, w - 8, 1, LINE, a);
-  drawChoice(c, x + w - buttons, by, printWidth, 43, T(S_ASK_BTN), suSel == suCount, suSel == suCount && !over, a);
+  drawChoice(c, x + w - buttons, by, printWidth, 43, startingAt < 0 ? T(S_ASK_BTN) : "…",
+             suSel == suCount, suSel == suCount && !over, a);
   drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
   snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
   if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
@@ -2477,44 +2489,75 @@ static void drawMotorBar(Canvas& c, float dx, float a) {
   c.textRight(F_SM, bx - 6, (int)(y + 16), revStr, spin ? LIGHT : DIM, a);
 }
 
+static void printData(Canvas& c, int x, int w, int y, const char* label, const char* value, float a) {
+  c.text(F_SM, x, y, label, DIM, a);
+  c.textRight(F_MD, x + w, y, value, LIGHT, a);
+}
+
 static void drawPrint(Canvas& c, float dx, float a) {
   // The controller advances the display. Between telemetry packets the panel stays still.
   const int x = 14 + (int)dx, w = L.W - 28, r = x + w;
   const bool waiting = waitKind[0] != 0;
-  char name[64], b[64], time[24];
+  char name[68], b[64], time[24];
   fitText(F_MD, fileName[0] ? fileName : T(S_PRINTING), name, sizeof name, w);
-  c.text(F_MD, x, 51, name, LIGHT, a);
-
-  fmtTime(time, sizeof time, waiting ? waitSec : secLeft);
-  if (!waiting && secLeft < 0) strcpy(time, "--:--");
-  c.text(F_SM, x, 81, T(!waiting && infinite ? S_ELAPSED : S_LEFT), DIM, a);
-  if (waiting) {
-    const int step = !strcmp(waitKind, "warm") ? 1 : (!strcmp(waitKind, "dark") ? 2 : 0);
-    static const Str stages[] = {S_ST_SPIN, S_ST_WARM, S_ST_DARK, S_ST_LIGHT};
-    c.text(F_XL, x - 2, 123, time, LIGHT, a);
-    c.textRight(F_LG, r, 123, T(stages[step]), PINK, a);
-    const float sw = (w - 12) / 4.f;
-    for (int i = 0; i < 4; ++i)
-      c.fillRoundRect(x + i * (sw + 4), 141, sw, 5, 2.5f, i == step ? PINK : (i < step ? DIM : LINE), a);
+  c.text(F_MD, x, 53, name, LIGHT, a);
+  c.fillRect(x, 65, w, 1, LINE, a);
+  if (printDetail) {
+    int col = x;
+    if (shapeOk) {
+      c.fillRoundRect(x, 80, 72, 72, 8, PANEL, a);
+      drawShape(c, x + 36, 116, PINK, a);
+      col += 82;
+    }
+    fmtTime(time, sizeof time, job.seconds > 0 ? (int)lroundf(job.seconds) : -1);
+    printData(c, col, r - col, 96, T(S_EXPOSED), time, a);
+    if (job.pct > 0) { fmtExposure(time, sizeof time, job.pct); snprintf(b, sizeof b, "%s%%", time); }
+    else strcpy(b, "—");
+    printData(c, col, r - col, 122, T(S_SU_FACTOR), b, a);
+    if (job.frames > 0) snprintf(b, sizeof b, "%d", job.frames);
+    else strcpy(b, "—");
+    printData(c, col, r - col, 148, S.lang ? "Frames / turn" : "Кадров за оборот", b, a);
+    if (job.rpm > 0) snprintf(b, sizeof b, "%.2f %s", (double)job.rpm, T(S_RPM));
+    else strcpy(b, "—");
+    printData(c, x, w, 177, T(S_SPEED), b, a);
+    if (job.seconds > 0) snprintf(b, sizeof b, "%.1f %s", (double)job.delay, T(S_SEC));
+    else strcpy(b, "—");
+    printData(c, x, w, 204, T(S_SU_DELAY), b, a);
   } else {
-    if (infinite) snprintf(b, sizeof b, "∞");
-    else snprintf(b, sizeof b, "%d%%", (int)lroundf(progress * 100));
-    if (!infinite) c.textRight(F_SM, r, 81, T(S_PROGRESS), DIM, a);
-    const Font& pctFont = Canvas::textWidth(F_XL, time) + Canvas::textWidth(F_XL, b) + 10 <= w ? F_XL : F_LG;
-    c.text(F_XL, x - 2, 123, time, LIGHT, a);
-    c.textRight(pctFont, r, 123, b, PINK, a);
-    c.fillRoundRect(x, 141, w, 5, 2.5f, LINE, a);
-    if (progress > 0) c.fillRoundRect(x, 141, fmx(5, w * progress), 5, 2.5f, PINK, a);
-  }
-
-  snprintf(b, sizeof b, "%.2f %s", (double)H.motorRpm(), T(S_RPM));
-  c.text(F_MD, x, 179, b, LIGHT, a);
-  if (turnsTotal > 0 && !infinite && !waiting) {
-    int turn = (int)(progress * turnsTotal) + 1;
-    if (turn > turnsTotal) turn = turnsTotal;
-    snprintf(b, sizeof b, "%s %d / %d", T(S_REV), turn, turnsTotal);
-    const Font& turnFont = Canvas::textWidth(F_MD, b) > w / 2 ? F_SM : F_MD;
-    c.textRight(turnFont, r, 179, b, LIGHT, a);
+    int seconds = waiting ? waitSec : secLeft;
+    if (seconds < 0 || (waiting && seconds == 0)) strcpy(time, "--:--");
+    else fmtTime(time, sizeof time, seconds);
+    c.text(F_SM, x, 87, T(!waiting && infinite ? S_ELAPSED : S_LEFT), DIM, a);
+    if (waiting) {
+      const int step = !strcmp(waitKind, "warm") ? 1 : (!strcmp(waitKind, "dark") ? 2 : 0);
+      static const Str stages[] = {S_ST_SPIN, S_ST_WARM, S_ST_DARK, S_ST_LIGHT};
+      snprintf(b, sizeof b, "%s", T(stages[step]));
+      int sw = (w - 12) / 4;
+      for (int i = 0; i < 4; ++i)
+        c.fillRoundRect(x + i * (sw + 4), 150, sw, 8, 3, i == step ? PINK : i < step ? DIM : LINE, a);
+    } else {
+      if (infinite) strcpy(b, "∞");
+      else snprintf(b, sizeof b, "%d%%", (int)lroundf(progress * 100));
+      if (!infinite) c.textRight(F_SM, r, 87, T(S_PROGRESS), DIM, a);
+      c.fillRoundRect(x, 150, w, 8, 3, LINE, a);
+      if (progress > 0) c.fillRoundRect(x, 150, fmx(4, w * progress), 8, 3, PINK, a);
+      if (turnsTotal <= 24 && !infinite)
+        for (int i = 1; i < turnsTotal; ++i) c.fillRect(x + w * i / turnsTotal, 150, 2, 8, BG, a);
+    }
+    const Font& pctFont = waiting || Canvas::textWidth(F_XL, time) + Canvas::textWidth(F_XL, b) + 10 > w ? F_LG : F_XL;
+    const Font& timeFont = Canvas::textWidth(F_XL, time) + Canvas::textWidth(pctFont, b) + 8 > w ? F_LG : F_XL;
+    c.text(timeFont, x - 1, 131, time, LIGHT, a);
+    c.textRight(pctFont, r, 131, b, PINK, a);
+    snprintf(b, sizeof b, "%.2f %s", (double)H.motorRpm(), T(S_RPM));
+    symbol(c, SYM_SPEED, x, 186, DIM, a);
+    c.text(F_MD, x + 25, 192, b, LIGHT, a);
+    if (turnsTotal > 0 && !infinite && !waiting) {
+      int turn = liveTurn > 0 ? liveTurn : (int)(progress * turnsTotal) + 1;
+      if (turn > turnsTotal) turn = turnsTotal;
+      snprintf(b, sizeof b, "%s %d / %d", T(S_REV), turn, turnsTotal);
+      const Font& turnFont = Canvas::textWidth(F_MD, b) > w / 2 ? F_SM : F_MD;
+      c.textRight(turnFont, r, 192, b, LIGHT, a);
+    }
   }
   if (stopping) c.text(F_SM, x, 228, T(S_STOPPING), PINK, a);
   else if (drops > 0) {
@@ -2523,27 +2566,22 @@ static void drawPrint(Canvas& c, float dx, float a) {
   }
 }
 
-static void updateConfetti(float dt) {
-  for (auto& p : conf) {
-    p.vy += 160 * dt;
-    p.vx *= 1 - dt * 0.8f;
-    p.x += p.vx * dt + sinf(now * 4 + p.r * 9) * 0.3f;
-    p.y += p.vy * dt;
-  }
-}
-static void drawDone(Canvas& c, float dx, float ca) {
-  for (const auto& p : conf) if (p.y < L.H + 5) c.fillCircle(p.x, p.y, p.r, p.c, 0.9f);
+static void drawDone(Canvas& c, float dx, float a) {
   static const Str OPT[4] = {S_R_UNDER, S_R_OK, S_R_OVER, S_R_SKIP};
-  int x = (int)(LIST_X + 20 + dx);
-  c.text(F_LG, x, 56, T(S_DONE), PINK, ca);
-  c.text(F_SM, x, 76, T(S_HOW), LIGHT, ca * 0.85f);
-  float bx = LIST_X + 12 + dx, pw = L.W - 8 - (LIST_X + 12), ph = 25, by = 88;
-  for (int i = 0; i < 4; i++) {  // the answer moves the exposure correction for the next print
-    float y = by + i * (ph + 5);
+  int x = (int)dx + 10, w = L.W - 20;
+  c.text(F_LG, x + 6, 51, T(S_DONE), PINK, a);
+  if (job.seconds > 0) {
+    char time[24];
+    fmtTime(time, sizeof time, (int)lroundf(job.seconds));
+    c.textRight(F_MD, x + w - 6, 50, time, LIGHT, a);
+  }
+  c.text(F_MD, x + 6, 78, T(S_HOW), LIGHT, a);
+  for (int i = 0; i < 4; i++) {
+    int y = 90 + i * 36;
     bool on = i == doneSel;
-    c.fillRoundRect(bx, y, pw, ph, ph / 2, on ? ACT : PANEL, ca * (i == 3 && !on ? 0.6f : 1));
-    c.text(F_SM, (int)(bx + 14), (int)y + 17, T(OPT[i]), on ? DARK : (i == 3 ? DIM : LIGHT), ca);
-    if (on) c.textRight(F_SM, (int)(bx + pw - 14), (int)y + 17, "→", DARK, ca);
+    if (on) c.fillRoundRect(x, y, w, 32, 7, ACT, a);
+    c.text(F_MD, x + 12, y + 22, T(OPT[i]), on ? DARK : i == 3 ? DIM : LIGHT, a);
+    if (on) symbol(c, SYM_OUT, x + w - 28, y + 16, DARK, a);
   }
 }
 
@@ -2572,18 +2610,12 @@ static void drawAsk(Canvas& c, float dx, float ca) {
     fitText(F_SM, askWarn[i], b, sizeof b, r - x);
     c.text(F_SM, x, y, b, WARN, ca);
   }
-  float pulse = askSent ? 0 : 0.5f + 0.5f * sinf(now * 4);
-  float bx = x, by = y + 12, bw = r - x, bh = 46;
-  if (by + bh > L.H - 34) by = L.H - 34 - bh;
-  c.glow(bx + bw / 2, by + bh / 2, 60, HOT, 0.22f * ca + 0.06f * pulse * ca);
-  c.fillRoundRect(bx, by, bw, bh, 16, ACT, ca);
-  c.strokeRoundRect(bx - 3, by - 3, bw + 6, bh + 6, 19, 1.5f, LIGHT, ca * (0.5f + 0.5f * pulse));
-  c.textCentered(F_LG, (int)(bx + bw / 2), (int)(by + bh / 2 + 8), T(askSent ? S_ASK_STARTING : S_ASK_BTN), DARK, ca);
-  if (!askSent) {
-    // the question goes after 10 minutes (the controller): the bar shows how long it has left
+  if (askSent) drawChoice(c, x, 175, r - x, 46, T(S_ASK_STARTING), true, true, ca);
+  else {
+    drawActions(c, x, 175, r - x, 46, T(S_ASK_BTN), true, ca);
     float left = clampf(1.f - (now - askT) / 600.f, 0, 1);
-    c.fillRoundRect(bx, by + bh + 6, bw, 2, 1, LINE, ca);
-    c.fillRoundRect(bx, by + bh + 6, bw * left, 2, 1, DIM, ca);
+    c.fillRect(x, 229, r - x, 2, LINE, ca);
+    c.fillRect(x, 229, (int)((r - x) * left), 2, DIM, ca);
   }
 }
 
@@ -2767,9 +2799,8 @@ static void drawConfirm(Canvas& c) {
 // while the Raspberry writes a new firmware the board stops answering: say so, big
 static void drawFlashing(Canvas& c) {
   if (!fwFlashing && !updRun) return;
-  c.fillRect(0, 0, L.W, L.H, BG, 0.9f);
-  float pulse = 0.5f + 0.5f * sinf(now * 4);
-  c.glow(L.W / 2.f, L.H / 2.f - 10, 80, HOT, 0.15f + 0.1f * pulse);
+  c.fillRect(0, 0, L.W, L.H, BG);
+  drawLogo(c, L.W / 2, 60, 42, 1, 0);
   char b[64];
   fitText(F_LG, T(updRun ? S_UPD_PI : S_FW_FLASHING), b, sizeof b, L.W - 16);
   c.textCentered(F_LG, L.W / 2, L.H / 2 - 4, b, PINK);
@@ -2933,6 +2964,10 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     go(SC_MENU);
     if (failed) say(T(S_P_ERROR), 3);
   }
+  if (startingAt >= 0 && (!piOk() || now - startingAt > 10)) {
+    startingAt = -1;
+    say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
+  }
   if (!piOk()) exposurePct = 0;
   if (exposureSentT >= 0 && (!piOk() || now - exposureSentT > 4)) {
     exposureSentT = -1;
@@ -3044,7 +3079,6 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if (SHOW_MASCOT) think(dt, sa > 0.5f, spS.v);
 #endif
 
-  if (screen == SC_DONE) updateConfetti(dt);
   float ce = easeOut((now - enterT) / 0.24f);
   if (stripRows <= 0 || !flush) stripRows = c.H;
   for (int y = 0; y < c.H; y += stripRows) {
