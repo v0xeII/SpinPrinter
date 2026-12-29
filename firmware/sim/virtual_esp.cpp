@@ -470,6 +470,11 @@ int main(int argc, char** argv) {
           int steps = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
           for (int i = 0; i < abs(steps); ++i) press(steps > 0 ? K_UP : K_DOWN);
         }
+        if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+          int x = (e.button.x - (panel ? sx : 0)) / scale;
+          int y = (e.button.y - (panel ? sy : 0)) / scale;
+          if (ui_back_hit(x, y)) press(K_BACK);
+        }
         if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_MIDDLE) okDown = mono();
         if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_MIDDLE && okDown > 0) {
           press(mono() - okDown >= 0.8 ? K_BACK : K_OK);

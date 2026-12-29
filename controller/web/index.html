@@ -48,9 +48,7 @@ header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:22p
 .wifi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin-bottom:16px}
 .wifi-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .wifi-top.expanded{flex-wrap:nowrap;align-items:flex-start}
-.wifi-top.expanded button{width:44px;height:44px;flex:none;padding:0;transition:transform .12s}
-.wifi-top.expanded button::before{content:"";display:inline-block;width:10px;height:10px;border:solid currentColor;
-  border-width:2px 2px 0 0;transform:translateY(3px) rotate(-45deg)}
+.wifi-top.expanded button{width:auto;flex:none}
 .wifi h2{font-size:20px;letter-spacing:-.02em;margin:0}
 .wifi p{font-size:15px;line-height:1.45;color:var(--dim);margin:6px 0 0;max-width:60ch}
 .wifi p:empty{display:none}
@@ -98,6 +96,9 @@ button,.btn{font-family:var(--font);font-size:15px;font-weight:700;border:0;bord
 button:active{transform:scale(.97)}
 button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
 button.ghost:hover{border-color:var(--faint)}
+button.back{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 14px}
+button.back::before{content:"";width:8px;height:8px;border:solid currentColor;border-width:0 0 2px 2px;transform:rotate(45deg)}
+button.back:focus-visible{outline:2px solid var(--text);outline-offset:3px}
 button.danger{background:var(--danger-bg);color:var(--err);border:1px solid var(--danger-line)}
 button.big{font-size:17px;padding:15px 26px;border-radius:16px}
 button:disabled{opacity:.35;cursor:not-allowed}
@@ -247,7 +248,7 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
         <p id="wifiInfo"></p>
         <p id="wifiPi"></p>
       </div>
-      <button id="wifiToggle" aria-expanded="false" aria-controls="wifiForm"></button>
+      <button type="button" id="wifiToggle" aria-expanded="false" aria-controls="wifiForm"></button>
     </div>
     <form id="wifiForm" action="/api/wifi" method="post" autocomplete="off" hidden>
       <label><span data-i="wifiName"></span><input id="ssid" name="n" required maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
@@ -380,7 +381,7 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
     <div class="field"><label for="revs" data-i="revs">Оборотов в видео</label><input type="number" id="revs" min="0.01" max="100000" step="0.01" value="1" required></div>
     <div class="summary" id="shSum" role="status"></div>
     <div class="row" style="justify-content:flex-end;margin-top:16px">
-      <button class="ghost" id="shCancel" data-i="cancel">Отмена</button>
+      <button type="button" class="ghost back" id="shBack" data-i="back">Назад</button>
       <button class="big" id="shGo" data-i="print">Печать</button>
     </div>
   </div>
@@ -390,7 +391,7 @@ footer{color:var(--faint);font-size:12px;text-align:center;margin-top:26px}
 <script>
 const I18N = {
   ru:{tag:"принтер объёмной печати",projector:"Проектор",videos:"Печати",drop:"Перетащи сюда файл из SpinSlicer",
-      wifiTitle:"Принтер не подключён к Wi-Fi",wifiToggle:"Подключить Wi-Fi",wifiHide:"Свернуть",
+      wifiTitle:"Принтер не подключён к Wi-Fi",wifiToggle:"Подключить Wi-Fi",back:"Назад",
       wifiName:"Имя сети 2,4 ГГц",wifiKey:"Пароль",wifiMode:"Защита",wifiWpa3:"Только WPA3",wifiOpen:"Открытая сеть",wifiJoin:"Подключить",
       wifiSending:"Отправляю настройки…",wifiJoining:"Принтер подключается к Wi-Fi…",wifiConnected:"Принтер подключён к Wi-Fi",
       wifiAddress:"Новый адрес и QR-код появятся на экране принтера.",wifiLost:"Связь прервалась",
@@ -414,7 +415,7 @@ const I18N = {
       disconnected:"Нет связи с принтером",planFailed:"Не удалось рассчитать экспозицию",invalid:"Проверь значения",
       calculating:"Рассчитываем экспозицию…",seconds:"с",resinFactor:"Экспозиция для смолы",exposure:"Время засветки",exposureFeedback:"Экспозиция",
       rpmLimit:"Предел для этого файла",reslice:"Ширина проекции изменилась. Обновите профиль в SpinSlicer и нарежьте модель заново.",
-      revs:"Оборотов в видео",cancel:"Отмена",print:"Печать",
+      revs:"Оборотов в видео",print:"Печать",
       sIdle:"Готов к печати",sSpin:"Разгоняю колбу…",sPrint:"Печать",sDone:"Готово!",sErr:"Ошибка",
       dontKnow:"не знаешь — оставь пустым",
       reqWait:"Ждёт подтверждения на экране принтера",reqCancel:"Отменить",
@@ -423,7 +424,7 @@ const I18N = {
       del:"Удалить?",uploaded:"Загружено",busy:"Принтер занят",printLast:"Печать: ",stopPrint:"Остановить",again:"Ещё раз",
       frames:"кадров",rev:"оборот",uploading:"Загрузка",turns:"Обороты",tshort:"об.",factor:"Экспозиция от расчёта, %",warmup:"Прогрев проектора, мин",history:"Журнал печатей",how:"Как получилось?",under:"Недосвет",ok:"Норма",over:"Пересвет",sWait:"Подготовка",wspin:"разгон мотора",wwarm:"прогрев проектора",wdark:"пауза до света",planOf:"Расчёт SpinSlicer",noPlan:"В файле нет расчёта экспозиции",turnsOf:"оборот",of:"из",dose:"отклонение",tol:"допуск",cadence:"При этой скорости проектор показывает кадры разное время.",doseWarn:"Отклонение экспозиции превышает половину допуска.",drops:"пропущено кадров",hdmi:"Проектор не подключён по HDMI",warmLeft:"Проектор прогревается",noHist:"Пока пусто",light:"свет",total:"всего",untilStop:"До стопа (остановлю сам)",delay:"Пауза до света, с",usb:"USB",elapsed:"прошло"},
   en:{tag:"volumetric printer",projector:"Projector",videos:"Prints",drop:"Drop a SpinSlicer file here",
-      wifiTitle:"Printer is not connected to Wi-Fi",wifiToggle:"Connect to Wi-Fi",wifiHide:"Collapse",
+      wifiTitle:"Printer is not connected to Wi-Fi",wifiToggle:"Connect to Wi-Fi",back:"Back",
       wifiName:"2.4 GHz network name",wifiKey:"Password",wifiMode:"Security",wifiWpa3:"WPA3 only",wifiOpen:"Open network",wifiJoin:"Connect",
       wifiSending:"Sending settings…",wifiJoining:"Connecting to Wi-Fi…",wifiConnected:"Printer connected to Wi-Fi",
       wifiAddress:"The new address and QR code will appear on the printer screen.",wifiLost:"Connection interrupted",
@@ -447,7 +448,7 @@ const I18N = {
       disconnected:"Printer disconnected",planFailed:"Could not calculate exposure",invalid:"Check the values",
       calculating:"Calculating exposure…",seconds:"s",resinFactor:"Resin exposure",exposure:"Light on",exposureFeedback:"Exposure",
       rpmLimit:"Speed limit for this file",reslice:"Projection width changed. Refresh the SpinSlicer profile and slice the model again.",
-      revs:"Revolutions in the video",cancel:"Cancel",print:"Print",
+      revs:"Revolutions in the video",print:"Print",
       sIdle:"Ready to print",sSpin:"Spinning up the vial…",sPrint:"Printing",sDone:"Done!",sErr:"Error",
       dontKnow:"not sure — leave it empty",
       reqWait:"Waits for a yes on the printer's screen",reqCancel:"Cancel",
@@ -608,7 +609,7 @@ async function delFile(n){ const id=decodeURIComponent(n); if(!confirm(t("del")+
 // Print setup. Only the latest complete plan can be sent to the printer.
 const percent=n=>Math.round(10000*n)/100;
 const sec=n=>Number(n.toFixed(2)).toLocaleString(lang)+" "+t("seconds");
-let turnsManual=false, planVersion=0, planReady=false, submitting=false;
+let turnsManual=false, planVersion=0, planReady=false, submitting=false, sheetTrigger=null;
 function openSheet(n){
   if(calibrating()) return;
   sel=decodeURIComponent(n);
@@ -628,7 +629,9 @@ function openSheet(n){
   $("revs").value=+(f.revs||1).toFixed(2);
   $("revs").parentElement.hidden=f.format==="spin";
   turnsManual=false;
+  sheetTrigger=document.activeElement;
   $("sheet").classList.add("open");
+  $("shBack").focus({preventScroll:true});
   updatePlan();
 }
 function updatePrintButton(){
@@ -680,8 +683,11 @@ function closeSheet(){
   if(submitting) return;
   ++planVersion;
   $("sheet").classList.remove("open");
+  sheetTrigger?.focus({preventScroll:true});
+  sheetTrigger=null;
 }
-$("shCancel").onclick=closeSheet;
+$("shBack").onclick=closeSheet;
+$("sheet").onkeydown=e=>{ if(e.key==="Escape") closeSheet(); };
 $("sheet").onclick=e=>{ if(e.target.id==="sheet") closeSheet(); };
 $("shGo").onclick=async()=>{
   if($("shGo").disabled) return;
@@ -691,7 +697,7 @@ $("shGo").onclick=async()=>{
   const revs=+$("revs").value;
   submitting=true;
   updatePrintButton();
-  const controls=$("sheet").querySelectorAll("input,#shCancel");
+  const controls=$("sheet").querySelectorAll("input,#shBack");
   controls.forEach(control=>control.disabled=true);
   try{
     if(f.format!=="spin" && Math.abs(revs-(f.revs||1))>0.005){
@@ -1009,9 +1015,9 @@ function drawWifi(){
   wifiToggle.hidden=locked;
   wifiForm.hidden=locked || wifiToggle.getAttribute("aria-expanded")!=="true";
   wifiToggle.classList.toggle("ghost",!wifiForm.hidden);
+  wifiToggle.classList.toggle("back",!wifiForm.hidden);
   wifiToggle.parentElement.classList.toggle("expanded",!wifiForm.hidden);
-  wifiToggle.setAttribute("aria-label",t(wifiForm.hidden?"wifiToggle":"wifiHide"));
-  wifiText("wifiToggle",wifiForm.hidden?"wifiToggle":"");
+  wifiText("wifiToggle",wifiForm.hidden?"wifiToggle":"back");
   $("wifiJoin").disabled=locked || !!wifi?.busy;
   wifiText("wifiError",locked?"":wifiProblem || (wifi?.busy?"busy":""));
 }
@@ -1019,8 +1025,10 @@ function expandWifi(open){
   wifiToggle.setAttribute("aria-expanded",String(open));
   drawWifi();
   if(open && !wifiForm.hidden) $("ssid").focus();
+  if(!open) wifiToggle.focus({preventScroll:true});
 }
 wifiToggle.onclick=()=>expandWifi(wifiForm.hidden);
+$("wifi").onkeydown=e=>{ if(e.key==="Escape" && !wifiForm.hidden) expandWifi(false); };
 wifiForm.oninput=()=>{
   const open=$("wifiMode").value==="0";
   const key=$("wifiKey");
