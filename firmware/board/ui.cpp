@@ -20,6 +20,7 @@
 #include "lang.h"
 #include "wifi_menu.h"
 #include "vial_fit.h"
+#include "projection_view.h"
 #include "qrcodegen.h"
 #include "spinny.h"
 #include "board.h"
@@ -136,7 +137,7 @@ struct PageView {
 };
 
 // ================================================================ state
-enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS, SC_RECORD };
+enum ScreenId { SC_BOOT, SC_MENU, SC_SETUP, SC_PRINT, SC_DONE, SC_CONNECT, SC_ASK, SC_ERR, SC_FIT, SC_WIFI, SC_OPTICS, SC_RECORD, SC_FRAMES };
 
 static UiHal H;
 static Settings S, draft;
@@ -240,7 +241,7 @@ void ui_station(const char* ssid, const char* address, bool web) {
 }
 
 // video list from the Pi
-struct FileEntry { char name[64]; float rpm; bool usb; float planRevs; float tol; float revS; bool cadOk; float maxRpm; bool reslice; };
+struct FileEntry { char name[64]; float rpm; bool usb; float planRevs; float tol; float revS; bool cadOk; float maxRpm; bool reslice; int frames; };
 static const int MAX_FILES = 32;  // the controller sends at most this many
 static FileEntry files[MAX_FILES];
 static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of the controller's files (it sends 32 at most)
@@ -296,6 +297,8 @@ static float needTurns(const FileEntry& f, float factorPct) { return f.planRevs 
 // print setup
 static ItemId suRows[4];
 static int suFile, suSel, suCount;
+static int printButton() { return suCount + (files[suFile].frames > 0); }
+static ProjectionView film;
 struct PrintChoices {
   int turns;
   float factor, delay, rpm;  // percentage change from plan, seconds, 0 = auto
@@ -494,6 +497,7 @@ static void go(ScreenId s, bool opticsEnded = false) {
     opticsItem = I_NONE;
     if (!opticsEnded) H.send("EV OPTICS STOP");
   }
+  if (prev == SC_FRAMES && s != SC_FRAMES) H.send("EV VIEW CLOSE");
   if (prev == SC_WIFI && s != SC_WIFI) { networks.clearPassword(); sharing = false; }
   if (s == SC_CONNECT && prev != SC_WIFI) selectedPi = false;
   if (s == SC_MENU && (prev == SC_PRINT || prev == SC_DONE)) {  // after a print: back to the main menu
@@ -517,7 +521,7 @@ static void go(ScreenId s, bool opticsEnded = false) {
     stopAskT = -10;
     drops = 0;
   }
-  if (s == SC_SETUP) suSel = suCount;  // print button
+  if (s == SC_SETUP) suSel = prev == SC_FRAMES ? suCount : printButton();
   if (s == SC_DONE) { doneSel = 1; toast.target = 0; }
 }
 
@@ -1219,7 +1223,7 @@ static bool hasBackButton() {
     case SC_FIT: return !fit.saving;
     case SC_WIFI: return networks.stage != WifiMenu::JOINING;
     case SC_ASK: return !askSent;
-    case SC_RECORD: return true;
+    case SC_RECORD: case SC_FRAMES: return true;
     case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
     default: return false;  // In particular, BACK during printing is a stop request.
   }
@@ -1389,6 +1393,11 @@ void ui_key(Key k, uint32_t nowMs) {
       }
       break;
     }
+    case SC_FRAMES:
+      if (k == K_UP || k == K_DOWN)
+        film.select(film.sample + (k == K_UP ? -1 : 1), now + 0.095f);
+      else if (k == K_OK || k == K_BACK) go(SC_SETUP);
+      break;
     case SC_RECORD: {
       const Record& h = records[suFile];
       if (k == K_BACK || (h.reason && k == K_OK)) go(SC_MENU);
@@ -1402,10 +1411,13 @@ void ui_key(Key k, uint32_t nowMs) {
     case SC_SETUP: {
       if (startingAt >= 0) return;
       if (k == K_UP || k == K_DOWN) {
-        suSel = cycleWithBack(suSel, suCount + 1, k);
+        suSel = cycleWithBack(suSel, printButton() + 1, k);
       } else if (k == K_OK) {
-        if (suSel == suCount) startPrint();
-        else {
+        if (suSel == printButton()) startPrint();
+        else if (suSel == suCount) {
+          film.open(files[suFile].frames, now);
+          go(SC_FRAMES);
+        } else {
           beforeEdit = su;
           editing = true;
           editItem = suRows[suSel];
@@ -1506,6 +1518,9 @@ void ui_line(const char* line, uint32_t nowMs) {
       else if (!strcmp(t, "hdmi")) sysHdmi = none ? -1 : atoi(v);
     }
     sysSeen = true;
+    return;
+  } else if (!strncmp(line, "VIEW ", 5)) {
+    if (screen == SC_FRAMES) film.receive(line + 5);
     return;
   } else if (!strncmp(line, "SHAPE ", 6)) {  // SHAPE BEGIN w h · SHAPE <row> <hex of 8 rows> · SHAPE END · SHAPE -
     const char* a = line + 6;
@@ -1659,6 +1674,11 @@ void ui_line(const char* line, uint32_t nowMs) {
           h.pct >= 5 && h.pct <= 2000 && h.delay >= 0 && h.delay <= 600 && h.rpm > 0) records[i] = h;
     } else if (!strncmp(a, "EXPOSURE ", 9)) {
       jobExposure = readExposure(a + 9);
+    } else if (!strncmp(a, "VIEWS ", 6)) {
+      int i, total;
+      char extra;
+      if (paged && sscanf(a + 6, "%d %d%c", &i, &total, &extra) == 2 &&
+          i >= 0 && i < nFiles && total > 0 && total <= 100000) files[i].frames = total;
     } else if (!strncmp(a, "RESLICE ", 8)) {
       int i;
       if (sscanf(a + 8, "%d", &i) == 1 && i >= 0 && i < nFiles) files[i].reslice = true;
@@ -2026,6 +2046,8 @@ static const char* topTitle() {
     snprintf(t, sizeof t, "%s", T(fit.recalling ? S_FIT_MEMORY : S_P_FIT));
   } else if (screen == SC_PRINT) {
     snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
+  } else if (screen == SC_FRAMES) {
+    snprintf(t, sizeof t, "%s", S.lang ? "Projections" : "Проекции");
   } else if (screen == SC_RECORD) {
     snprintf(t, sizeof t, "%s  #%d", T(S_RECENT), records[suFile].number);
   } else if (screen == SC_SETUP) {
@@ -2457,6 +2479,52 @@ static void drawActions(Canvas& c, int x, int y, int w, int h, const char* label
   drawBackAction(c, x + w - backWidth, y, backWidth, h, a);
 }
 
+static void drawFrames(Canvas& c, float dx, float a) {
+  const int x = (int)dx + 10, w = L.W - 20;
+  const int ox = x + w / 2 - 120, oy = 32;
+  c.fillRoundRect(x, oy, w, 150, 9, 0, a);
+  c.strokeRoundRect(x, oy - 1, w, 152, 9, 1, LINE, a);
+  if (film.shown >= 0 && film.state != ProjectionView::FAILED) {
+    // Scale 96x60 to 240x150. Adjacent samples form a 5x5 square. The
+    // black field and level values stay the same in both UI themes.
+    const uint8_t* src = film.data[film.visible];
+    for (int j = 0; j < film.H; j++) {
+      int y = oy + j * 5 / 2, h = 2 + (j & 1);
+      if (y + h <= c.bandY || y >= c.bandEnd) continue;
+      for (int i = 0; i < film.W; ++i) {
+        uint8_t pair = src[(j * film.W + i) >> 1];
+        uint8_t g = ((i & 1) ? pair & 15 : pair >> 4) * 17;
+        if (g) c.fillRect(ox + i * 5 / 2, y, 2 + (i & 1), h, rgb(g, g, g), a);
+      }
+    }
+    if (film.left >= 0) {
+      for (int side = 0; side < 2; side++) {
+        int u = ox + (side ? film.right : film.left) * 5 / 4;
+        for (int y = oy + 2; y < oy + 148; y += 7) c.fillRect(u, y, 1, 4, hex(0xFFA0C2), 0.8f * a);
+        c.fillRect(u - 4, oy + 2, 9, 2, hex(0xFFA0C2), a);
+        c.fillRect(u - 4, oy + 146, 9, 2, hex(0xFFA0C2), a);
+      }
+    }
+  } else {
+    const char* message = S.lang ? "Frame unavailable" : "Нет кадра";
+    c.textCentered(F_MD, x + w / 2, oy + 81, film.state == ProjectionView::FAILED ? message : T(S_LOADING),
+                   hex(0xE2DFE6), a);
+  }
+  int span = w - 98;
+  for (int i = 0; i < film.count; i++) {
+    int u = x + 5 + (film.count > 1 ? i * (span - 12) / (film.count - 1) : 0);
+    int ht = i == film.sample ? 12 : (i % 3 == 0 ? 8 : 5);
+    c.fillRect(u, 202 - ht, i == film.sample ? 3 : 2, ht, i == film.sample ? ACT : FAINT, a);
+  }
+  char b[64];
+  if (film.state == ProjectionView::READY)
+    snprintf(b, sizeof b, "%s  %d / %d", S.lang ? "Frame" : "Кадр",
+             film.sample * film.total / film.count + 1, film.total);
+  else snprintf(b, sizeof b, "%d / %d   %s", film.sample + 1, film.count, film.state == ProjectionView::FAILED ? "" : "…");
+  c.text(F_MD, x + 4, 225, b, LIGHT, a);
+  drawBackAction(c, x + w - 88, 190, 88, 41, a, true);
+}
+
 static void drawSetup(Canvas& c, float dx, float a) {
   const FileEntry& f = files[suFile];
   int x = (int)dx + 8, w = L.W - 16;
@@ -2467,15 +2535,18 @@ static void drawSetup(Canvas& c, float dx, float a) {
   char b[80], name[72];
   fitName(F_MD, f.name, name, sizeof name, w - 12);
   c.text(F_MD, x + 6, 48, name, LIGHT, a);
-  int pitch = suCount == 4 ? 31 : 37;
+  bool views = f.frames > 0;
+  int pitch = suCount == 4 ? (views ? 26 : 31) : (views ? 32 : 37);
   for (int i = 0; i < suCount; ++i) {
     ItemId row = suRows[i];
-    int y = 57 + i * pitch;
+    int y = (views ? 54 : 57) + i * pitch;
+    int rowH = views ? 25 : 29;
+    int baseline = y + rowH / 2 + 6;
     bool selected = !backFocused && i == suSel, active = selected && editing;
-    if (active) c.fillRoundRect(x, y, w, 29, 8, ACT, a);
-    else if (selected) c.strokeRoundRect(x, y, w, 29, 8, 2, ACT, a);
+    if (active) c.fillRoundRect(x, y, w, rowH, 8, ACT, a);
+    else if (selected) c.strokeRoundRect(x, y, w, rowH, 8, 2, ACT, a);
     const char* label = T(ITEM_NAME[row]);
-    c.text(F_MD, x + 9, y + 20, label, active ? DARK : ROWTXT, a);
+    c.text(F_MD, x + 9, baseline, label, active ? DARK : ROWTXT, a);
     if (row == I_SU_RPM)
       snprintf(b, sizeof b, "%s%s%.2f %s", su.rpm > 0 ? "" : T(S_AUTO), su.rpm > 0 ? "" : "  ", (double)rpm, T(S_RPM));
     else if (row == I_SU_TURNS) snprintf(b, sizeof b, "%d", su.turns);
@@ -2485,18 +2556,20 @@ static void drawSetup(Canvas& c, float dx, float a) {
       snprintf(b, sizeof b, "%s%%  ·  %.1f %s", pct, (double)target, T(S_SEC));
     } else snprintf(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
-    c.textRight(value, x + w - 9, y + 20, b, active ? DARK : (row == I_SU_RPM && over ? WARN : LIGHT), a);
+    c.textRight(value, x + w - 9, baseline, b, active ? DARK : (row == I_SU_RPM && over ? WARN : LIGHT), a);
   }
-  const int by = L.H - 51, printWidth = 90, backWidth = 70;
-  const int buttons = printWidth + 6 + backWidth, room = w - buttons - 12;
-  c.fillRect(x + 4, by - 6, w - 8, 1, LINE, a);
+  const int by = L.H - 51, printWidth = views ? 112 : 90, backWidth = views ? 84 : 70;
+  const int buttons = printWidth + 6 + backWidth, room = views ? w / 2 - 7 : w - buttons - 12;
+  c.fillRect(x + 4, by - (views ? 31 : 6), w - 8, 1, LINE, a);
+  if (views)
+    drawChoice(c, x, by, w - buttons - 6, 43, S.lang ? "Frames" : "Кадры", suSel == suCount, suSel == suCount, a);
   drawChoice(c, x + w - buttons, by, printWidth, 43, startingAt < 0 ? T(S_ASK_BTN) : "…",
-             suSel == suCount, suSel == suCount && !over, a);
+             suSel == printButton(), suSel == printButton() && !over, a);
   drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
   snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
   if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
-  const Font& font = Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
-  c.text(font, x + 6, by + 17, b, LIGHT, a);
+  const Font& font = !views && Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
+  c.text(font, x + 6, views ? by - 11 : by + 17, b, LIGHT, a);
   uint16_t color = DIM;
   if (over) {
     snprintf(b, sizeof b, "%s %.2f %s", T(S_LIMIT), (double)f.maxRpm, T(S_RPM));
@@ -2517,7 +2590,8 @@ static void drawSetup(Canvas& c, float dx, float a) {
   } else snprintf(b, sizeof b, "%.2f %s", (double)rpm, T(S_RPM));
   char summary[80];
   fitText(F_SM, b, summary, sizeof summary, room);
-  c.text(F_SM, x + 6, by + 37, summary, color, a);
+  if (views) c.textRight(F_SM, x + w - 6, by - 11, summary, color, a);
+  else c.text(F_SM, x + 6, by + 37, summary, color, a);
 }
 
 // A schematic of the projected target. No camera or runout sensor is assumed.
@@ -3199,6 +3273,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     listing = false;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
   }
+  if (screen == SC_FRAMES && film.request(now))
+    sendf("EV VIEW %d %d %d %d", generation, suFile, film.ticket, film.sample);
   if (startingAt >= 0 && (!piOk() || now - startingAt > 10)) {
     startingAt = -1;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
@@ -3366,6 +3442,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
         break;
       case SC_RECORD: drawRecord(c, 14 + (int)dx, ca); break;
       case SC_SETUP: drawSetup(c, dx, ca); break;
+      case SC_FRAMES: drawFrames(c, dx, ca); break;
       case SC_FIT: drawFit(c, dx, ca); break;
       case SC_OPTICS: drawOptics(c, dx, ca); break;
       case SC_PRINT: drawPrint(c, dx, ca); break;

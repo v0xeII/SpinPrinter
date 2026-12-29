@@ -14,7 +14,7 @@
   const files = [["Решётка.spin",4,6.4],["Кольцо 04.spin",4,5.35],["Опора для колбы, версия 12.spin",3,5],["Лопасти 9rpm.mp4",9,null]].map(([name,rpm,plan],i)=>({
     name, id:(i===3?"usb:":"lib:")+name, revision:"demo"+i, format:i===3?"video":"spin", source:i===3?"usb":"lib",
     rpm, width:1280, height:800, frames:360, fps:rpm*6, rev_s:60/rpm, revs:1, plan_revs:plan, size:6231533-i*385164,
-    preview:i!==3, tolerance_pct:5, resin:i===3?null:{name:"OpenCAL"}, other_printer:i===2, warnings:[]
+    views:i===3?0:36, preview:i!==3, tolerance_pct:5, resin:i===3?null:{name:"OpenCAL"}, other_printer:i===2, warnings:[]
   }));
   window.__demoThumb = id => {
     const i=files.findIndex(f=>f.id===decodeURIComponent(id));
@@ -93,6 +93,13 @@
           vial:{diameter_mm:b.vial_diameter_mm,wall_mm:b.vial_wall_mm,n_glass:b.vial_n}});
         Object.assign(profile.projector,{contrast:b.contrast,irradiance_mw_cm2:b.irradiance_mw_cm2});
         return json({ok:true,printer:profile});
+      case "/api/frame": {
+        const f=files.find(v=>v.id===searchParams.get("id"));
+        if(!f || f.revision!==searchParams.get("rev")) return json({error:"unavailable"},409);
+        const frame=sampleProjection(Number(f.revision.at(-1)),+searchParams.get("sample"),savedFit.left,savedFit.right);
+        frame.gray=btoa(String.fromCharCode(...frame.gray));
+        return json(frame);
+      }
       case "/api/plan": return file?json(plan(file,b)):json({error:"Файл не найден"},404);
       case "/api/revs": if(file) file.revs=b.revs; break;
       case "/api/print": if(!file) return json({error:"Файл не найден"},404); begin(file,b);break;

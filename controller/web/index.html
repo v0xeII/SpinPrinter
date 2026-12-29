@@ -220,6 +220,16 @@ body:has(.sheet.open){overflow:hidden}
 .sheet.open{display:grid}
 .box{width:min(500px,100%);background:var(--surface);padding:24px 24px 0;border-radius:17px;border:1px solid var(--line);max-height:calc(100dvh - 28px);overflow-y:auto;overscroll-behavior:contain}
 .box .item{margin-bottom:14px}
+#shFrames{margin:4px 0 -4px;display:inline-flex;color:var(--pink);background:none;border:0;padding:0;gap:7px;min-height:34px;font-size:14px}
+#shFrames:after{content:"";width:6px;height:6px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg)}
+#film .viewer{position:relative;display:grid;place-items:center;aspect-ratio:8/5;width:100%;overflow:hidden;border-radius:10px;background:black;color:#e3dee4}
+#frameCanvas{width:100%;display:block}
+#edgeGuide{border-inline:1px dashed #ffa0c2;position:absolute;inset-block:4px;pointer-events:none}
+#filmMessage{position:absolute;text-align:center;padding:12px}
+#film .section-head{min-height:44px;margin:6px 0 0;gap:6px;flex-wrap:wrap}
+#counter{font-size:15px;font-variant-numeric:tabular-nums}
+#film .actions{padding-top:10px}
+#film .actions .back{margin-left:auto}
 .box .meta,.box .plan{font-size:14px;margin-top:3px;overflow-wrap:anywhere}
 #shPv{width:82px;height:82px;object-fit:contain;flex:none;border-radius:9px}
 .box h2{line-height:1.22}
@@ -560,8 +570,26 @@ body:has(.sheet.open){overflow:hidden}
   <div class="box">
     <div class="item">
       <img id="shPv" alt="" hidden>
-      <div><h2 id="shName"></h2><div class="meta" id="shMeta"></div><div class="plan" id="shPlan"></div></div>
+      <div><h2 id="shName"></h2><div class="meta" id="shMeta"></div><div class="plan" id="shPlan"></div>
+        <button id="shFrames" data-i="showFrames" hidden></button>
+      </div>
     </div>
+    <div id="film" hidden>
+      <div class="viewer">
+        <canvas id="frameCanvas" width="192" height="120" data-label="showFrames" hidden></canvas>
+        <span id="edgeGuide" hidden></span><span id="filmMessage" role="status"></span>
+      </div>
+      <div class="section-head">
+        <output id="counter" for="seek"></output>
+        <button id="guide" class="auto" aria-pressed="true" data-i="edges" hidden></button>
+      </div>
+      <input id="seek" type="range" min="0" max="35" step="1" value="0" data-label="showFrames">
+      <div class="row actions">
+        <button id="retryFrame" class="ghost" data-i="retry" hidden></button>
+        <button class="ghost back" id="frameBack" data-i="back"></button>
+      </div>
+    </div>
+    <div id="sheetFields">
     <p class="note empty-on-load" id="fromLog"></p>
     <div class="field">
       <label for="shTurns" data-i="turns"></label>
@@ -581,6 +609,7 @@ body:has(.sheet.open){overflow:hidden}
     <div class="row actions">
       <button type="button" class="ghost back" id="shBack" data-i="back"></button>
       <button class="big" id="shGo" data-i="start" disabled></button>
+    </div>
     </div>
   </div>
 </div>
@@ -666,6 +695,10 @@ const I18N = {
     "rightBack": "Сдвинуть правую границу влево",
     "rightForward": "Сдвинуть правую границу вправо",
     "disconnected": "Нет связи с принтером",
+    "showFrames": "Посмотреть проекции",
+    "edges": "Края колбы",
+    "frame": "Кадр",
+    "frameError": "Не удалось получить кадр",
     "planFailed": "Не удалось рассчитать засветку",
     "invalid": "Проверь значения",
     "calculating": "Рассчитываю засветку…",
@@ -873,6 +906,10 @@ const I18N = {
     "rightBack": "Move right edge left",
     "rightForward": "Move right edge right",
     "disconnected": "Printer disconnected",
+    "showFrames": "View projections",
+    "edges": "Vial edges",
+    "frame": "Frame",
+    "frameError": "Frame unavailable",
     "planFailed": "Could not calculate exposure",
     "invalid": "Check the values",
     "calculating": "Calculating exposure…",
@@ -1386,6 +1423,82 @@ $("hist").onclick=e=>{
 let turnsManual=false, speedManual=false, planVersion=0, planReady=false, submitting=false;
 let sheetTrigger=null, prepared=null, original=null, restored=null, recalc, pendingPlan;
 const sheet=$("sheet");
+let filmTimer, filmRequest;
+function clearFilm(){
+  clearTimeout(filmTimer);
+  filmRequest?.abort();
+  filmRequest=null;
+}
+function toggleFilm(open){
+  clearFilm();
+  $("sheetFields").hidden=open;
+  $("shFrames").hidden=open||!original?.views;
+  $("film").hidden=!open;
+  sheet.querySelector(".box").scrollTop=0;
+  if(open){
+    $("seek").removeAttribute("aria-valuetext");
+    $("seek").max=original.views-1;
+    $("seek").value=0;
+    $("seek").disabled=original.views<2;
+    $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=true;
+    $("guide").setAttribute("aria-pressed","true");
+    readFrame();
+  }
+  updatePrintButton();
+  const focus=open?($("seek").disabled?"frameBack":"seek"):"shFrames";
+  $(focus).focus({preventScroll:true});
+}
+async function readFrame(){
+  clearFilm();
+  const request=filmRequest=new AbortController(), i=+$("seek").value;
+  const timer=setTimeout(()=>request.abort(),28000);
+  $("counter").textContent=$("frameCanvas").hidden?"":t("loading");
+  $("filmMessage").textContent=$("frameCanvas").hidden?t("loading"):"";
+  $("retryFrame").hidden=true;
+  try{
+    const path="/api/frame?"+new URLSearchParams({id:sel,rev:original.revision,sample:i});
+    const v=await api(path,null,"GET",request.signal);
+    if(request!==filmRequest) return;
+    if(v.error || v.views!==original.views || !v.number || v.number>v.total) throw new Error();
+    const raw=atob(v.gray), canvas=$("frameCanvas"), ctx=canvas.getContext("2d");
+    if(raw.length!==canvas.width*canvas.height) throw new Error();
+    const frame=ctx.createImageData(canvas.width,canvas.height), dest=frame.data;
+    for(let n=0;n<raw.length;n++){
+      dest[4*n]=dest[4*n+1]=dest[4*n+2]=raw.charCodeAt(n);
+      dest[4*n+3]=255;
+    }
+    ctx.putImageData(frame,0,0);
+    canvas.hidden=false;
+    const marks=$("edgeGuide");
+    $("guide").hidden=!(v.left>=0 && v.right>v.left && v.right<=canvas.width);
+    marks.hidden=$("guide").hidden || $("guide").getAttribute("aria-pressed")!=="true";
+    marks.style.left=v.left*100/canvas.width+"%";
+    marks.style.right=(canvas.width-v.right)*100/canvas.width+"%";
+    $("filmMessage").textContent="";
+    $("counter").textContent=t("frame")+" "+v.number+" / "+v.total;
+    $("seek").setAttribute("aria-valuetext",$("counter").textContent);
+  }catch(e){
+    if(request!==filmRequest) return;
+    $("frameCanvas").hidden=$("edgeGuide").hidden=$("guide").hidden=true;
+    $("filmMessage").textContent=t("frameError");
+    $("counter").textContent="";
+    $("retryFrame").hidden=false;
+  }finally{clearTimeout(timer);}
+}
+$("shFrames").onclick=()=>toggleFilm(true);
+$("frameBack").onclick=()=>toggleFilm(false);
+$("retryFrame").onclick=()=>readFrame();
+$("seek").oninput=()=>{
+  clearFilm();
+  $("counter").textContent=t("loading");
+  $("seek").removeAttribute("aria-valuetext");
+  filmTimer=setTimeout(readFrame,100);
+};
+$("guide").onclick=()=>{
+  const show=$("edgeGuide").hidden;
+  $("edgeGuide").hidden=!show;
+  $("guide").setAttribute("aria-pressed",show);
+};
 function openSheet(n,h=null){
   if(!S || projectorBusy() || calibrating() || submitting) return;
   const f=FILES.find(x=>x.id===decodeURIComponent(n));
@@ -1393,6 +1506,9 @@ function openSheet(n,h=null){
   sel=f.id;
   original=f;
   restored=h;
+  $("sheetFields").hidden=false;
+  $("film").hidden=true;
+  $("shFrames").hidden=!(f.views>0 && f.revision);
   $("toast").classList.remove("show");
   $("shName").textContent=f.name;
   $("shPv").hidden=!f.preview;
@@ -1424,7 +1540,7 @@ function updatePrintButton(){
   const blocked=!S?t("disconnected"):calibrating()||projectorBusy()?t("busy"):
     S.hdmi===false?t("hdmi"):!S.esp?t("noEsp"):!S.projector?t("fitUnavailable"):"";
   setText($("blockReason"),blocked);
-  $("shGo").disabled=!planReady || submitting || !!blocked || !$("delay").validity.valid;
+  $("shGo").disabled=!$("film").hidden || !planReady || submitting || !!blocked || !$("delay").validity.valid;
 }
 function stopPlan(){
   ++planVersion;
@@ -1506,6 +1622,7 @@ $("delay").oninput=updatePrintButton;
 function closeSheet(force=false){
   if(submitting && !force) return;
   stopPlan();
+  clearFilm();
   sheet.hidden=true;sheet.classList.remove("open");
   document.querySelector(".wrap").inert=false;
   if(sheetTrigger?.isConnected) sheetTrigger.focus({preventScroll:true});
@@ -1514,7 +1631,7 @@ function closeSheet(force=false){
 }
 $("shBack").onclick=()=>closeSheet();
 sheet.onkeydown=e=>{
-  if(e.key==="Escape") closeSheet();
+  if(e.key==="Escape") $("film").hidden?closeSheet():toggleFilm(false);
   if(e.key==="Tab"){
     const items=[...sheet.querySelectorAll("button:enabled,input:enabled")].filter(b=>b.offsetWidth);
     const target=e.shiftKey?items.at(-1):items[0];
