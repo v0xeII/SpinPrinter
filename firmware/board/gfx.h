@@ -6,8 +6,10 @@
 #include <string.h>
 
 struct Glyph {
-  uint32_t cp;   // unicode code point
-  uint32_t off;  // offset into bitmap (4-bit alpha, 2 px per byte, rows byte-aligned)
+  // Generated fonts contain BMP glyphs and have separate bitmaps under 64 KiB.
+  // Keep the lookup argument 32-bit so unsupported code points never alias them.
+  uint16_t cp;
+  uint16_t off;  // offset into bitmap (4-bit alpha, 2 px per byte, rows byte-aligned)
   uint8_t w, h;
   int8_t xo, yo;  // bitmap position relative to pen (x) and baseline (y)
   uint8_t adv;
