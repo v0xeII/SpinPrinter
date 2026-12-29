@@ -31,22 +31,33 @@
   })).reverse();
   if(window.__local) files.unshift(window.__local.row);
   let latest=0;
-  function localFrame(f,sample,fit) {
-    const ticket=++latest;
+  function localFrame(f,sample,fit,signal) {
+    const ticket=++latest, session=window.__local.session;
+    const key={ticket,session,revision:f.revision};
     return new Promise(resolve=>{
       function finish(result) {
         window.removeEventListener("message",receive);
+        signal?.removeEventListener("abort",stop);
         clearTimeout(timer);
         resolve(result);
       }
+      function stop(){
+        parent.postMessage({...key,action:"stopFrame"},"*");
+        finish(null);
+      }
       function receive(event) {
         const d=event.data;
-        if(event.source===parent && d?.action==="frameResult" && d.revision===f.revision && d.ticket===ticket)
-          finish(d.frame);
+        if(event.source!==parent || d?.revision!==f.revision || d.session!==session || d.ticket!==ticket) return;
+        if(d.action==="frameResult") finish(d.frame);
+        if(d.action==="progress" && ticket===latest){
+          const counter=document.getElementById("counter");
+          if(counter) counter.textContent=(document.documentElement.lang==="en"?"Reading ":"Читаю кадры ")+d.count+" / "+d.total;
+        }
       }
-      const timer=setTimeout(()=>finish(null),13000);
+      const timer=setTimeout(stop,26500);
+      signal?.addEventListener("abort",stop);
       window.addEventListener("message",receive);
-      parent.postMessage({action:"frame",ticket,revision:f.revision,sample,left:fit.left,right:fit.right},"*");
+      parent.postMessage({...key,action:"frame",sample,left:fit.left,right:fit.right},"*");
     });
   }
   const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
@@ -120,7 +131,7 @@
         const f=files.find(v=>v.id===searchParams.get("id"));
         if(!f || f.revision!==searchParams.get("rev")) return json({error:"unavailable"},409);
         const value=searchParams.get("sample"), sample=value==="peak"?"peak":Number(value);
-        const frame=f.revision===window.__local?.row.revision ? await localFrame(f,sample,savedFit) :
+        const frame=f.revision===window.__local?.row.revision ? await localFrame(f,sample,savedFit,options.signal) :
           sampleProjection(Number(f.revision.at(-1)),sample,savedFit.left,savedFit.right);
         if(!frame) return json({error:"unavailable"},409);
         frame.gray=btoa(String.fromCharCode(...frame.gray));

@@ -375,11 +375,14 @@ $("lcdTab").onclick=()=>showTab(false);
 $("webTab").onclick=()=>showTab(true);
 options("webVersions",value=>{webVersion=value;loadWeb();});
 $("webState").onchange=loadWeb;
+let webSequence=0, webRead=null;
 function loadWeb() {
+  webRead=null;
+  webSequence++;
   const page=decoder.decode(decode64(webCode[webVersion]))
     .replaceAll('/api/thumb?id=${n}&v=${f.size}', () => '${window.__demoThumb(n)}')
     .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
-  const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail}:null;
+  const picked=openedFilm?{row:openedFilm.row,thumbnail:openedFilm.picture?.thumbnail,session:webSequence}:null;
   const local=JSON.stringify(picked).replaceAll("<","\\u003c");
   const shim=[sampleProjection,markEdges,combineSamples,trialPlan].join(";")+';window.__scenario='+JSON.stringify($("webState").value)+';window.__local='+local+';'+
     decoder.decode(decode64("@@WEB_DEMO@@"));
@@ -424,6 +427,7 @@ async function useFile(file) {
     if(film.picture) $("localPng").src=film.picture.thumbnail;
     else $("localPng").removeAttribute("src");
     $("sourceLine").hidden=false;
+    film.prime();
     dialog.close();
     if($("web").hidden) openFrames();
     else {
@@ -475,12 +479,23 @@ window.addEventListener("message",async event=>{
   const d=event.data;
   if(d?.action==="tryFile" && d.file instanceof File) return useFile(d.file);
   const film=openedFilm;
-  if(!film || d?.action!=="frame" || d.revision!==film.row.revision || !Number.isInteger(d.ticket)) return;
-  const reply={action:"frameResult",revision:d.revision,ticket:d.ticket};
+  if(!film || d?.revision!==film.row.revision || d?.session!==webSequence || !Number.isInteger(d.ticket)) return;
+  if(d.action==="stopFrame" && webRead?.ticket===d.ticket) webRead=null;
+  if(d.action!=="frame") return;
+  webRead=d;
+  const current=()=>webRead===d && film===openedFilm && !$("web").hidden;
+  const key={session:webSequence,revision:d.revision,ticket:d.ticket};
+  let frame;
   try {
-    reply.frame=await film.frame(d.sample,d.left,d.right,()=>film===openedFilm);
+    let last=0;
+    frame=await film.frame(d.sample,d.left,d.right,current,(count,total)=>{
+      if(current() && performance.now()-last>=120){
+        last=performance.now();
+        target.postMessage({...key,action:"progress",count,total},"*");
+      }
+    });
   } catch {}
-  if(film===openedFilm) target.postMessage(reply,"*");
+  if(current()) target.postMessage({...key,action:"frameResult",frame},"*");
 });
 refresh();
 </script>
