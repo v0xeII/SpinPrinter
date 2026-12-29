@@ -94,6 +94,10 @@ int main(void) {
   fail_after = 0;
   command(load);
   assert(!S.loading && !S.fr);
+  S.mode = M_IMAGE;
+  char missing[] = "IMAGE ";
+  command(missing);
+  assert(S.mode == M_BLACK);
   S.fr = calloc(1, sizeof *S.fr);
   S.fr->w = 2; S.fr->h = 1;
   assert(!frame_add(S.fr, sample));
