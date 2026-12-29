@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src about: blob:; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>SpinPrinter · Сравнение прошивки</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--paper:#f5f4f1;--ink:#1f1f22;--muted:#656469;--rule:#d8d6d3;--rose:#98264e;--accent:#fa85ac;--dark:#19191c;--font:Inter,"Segoe UI",system-ui,sans-serif}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+button,select{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0;touch-action:manipulation}
+button:hover,select:hover{color:var(--rose)}
+button:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #bc4672;outline-offset:3px}
+svg{width:19px;height:19px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+header{height:66px;background:#fff;border-bottom:1px solid var(--rule)}
+.wrap{width:min(1100px,94%);margin:auto}
+header .wrap,.brand,.controls,.line,.seg,nav,.version,.toolbar,.step{display:flex;align-items:center}
+header .wrap,.line,.toolbar{justify-content:space-between}
+header .wrap{height:100%;gap:30px}
+.brand{font-size:19px;letter-spacing:-.7px;font-weight:700;gap:10px}
+.brand svg{height:31px;width:31px}
+nav{height:100%;margin-right:auto;gap:25px}
+nav button{height:100%;font-size:14px;font-weight:600;border-bottom:3px solid transparent;padding-top:3px;color:var(--muted)}
+nav button[aria-selected=true]{border-color:var(--rose);color:var(--ink)}
+.offline{font-size:13px;color:var(--muted);display:flex;gap:7px;align-items:center}
+.offline svg{width:16px}
+main{padding:clamp(22px,4vh,42px) 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,3vw,34px);line-height:1.12;letter-spacing:-1.15px;font-weight:650}
+h2{font-size:18px;letter-spacing:-.4px;font-weight:630}
+.toolbar{gap:16px;flex-wrap:wrap}
+.controls{gap:10px;flex-wrap:wrap}
+.seg{background:#e8e7e4;padding:3px;border-radius:9px;gap:1px}
+.seg button,.step,select{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;gap:7px;height:32px;border-radius:6px;padding:0 12px;font-size:13px;font-weight:550}
+.seg button{color:#69666a}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{color:var(--ink);background:#fff;box-shadow:0 1px 3px #201c2224}
+.step,select{border:1px solid var(--rule);height:38px;border-radius:8px;background:#fff}
+select{max-width:100%;padding-right:7px;text-align:left}
+.step:hover,select:hover{border-color:#b3afb2}
+#choices{margin:23px 0 19px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-bottom:18px;border-bottom:1px solid var(--rule)}
+#choices button{padding:7px 12px;border-radius:7px;color:var(--muted);font-size:14px;white-space:nowrap}
+#choices button:hover{color:var(--ink);background:#e9e7e6}
+#choices button[aria-pressed=true]{color:#fff;background:var(--ink)}
+#more{margin-left:auto;background:transparent;height:34px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,4vw,50px)}
+.version{gap:11px;margin:0 1px 11px}
+code,.mono{font:12px/1.3 "Cascadia Mono",Consolas,monospace;color:var(--muted)}
+.version .tag{font-weight:620;font-size:13px;margin-left:auto;color:var(--rose)}
+.device{border:1px solid #101015;border-radius:19px;background:linear-gradient(160deg,#333339,#1d1d21 55%);padding:clamp(11px,1.3vw,16px);box-shadow:inset 0 1px 0 #ffffff35,0 2px 2px #19151c22,0 8px 18px -11px #18121d55;color:#faf9f7}
+canvas{display:block;width:100%;aspect-ratio:4/3;background:#000;object-fit:contain;cursor:pointer;border-radius:4px;box-shadow:0 0 0 3px #0e0e10}
+.desk .device{display:flex;flex-direction:column;align-items:center}
+.desk canvas{width:min(100%,320px);image-rendering:pixelated}
+.pad{display:grid;grid-template-columns:1fr 54px 58px 54px 1fr;gap:6px;align-items:center;width:100%;margin:12px auto -4px;user-select:none}
+.pad button{color:#cccbd0;display:grid;place-items:center;min-height:44px;min-width:40px;border-radius:9px}
+.pad button:hover,.pad button:active{color:#fff;background:#ffffff13}
+.pad button:active{transform:translateY(1px)}
+.pad .knob{height:52px;width:52px;justify-self:center;cursor:grab;position:relative;touch-action:none;border-radius:50%;border:1px solid #121217;box-shadow:0 2px 4px #000b,inset 0 1px 0 #b0b0b552;background:repeating-conic-gradient(#4a4b51 0 3deg,#26282d 3deg 6deg)}
+.knob:before{content:"";position:absolute;inset:4px;border-radius:50%;background:linear-gradient(155deg,#53545b,#242529 72%);box-shadow:inset -1px -1px 1px #0009,inset 1px 1px 0 #ffffff33}
+.knob:after{content:"";position:absolute;top:7px;left:calc(50% - 1px);width:2px;height:9px;border-radius:2px;background:#fff;transform:rotate(var(--turn,0deg));transform-origin:1px 18px;transition:transform 80ms}
+.future .knob:after{background:var(--accent)}
+.knob span{font-size:11px;z-index:1;margin-top:3px;letter-spacing:.5px}
+.pad .back{justify-self:start;display:flex;padding:0 10px;gap:7px;font-size:13px}
+.pad .lamp{width:6px;height:6px;border-radius:50%;background:#a5a6aa;justify-self:end;margin-right:15px}
+.future .lamp{background:var(--accent)}
+#foot{margin-top:24px;padding-top:18px;gap:16px;align-items:start;border-top:1px solid var(--rule)}
+#note{max-width:720px;color:#49474c;font-size:15px}
+#foot .controls{justify-content:end;flex:none}
+#foot .seg button{padding:0 10px}
+#keys{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px;margin:16px 0 0}
+kbd{display:inline-block;font:12px/1.55 var(--font);background:white;padding:0 5px;border:1px solid #d5d3d5;border-radius:4px}
+#keys span{margin-right:9px}
+#web{margin-top:20px}
+iframe{border:1px solid #bab7b7;border-radius:12px;background:white;width:100%;height:max(560px,calc(100vh - 200px));display:block}
+#mobile{display:none}
+#warning{margin-top:14px;color:#98264e}
+@media(min-width:850px) and (max-height:850px){
+ main{padding-block:20px} header{height:57px} #choices{margin-block:14px;padding-bottom:12px}
+ .pair{max-width:min(100%,calc(260vh - 849px));margin:auto;min-width:min(100%,752px);gap:30px}
+ .device{padding:12px} .pad{margin:8px auto -3px} #foot{margin-top:18px;padding-top:12px}
+}
+@media(max-width:900px){
+ .wrap{width:95%} #choices{gap:3px}#choices button{font-size:13px;padding:7px 9px}
+ .pad{grid-template-columns:1fr 42px 52px 42px 1fr;gap:3px}
+ .pad .back{font-size:0;gap:0} .offline{display:none}
+}
+@media(max-width:720px){
+ header{height:54px}.brand{font-size:16px;gap:6px}.brand svg{width:26px;height:26px}
+ nav{margin-left:auto;margin-right:0;gap:14px}nav button{font-size:13px}
+ header .wrap{gap:8px}.wrap{width:calc(100% - 28px)}main{padding-top:20px}
+ .toolbar{gap:14px}#screenOptions{gap:6px}.seg button,.step,select{padding:0 9px}
+ #choices{margin:12px 0;gap:1px;padding:0 0 10px}#more{max-width:145px;margin:3px 0 3px 4px}
+ .pair{display:block}.pair section:not(.show){display:none}
+ .version,.lamp,#keys{display:none!important}#mobile{display:flex;margin-bottom:12px}#mobile button{flex:1}
+ .pad{grid-template-columns:1fr 42px 54px 42px 1fr}
+ #foot{flex-direction:column-reverse;gap:12px;margin-top:16px}
+ #note{font-size:14px}.pad .back{font-size:0}
+ iframe{height:72vh;border-radius:7px;min-height:420px}
+}
+@media(max-width:400px){nav button{font-size:12px}.brand{font-size:15px}#size{display:none}.seg button,.step{padding:0 8px}#choices button{padding:6px 8px}#more{font-size:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true" style="stroke:none"><rect width="32" height="32" rx="8" fill="#ff91b5"/><circle cx="16" cy="16.5" r="11" fill="#19171a"/><path d="M22 13c-1-3.2-12.4-3.2-12.4.6 0 4 12.6.7 12.6 5.2 0 4-11 4.1-12.7.7" fill="none" stroke="#ff91b5" stroke-width="2.3"/><path d="M11 3.8A14 14 0 0 1 29 13l-2-1.6m2 1.6.7-2.6" fill="none" stroke="#19171a" stroke-width="1.2"/></svg>SpinPrinter</div>
+  <nav aria-label="Раздел сравнения"><button id="lcdTab" aria-selected="true">Экран принтера</button><button id="webTab" aria-selected="false">Веб-интерфейс</button></nav>
+  <span class="offline"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M6 6a5.5 5.5 0 0 0 1 12h10M10 4a8 8 0 0 1 9 6 4 4 0 0 1 2.5 6"/></svg>Без подключения к принтеру</span>
+</div></header>
+<main class="wrap">
+<div class="toolbar">
+<h1 id="heading">Сравнение прошивки</h1>
+<div class="controls" id="screenOptions">
+  <div class="seg" id="themes" aria-label="Тема экрана"><button aria-pressed="true" data-value="dark">Тёмная</button><button aria-pressed="false" data-value="light">Светлая</button></div>
+  <button class="step" id="lang" title="Язык экрана">RU</button>
+  <button class="step" id="size" title="Родное разрешение TFT" aria-pressed="false">1:1</button>
+  <button class="step" id="reset" title="Начать этот сценарий заново"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></svg>Сначала</button>
+</div>
+<div class="controls" id="webOptions" hidden>
+  <div class="seg" id="webVersions"><button aria-pressed="false" data-value="base">Было</button><button aria-pressed="true" data-value="next">Стало</button></div>
+  <select id="webState" aria-label="Режим веб-интерфейса"><option value="ready">В сети</option><option value="print">Печать</option><option value="ap">Точка доступа</option><option value="offline">Без Raspberry Pi</option></select>
+</div>
+</div>
+<div id="lcd">
+  <div id="choices" aria-label="Начальный экран"><select id="more" aria-label="Другие экраны"></select></div>
+  <div class="seg" id="mobile"><button aria-pressed="false" data-value="base">Было · @@BASE_ID@@</button><button aria-pressed="true" data-value="next">Стало · @@PREVIEW_ID@@</button></div>
+  <div class="pair">
+    <section class="base"><div class="version"><h2>Было</h2><code>@@BASE_ID@@</code></div></section>
+    <section class="future show"><div class="version"><h2>Стало</h2><code>@@PREVIEW_ID@@</code><span class="tag">Локальная версия</span></div></section>
+  </div>
+  <template id="hardware">
+    <div class="device">
+      <canvas tabindex="0" width="320" height="240"></canvas>
+      <div class="pad">
+        <button class="back" data-k="4" aria-label="Назад"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h12a5 5 0 0 1 0 10h-2"/></svg>Назад</button>
+        <button data-k="1" aria-label="Повернуть влево"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button data-k="3" class="knob" aria-label="Нажать энкодер"><span>OK</span></button>
+        <button data-k="2" aria-label="Повернуть вправо"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        <span class="lamp"></span>
+      </div>
+    </div>
+  </template>
+  <div id="foot" class="line"><p id="note"></p>
+    <div class="controls"><div id="link" class="seg"><button data-value="both" aria-pressed="true">Вместе</button><button data-value="one" aria-pressed="false">По отдельности</button></div></div>
+  </div>
+  <div id="keys"><kbd>↑</kbd><kbd>↓</kbd><span>поворот</span><kbd>Enter</kbd><span>нажатие</span><kbd>Esc</kbd><span>назад</span><span>Работает и колесо мыши</span></div>
+</div>
+<div id="web" hidden><iframe title="Демонстрационная страница принтера" sandbox="allow-scripts allow-modals"></iframe></div>
+<p id="warning" role="alert"></p>
+</main>
+<script>
+/*BOARD_JS*/
+const $ = id => document.getElementById(id);
+window.addEventListener("error", event => {$("warning").textContent = "Не удалось открыть эмулятор. " + event.message;});
+const boardCode = ["@@BASE_WASM@@","@@PREVIEW_WASM@@"].map(text => new WebAssembly.Module(decode64(text)));
+const webCode = {base:"@@BASE_WEB@@",next:"@@PREVIEW_WEB@@"};
+const screens = {
+  home:["Главная","На главной появились имя сети и журнал печати. Обе версии используют код экрана из прошивки. Файлы и сети тестовые."],
+  files:["Файлы","В списке помещаются длинные имена, время и скорость. Остальные файлы доступны на следующей странице."],
+  setup:["Подготовка","Настройки конкретной печати. В демонстрации запуск не включает настоящий мотор или проектор."],
+  print:["Печать","Отметка на шкале соответствует одному обороту. Нажатие на ручку открывает параметры задания."],
+  history:["Журнал","В журнале можно открыть прошлую печать и взять её настройки для новой. В исходной версии для сравнения открыт список файлов."],
+  fit:["Колба","Пример подгонки под колбу. Эмулятор меняет только тестовые границы."],
+  exposure:["Экспозиция","Шкала движется вслед за ручкой, а выбранное значение остаётся по центру."],
+  connect:["Подключение","На экране тестовые адреса и QR-коды. Реальное подключение к Wi-Fi здесь не выполняется."],
+  settings:["Настройки","В разделе «Экран и ввод» можно изменить направление ручки и режим двойного нажатия."],
+  speed:["Скорость печати","Скорость, длительность и число оборотов меняются вместе, если в файле есть расчёт слайсера."],
+  calibration:["Калибровка","Фокус, границы, центровка и проверка биения. Все действия выполняются внутри эмулятора."],
+  motor:["Скорость мотора","Кнопка «Назад» возвращает предыдущее значение. Видно, сколько секунд занимает оборот."],
+  detail:["Параметры задания","На втором экране печати видны расчётные параметры и силуэт детали из файла."],
+  ask:["Запрос из слайсера","Теперь можно отклонить запрос прямо на экране."],
+  done:["Завершение","Печать уже закончена. Можно оценить результат или пропустить оценку."],
+  record:["Повтор печати","Настройки сохранённой печати можно перенести в новое задание. Запуск подтверждается отдельно."],
+  warmup:["Прогрев","Ожидание перед засветкой. В этом примере таймер остановлен."],
+  input:["Экран и ввод","По умолчанию двойное нажатие возвращает назад. Без него кнопка реагирует сразу после отпускания."],
+  wifi:["Выбор сети","Сети придуманы для примера. Настоящий пароль не нужен."],
+  ap:["Точка доступа","QR-код для входа в тестовую сеть находится в разделе подключения."],
+  system:["Система","Версии, состояние Raspberry Pi и свободное место в памяти. Все данные тестовые."],
+  error:["Ошибка","Пример сообщения, которое остаётся на экране до нажатия."]
+};
+let sceneName = "home", theme = "dark", english = false, linked = true, focused = 1, webVersion = "next";
+let boards = [], tick = 0, lastKey = 0, frameRequest = 0;
+const panels = Array.from(document.querySelectorAll(".pair section"));
+function selectValue(el, value) {
+  for (const b of el.querySelectorAll("button[data-value]")) b.setAttribute("aria-pressed", b.dataset.value === value);
+}
+function options(id, cb) {
+  const parent = $(id);
+  for (const b of parent.querySelectorAll("button")) b.onclick = e => {
+    selectValue(parent,b.dataset.value);
+    cb(b.dataset.value);
+    if (e.detail && id==="choices") panels[focused].querySelector("canvas").focus({preventScroll:true});
+  };
+}
+function refresh() {
+  tick = performance.now();
+  cancelAnimationFrame(frameRequest);
+  boards = panels.map((pane, i) => {
+    const b = new VirtualBoard(boardCode[i], pane.querySelector("canvas"), !!i, theme, english);
+    b.scene(sceneName);
+    pane.querySelector(".knob").style.setProperty("--turn","0deg");
+    b.rotation = 0;
+    return b;
+  });
+  lastKey = tick;
+  frameRequest = requestAnimationFrame(loop);
+  $("note").textContent = screens[sceneName][1];
+  selectValue($("choices"), sceneName);
+  $("more").value = $("more").querySelector('option[value="' + sceneName + '"]') ? sceneName : "";
+}
+function loop(t) {
+  frameRequest = requestAnimationFrame(loop);
+  if ($("lcd").hidden || document.hidden) {tick = t; return;}
+  if (t - tick < (t - lastKey < 600 ? 15 : 49)) return;
+  const dt = Math.min(120, Math.floor(t - tick));
+  tick = t;
+  for (const b of boards) {b.advance(dt); b.paint();}
+}
+function press(which, k) {
+  focused = which;
+  lastKey = performance.now();
+  boards.forEach((b, i) => {
+    if (!linked && i !== which) return;
+    if (k === 1 || k === 2) {
+      b.rotation += k === 1 ? -20 : 20;
+      panels[i].querySelector(".knob").style.setProperty("--turn",b.rotation+"deg");
+    }
+    b.key(k);
+    b.advance(16);
+    b.paint();
+  });
+}
+panels.forEach((pane, i) => {
+  pane.append($("hardware").content.cloneNode(true));
+  const canvas = pane.querySelector("canvas");
+  canvas.setAttribute("aria-label",i ? "Экран новой версии" : "Экран исходной версии");
+  pane.addEventListener("focusin", () => {focused = i;});
+  let wheel = 0, wheelTime = 0;
+  pane.querySelector(".device").addEventListener("wheel", e => {
+    if (e.ctrlKey || !e.deltaY) return;
+    e.preventDefault();
+    let delta = e.deltaY * (e.deltaMode ? 30 : 1);
+    if (performance.now() - wheelTime > 130 || Math.sign(wheel) !== Math.sign(delta)) wheel = 0;
+    wheel += delta; wheelTime = performance.now();
+    if (Math.abs(wheel) >= 38) {press(i, wheel < 0 ? 1 : 2); wheel = 0;}
+  }, {passive:false});
+  canvas.onclick = e => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX-rect.x)*320/rect.width, y = (e.clientY-rect.y)*240/rect.height;
+    press(i,boards[i].wasm.backHit(x,y) ? 4 : 3);
+  };
+  for (const btn of pane.querySelectorAll("[data-k]")) btn.onclick = e => {
+    if (e.detail) canvas.focus({preventScroll:true});
+    press(i, +btn.dataset.k);
+  };
+  const knob = pane.querySelector(".knob");
+  let pos, moved = false, hold;
+  knob.onpointerdown = e => {
+    if (e.button !== 0) return;
+    moved=false; pos=e.clientX-e.clientY; knob.setPointerCapture(e.pointerId);
+    hold=setTimeout(()=>{moved=true;press(i,4);},800);
+  };
+  knob.onpointermove = e => {
+    if (!knob.hasPointerCapture(e.pointerId)) return;
+    const d = e.clientX-e.clientY-pos;
+    if (Math.abs(d) > 14) {clearTimeout(hold);moved=true;press(i,d<0?1:2);pos=e.clientX-e.clientY;}
+  };
+  knob.onpointerup = knob.onpointercancel = () => clearTimeout(hold);
+  knob.onclick = e => {
+    if (e.detail) canvas.focus({preventScroll:true});
+    if (!moved || !e.detail) press(i,3);
+    moved=false;
+  };
+});
+document.addEventListener("keydown", e => {
+  if ($("lcd").hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("select")) return;
+  const k = {ArrowUp:1,ArrowLeft:1,ArrowRight:2,ArrowDown:2,Enter:3," ":3,Escape:4,Backspace:4}[e.key];
+  if (!k || (e.target.closest("button") && k===3 && e.target.matches(":focus-visible"))) return;
+  e.preventDefault();
+  if (k<3) panels[focused].querySelector("canvas").focus({preventScroll:true});
+  if (k < 3 || !e.repeat) press(focused,k);
+});
+$("more").append(new Option("Другие экраны",""));
+Object.entries(screens).forEach(([key, data], i) => {
+  if (i < 9) {
+    const b = document.createElement("button");
+    b.dataset.value=key;
+    b.textContent=data[0];
+    $("choices").insertBefore(b,$("more"));
+  } else $("more").append(new Option(data[0],key));
+});
+options("choices", key => {sceneName=key;refresh();});
+$("more").onchange = e => {
+  if (e.target.value) {sceneName=e.target.value;refresh();panels[focused].querySelector("canvas").focus({preventScroll:true});}
+};
+options("themes", value => {theme=value;refresh();});
+options("link", value => {linked=value==="both";});
+options("mobile", value => {focused=value==="base"?0:1;panels.forEach((pane,i)=>pane.classList.toggle("show",i===focused));});
+$("lang").onclick = () => {english=!english;$("lang").textContent=english?"EN":"RU";refresh();};
+$("size").onclick = () => {const actual=$("lcd").classList.toggle("desk");$("size").setAttribute("aria-pressed",actual);};
+$("reset").onclick=refresh;
+function showTab(web) {
+  $("lcdTab").setAttribute("aria-selected",!web);
+  $("webTab").setAttribute("aria-selected",web);
+  $("heading").textContent=web?"Веб-интерфейс":"Сравнение прошивки";
+  $("web").hidden=$("webOptions").hidden=!web;
+  $("lcd").hidden=$("screenOptions").hidden=web;
+  if (web) loadWeb(); else $("web").querySelector("iframe").removeAttribute("srcdoc");
+}
+$("lcdTab").onclick=()=>showTab(false);
+$("webTab").onclick=()=>showTab(true);
+options("webVersions",value=>{webVersion=value;loadWeb();});
+$("webState").onchange=loadWeb;
+function loadWeb() {
+  const page=decoder.decode(decode64(webCode[webVersion]))
+    .replaceAll('/api/thumb?id=${n}&v=${f.size}', () => '${window.__demoThumb(n)}')
+    .replaceAll('"/api/thumb?id="+n+"&v="+f.size', 'window.__demoThumb(n)');
+  const shim='window.__scenario='+JSON.stringify($("webState").value)+';'+
+    decoder.decode(decode64("@@WEB_DEMO@@"));
+  $("web").querySelector("iframe").srcdoc=page.replace("<head>",() => "<head><script>"+shim+"<\/script>");
+}
+refresh();
+</script>
+</body>
+</html>
