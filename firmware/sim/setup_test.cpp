@@ -114,6 +114,7 @@ static void printTelemetry() {
   const auto warm = steadyFrame("Warm-up");
   ui_line("PROG 42 51", nowMs);
   const auto printing = steadyFrame("Printing");
+  assert(!ui_back_hit(32, 13));
   for (const char* sample : {"SYNC 2", "SYNC 50"}) {
     ui_line(sample, nowMs);
     frames(160);
@@ -150,6 +151,105 @@ static void printTelemetry() {
   EXPECT(nullptr);
 }
 
+static bool visibleBackRow() {
+  assert(!ui_back_hit(32, 13));
+  for (int y = 26; y < 240; ++y)
+    if (ui_back_hit(32, y)) return true;
+  return false;
+}
+
+static void fileBackRow() {
+  const auto home = steadyFrame("home before Back");
+  assert(!visibleBackRow());
+  for (bool loading : {true, false}) {
+    keys({K_OK});
+    EXPECT("EV LIST");
+    if (!loading) {
+      ui_line("FL BEGIN 0 0 3 5 1 0", nowMs);
+      ui_line("FL END", nowMs);
+    }
+    frames(800);
+    assert(visibleBackRow());
+    keys({K_OK});  // Back is the only selectable row until a file arrives.
+    assert(home == steadyFrame("home after empty or loading list"));
+  }
+
+  keys({K_OK});
+  EXPECT("EV LIST");
+  ui_line("FL BEGIN 32 0 3 5 1 32", nowMs);
+  for (int i = 0; i < 32; ++i) {
+    char row[80];
+    snprintf(row, sizeof row, "FL %d 4.00 1 6.00 4.0 15.000 1 model-%d.spin", i, i);
+    ui_line(row, nowMs);
+  }
+  ui_line("FL END", nowMs);
+  const auto first = steadyFrame("full file list");
+  assert(!visibleBackRow());
+  for (int i = 0; i < 32; ++i) keys({K_DOWN});
+  const auto last = steadyFrame("Back after 32 files");
+  assert(visibleBackRow());
+  keys({K_DOWN});
+  assert(first == steadyFrame("first file after wrap"));
+  assert(!visibleBackRow());
+  keys({K_UP});
+  assert(last == steadyFrame("Back from first file"));
+  keys({K_OK});
+  EXPECT(nullptr);
+}
+
+static void backButton() {
+  fileBackRow();
+  openSetup(true);
+  keys({K_DOWN, K_OK});  // Print -> Back -> files
+  EXPECT(nullptr);
+  keys({K_OK, K_DOWN, K_OK});  // same file still opens, no print command
+  EXPECT(nullptr);
+  keys({K_DOWN, K_OK});  // single file -> Back
+  const auto withFiles = steadyFrame("home after setup");  // the card now shows a file count
+
+  keys({K_DOWN, K_DOWN, K_OK});
+  const auto settings = steadyFrame("Settings");
+  assert(!ui_back_hit(32, 13) && ui_back_hit(32, 195));  // after all five groups
+  keys({K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
+  keys({K_OK});  // home remembers Settings
+  assert(settings == steadyFrame("reopened Settings"));
+
+  keys({K_DOWN, K_OK});  // Settings -> Projector
+  EXPECT("EV EXPOSURE GET");
+  ui_line("EXPOSURE 100", nowMs);
+  const auto projector = steadyFrame("Projector");
+  assert(!ui_back_hit(32, 13) && !ui_back_hit(32, 75) && ui_back_hit(32, 105));
+  keys({K_UP});
+  const auto back = steadyFrame("Back selected");
+  assert(projector != back);
+  keys({K_DOWN});
+  assert(projector == steadyFrame("Projector selection restored"));
+  keys({K_OK, K_UP, K_OK});  // Calibration -> Back
+  assert(projector == steadyFrame("Projector after Calibration"));
+  keys({K_DOWN, K_DOWN});  // Calibration -> Exposure -> Back
+  assert(back == steadyFrame("Back after Exposure"));
+  keys({K_OK, K_OK});  // Settings remembers Projector
+  EXPECT("EV EXPOSURE GET");
+  keys({K_UP, K_OK, K_DOWN, K_DOWN, K_DOWN});  // Projector -> Settings -> System
+  const auto systemRow = steadyFrame("System selected");
+  for (bool update : {false, true}) {
+    ui_line(update ? "FW 0.8.15 usb" : "FW -", nowMs);
+    keys({K_OK});  // the first selectable row is Check updates, below the facts
+    for (int i = 0; i < (update ? 5 : 4); ++i) keys({K_DOWN});
+    frames(800);
+    assert(visibleBackRow());
+    ui_line(update ? "FW -" : "FW 0.8.15 usb", nowMs);  // the optional row moves mid-selection
+    frames(800);
+    keys({K_OK});  // Back follows Shut down even with an optional firmware update
+    EXPECT(nullptr);
+    assert(systemRow == steadyFrame("Settings after System"));
+  }
+  ui_line("FW -", nowMs);
+  keys({K_DOWN, K_OK, K_UP, K_UP});
+  assert(withFiles == steadyFrame("home after nested pages"));
+  EXPECT(nullptr);
+}
+
 static void printSetup() {
   openSetup(true, true);
   keys({K_OK});
@@ -157,7 +257,7 @@ static void printSetup() {
   printTelemetry();
 
   openSetup(true, true);
-  keys({K_DOWN, K_OK, K_DOWN, K_OK, K_UP, K_OK});  // 3.9506 -> 4.1 rpm
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_OK, K_UP, K_UP, K_OK});  // 3.9506 -> 4.1 rpm
   EXPECT("EV PRINT_RPM 0 6 1.25 3 4.1000");
   returnHome();
 
@@ -168,7 +268,7 @@ static void printSetup() {
   returnHome();
 
   openSetup(true);
-  keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel manual RPM
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel manual RPM
   keys({K_DOWN, K_OK, K_DOWN, K_OK});    // keep seven turns
   keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel exposure, including its recalculated turns
   keys({K_DOWN, K_OK, K_DOWN, K_BACK});  // cancel pause
@@ -178,7 +278,7 @@ static void printSetup() {
   returnHome();
 
   openSetup(true);
-  keys({K_DOWN, K_OK, K_DOWN, K_OK});  // speed 4.0 -> 4.1
+  keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_OK});  // speed 4.0 -> 4.1
   keys({K_DOWN, K_OK, K_DOWN, K_OK});  // seven turns
   keys({K_DOWN, K_OK, K_DOWN, K_OK});  // +1% recalculates to round(6 * 1.01 * 4.1 / 4) = 6
   keys({K_DOWN, K_OK, K_DOWN, K_OK});  // pause 3 -> 4 seconds
@@ -189,8 +289,8 @@ static void printSetup() {
 
   // An old controller reuses the same file slot but sends no SPEED. First row must be turns.
   openSetup(false);
-  keys({K_DOWN, K_OK, K_UP, K_OK});
-  keys({K_UP, K_OK});
+  keys({K_DOWN, K_DOWN, K_OK, K_UP, K_OK});
+  keys({K_UP, K_UP, K_OK});
   EXPECT("EV PRINT 0 5 0 3");
   returnHome();
 }
@@ -246,7 +346,7 @@ static void fitVial() {
   EXPECT("EV FIT PREVIEW 441 840");
   keys({K_BACK});  // discard this edge, stay in the fit editor
   EXPECT("EV FIT PREVIEW 440 840");
-  keys({K_BACK});  // outside an edit, Back leaves the fit screen without saving
+  keys({K_UP, K_OK});  // outside an edit, Back leaves the fit screen without saving
   EXPECT("EV FIT CANCEL");
   ui_line("FIT END", nowMs);
 
@@ -257,9 +357,9 @@ static void fitVial() {
   EXPECT("EV FIT PREVIEW 439 840");
   keys({K_DOWN, K_OK, K_DOWN, K_OK});
   EXPECT("EV FIT PREVIEW 439 841");
-  keys({K_UP, K_UP, K_OK});  // right edge -> left edge -> Save (the only footer action)
+  keys({K_UP, K_UP, K_UP, K_OK});  // right edge -> left edge -> Back -> Save
   EXPECT("EV FIT SAVE 439 841");
-  keys({K_OK, K_BACK});  // no duplicate save or cancel while waiting for the reply
+  keys({K_DOWN, K_OK, K_BACK});  // no duplicate save or cancel while waiting for the reply
   EXPECT(nullptr);
   ui_line("FIT SAVED", nowMs);
   keys({K_OK});
@@ -310,7 +410,7 @@ static void calibration() {
   keys({K_OK});
   MOTION(3, true);
   motorRpm = 4;
-  keys({K_BACK});
+  keys({K_UP, K_OK});  // Back stops the active turn as well as the projection
   MOTION(3, false);
   EXPECT("EV OPTICS STOP");
   ui_line("OPTICS END", nowMs);
@@ -359,12 +459,18 @@ static void wifiSetup() {
   keys({K_BACK, K_BACK, K_UP, K_OK, K_DOWN});  // choose Raspberry Pi fallback
   EXPECT(nullptr);
   wifiScan();
+  assert(ui_back_hit(32, 182) && !ui_back_hit(32, 13));  // after three networks and Refresh
+  keys({K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
+  EXPECT(nullptr);
+  assert(ui_back_hit(276, 200));  // the last action next to Wi-Fi Pi
+  wifiScan();
 
   keys({K_OK});  // protected network, cursor starts on '1'
+  assert(ui_back_hit(278, 215));
   for (int i = 0; i < 7; ++i) keys({K_OK});
-  keys({K_UP, K_OK});  // wrap to Connect, reject the seven-character password
+  keys({K_UP, K_UP, K_OK});  // wrap past Back to Connect, reject the seven-character password
   EXPECT(nullptr);
-  keys({K_BACK, K_BACK, K_BACK});  // discard password -> networks -> QR -> home
+  keys({K_DOWN, K_OK, K_UP, K_OK, K_DOWN, K_OK});  // Back: password -> networks -> QR -> home
   EXPECT(nullptr);
 
   keys({K_OK, K_DOWN});
@@ -372,14 +478,15 @@ static void wifiSetup() {
   keys({K_OK});
   for (int i = 0; i < 7; ++i) keys({K_OK});
   keys({K_DOWN, K_OK});               // append '2'
-  keys({K_UP, K_UP, K_UP, K_OK});    // '2' -> '1' -> Connect -> Erase
+  keys({K_UP, K_UP, K_UP, K_UP, K_OK});  // '2' -> '1' -> Back -> Connect -> Erase
   for (int i = 0; i < 7; ++i) keys({K_UP});  // Erase (42) -> z (35)
   keys({K_OK});
   for (int i = 0; i < 8; ++i) keys({K_DOWN});  // z -> Connect (43)
   EXPECT(nullptr);
   keys({K_OK});
   EXPECT("EV WIFI JOIN 0 313131313131317a");  // seven '1's and 'z', no cancelled or erased input
-  keys({K_OK, K_OK});
+  assert(!ui_back_hit(278, 215));
+  keys({K_UP, K_OK, K_BACK, K_OK});
   EXPECT(nullptr);  // only one join until the controller replies
   ui_line("WIFI OK 192.0.2.11", nowMs);
   frames(320);
@@ -469,6 +576,10 @@ static void shareSetup() {
   keys({K_UP, K_OK});
   EXPECT("EV UPDCHECK");
   ui_line("UPD AVAIL 0.8.15", nowMs);
+  keys({K_OK});
+  assert(ui_back_hit(100, 149) && !ui_back_hit(210, 149) && !ui_back_hit(32, 13));
+  keys({K_UP, K_OK});  // Back dismisses confirmation without sending the command
+  EXPECT(nullptr);
   keys({K_OK, K_OK});
   EXPECT("EV UPDATE");
   ui_line("UPD IDLE", nowMs);
@@ -481,7 +592,7 @@ static void radioSetup() {
   assert(localScans == 1);
   keys({K_OK});
   for (int i = 0; i < 8; ++i) keys({K_OK});
-  keys({K_UP, K_OK});
+  keys({K_UP, K_UP, K_OK});
   assert(localJoins == 1);
   EXPECT(nullptr);  // no credentials or Wi-Fi commands sent over USB
   ui_station("Workshop", "192.0.2.6", false);
@@ -531,11 +642,12 @@ int main() {
   frames(3200);
   radioSetup();
   shareSetup();
+  backButton();
   printSetup();
   projectorSettings();
   fitVial();
   calibration();
   wifiSetup();
-  puts("Print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
+  puts("Back navigation, print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
   return 0;
 }

@@ -57,6 +57,9 @@ void ui_access_point(const char* ssid, const char* key, bool client);
 void ui_portal_status(const char* reply);
 void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs);
 void ui_key(Key k, uint32_t nowMs);
+#ifndef ARDUINO
+bool ui_back_hit(int x, int y);  // simulator mouse, in display pixels
+#endif
 void ui_line(const char* line, uint32_t nowMs);  // a text line received from the Pi
 // draw one frame; returns the frame rate it wants next (60 or 30). subMs: fraction of a millisecond,
 // for even motion. The screen is 320x240 (config.h).

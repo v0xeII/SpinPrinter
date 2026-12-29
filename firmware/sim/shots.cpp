@@ -151,11 +151,13 @@ int main(int argc, char** argv) {
   key(K_DOWN);
   key(K_OK, 900);  // -> setup
   shot("setup");
+  key(K_DOWN);  // Back
   key(K_DOWN);
   key(K_OK);
   key(K_DOWN);
   shot("speed");
   key(K_BACK);
+  key(K_UP);  // Back
   key(K_UP);
   key(K_UP);
   key(K_UP);
@@ -207,7 +209,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 8; ++i) { key(K_OK, 80); key(K_DOWN, 80); }
   shot("password");
   key(K_UP);
-  for (int i = 0; i < 10; ++i) key(K_UP, 80);
+  for (int i = 0; i < 11; ++i) key(K_UP, 80);
   key(K_OK);
   shot("symbols");
   key(K_BACK);
@@ -216,6 +218,9 @@ int main(int argc, char** argv) {
   key(K_DOWN);
   key(K_OK, 900);  // Настройки
   shot("settings");
+  key(K_UP, 500);
+  shot("back");
+  key(K_DOWN);
   key(K_OK, 900);  // Мотор (rotation + the motor's settings)
   key(K_OK, 1500);  // Вращение: вкл
   shot("motor");

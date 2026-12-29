@@ -77,6 +77,7 @@ enum ItemId {
   I_FWUP, I_SLEEP, I_UPD, I_SHARE,
   I_THEME, I_SOUND, I_CLICKS, I_G_SOUND,
   I_FILE,                          // a video in the list
+  I_BACK,
   I_NONE,                          // past the end of a page
 };
 static const Str ITEM_NAME[] = {
@@ -115,7 +116,7 @@ static const PageDef PAGES[] = {{MAIN_ITEMS, PG_N(MAIN_ITEMS)},     {SETTINGS_IT
                                 {SYSTEM_ITEMS, PG_N(SYSTEM_ITEMS)},
                                 {SOUND_ITEMS, PG_N(SOUND_ITEMS)},   {PROJECTOR_ITEMS, PG_N(PROJECTOR_ITEMS)},
                                 {CALIBRATION_ITEMS, PG_N(CALIBRATION_ITEMS)}, {nullptr, 0}};
-static_assert(PG_N(PAGES) == PG_FILES + 1 && PG_N(ITEM_NAME) == I_NONE + 1, "Missing menu definition");
+static_assert(PG_N(PAGES) == PG_FILES + 1 && PG_N(ITEM_NAME) == I_NONE, "Missing menu definition");
 // TMC2209 on STEP/DIR: the MS1 / MS2 jumpers give 1/8, 1/16, 1/32 or 1/64, nothing else
 static const int MICRO_OPTS[] = {8, 16, 32, 64};
 static const int STEPS_OPTS[] = {200, 400};
@@ -146,6 +147,8 @@ static Ease nav;
 static int navDir = 0;
 
 static bool editing = false;
+// Forms and dialogs keep their data indices even while the last action has focus.
+static bool backFocused = false;
 static ItemId editItem = I_SPEED;
 static Spring edit;
 static Spring bump;
@@ -487,6 +490,8 @@ static void go(ScreenId s, bool opticsEnded = false) {
     navDir = 0;
   }
   screen = s;
+  backFocused = false;
+  confirm.target = 0;
   enterT = now;
   editing = false;
   edit.target = 0;
@@ -676,6 +681,7 @@ static void itemValue(ItemId it, char* b, size_t n) {
       else snprintf(b, n, "%s", T(S_OFF));
       break;
     case I_ONEREV: case I_REBOOT: case I_POWEROFF: b[0] = 0; break;
+    case I_BACK: snprintf(b, n, "←"); break;
     default: snprintf(b, n, "→"); break;
   }
 }
@@ -687,25 +693,24 @@ static bool editable(ItemId it) {
 }
 // info rows (System) are shown, not chosen: the pill steps over them
 static bool infoRow(ItemId it) { return it >= I_INF_VER && it <= I_INF_BOARD; }
-// their pitch: short rows, so all of System (facts + updates + reboot + shut down) fits on the screen.
-// (A firmware on a USB stick adds one more button: then the list scrolls a little.)
+// System uses compact rows for read-only information.
 static int infoH() { return 17; }
 // rows that are on a page only some of the time
 static bool hiddenRow(ItemId it) { return it == I_FWUP && !fwVer[0]; }
 static int pageCount(const PageView& p) {
-  if (p.page == PG_FILES) return nFiles > 0 ? nFiles : 1;
-  int n = 0;
+  if (p.page == PG_FILES) return nFiles + 1;  // Back also works with an empty list
+  int n = p.page == PG_MAIN ? 0 : 1;
   for (int i = 0; i < PAGES[p.page].n; i++) n += !hiddenRow(PAGES[p.page].items[i]);
   return n;
 }
 static ItemId itemAt(const PageView& p, int i) {
-  if (p.page == PG_FILES) return I_FILE;
+  if (p.page == PG_FILES) return i < nFiles ? I_FILE : (i == nFiles ? I_BACK : I_NONE);
   for (int j = 0; j < PAGES[p.page].n; j++) {
     ItemId it = PAGES[p.page].items[j];
     if (hiddenRow(it)) continue;
     if (i-- == 0) return it;
   }
-  return I_NONE;
+  return i == 0 && p.page != PG_MAIN ? I_BACK : I_NONE;
 }
 static ItemId curItem() { return itemAt(pv, pv.sel); }
 // row geometry: rows are ROW_H high except the info rows. rowEdge = top edge of row i from the
@@ -718,11 +723,27 @@ static float rowEdge(const PageView& p, int i) {
 }
 static float rowPos(const PageView& p, int i) { return rowEdge(p, i) + rowHt(p, i) / 2 - ROW_H / 2.f; }
 static float pageHt(const PageView& p) { return rowEdge(p, pageCount(p)); }
+static bool listFooter(const PageView& p) {
+  return p.page == PG_MOTOR || (p.page == PG_FILES && nFiles > 0 && nTotal > nFiles);
+}
 // the next row the pill may stop on, from sel in direction d; -1 = none
 static int nextSel(const PageView& p, int sel, int d) {
   for (int i = sel + d; i >= 0 && i < pageCount(p); i += d)
     if (!infoRow(itemAt(p, i))) return i;
   return -1;
+}
+
+static void moveSelection(int d) {
+  int n = nextSel(pv, pv.sel, d);
+  if (n < 0 && pv.page != PG_MAIN) {
+    // One detent up from the first selectable row reaches Back, even with 32 files.
+    n = d < 0 ? pageCount(pv) - 1 : nextSel(pv, -1, 1);
+    pv.pill.snap(rowPos(pv, n));
+    pv.scroll.v = pv.scroll.target = d < 0 ? fmx(0, pageHt(pv) - VISIBLE * ROW_H) : 0;
+  }
+  if (n < 0) { pv.pill.vel += d * 140; B.kickY -= d * 6; return; }
+  pv.sel = n;
+  B.kickY += d * 14;
 }
 
 // ================================================================ actions
@@ -759,6 +780,7 @@ static void setMotor(bool on) {
   sendf("EV SPIN %d", on ? 1 : 0);
 }
 static void pushPage(int page) {
+  backFocused = false;
   oldPv = pv;
   stackPage[depth] = pv.page;
   stackSel[depth] = pv.sel;
@@ -775,6 +797,7 @@ static void pushPage(int page) {
 }
 static void popPage() {
   if (depth == 0) return;
+  backFocused = false;
   oldPv = pv;
   depth--;
   pv = PageView();
@@ -916,6 +939,7 @@ static void activate() {
   ItemId it = curItem();
   hop();
   switch (it) {
+    case I_BACK: popPage(); break;
     case I_PRINT:
       if (piOk()) pushPage(PG_FILES);
       else { say(T(S_NEED_PI)); mood(MOOD_SAD, 1.8f); }
@@ -1040,6 +1064,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
   spS.snap(1.2f);
   B = Brain();
   screen = SC_BOOT;
+  backFocused = false;
   enterT = 0;
   H.brightness(S.bright);
 }
@@ -1123,6 +1148,26 @@ static void joinNetwork() {
   networks.join(now, H.send, scanOnPi ? nullptr : H.joinWifi);
 }
 
+static bool hasBackButton() {
+  if (editing || fwFlashing || updRun || confirm.target > 0) return false;
+  switch (screen) {
+    case SC_MENU: return depth > 0;
+    case SC_FIT: return !fit.saving;
+    case SC_WIFI: return networks.stage != WifiMenu::JOINING;
+    case SC_SETUP: case SC_CONNECT: case SC_OPTICS: case SC_ERR: return true;
+    default: return false;  // In particular, BACK during printing is a stop request.
+  }
+}
+
+// Circular controls have one extra stop between the last and the first item.
+static int cycleWithBack(int index, int count, Key k) {
+  int next = (backFocused ? count : index) + (k == K_DOWN ? 1 : -1);
+  if (next < 0) next = count;
+  if (next > count) next = 0;
+  backFocused = next == count;
+  return backFocused ? index : next;
+}
+
 static void wifiKey(Key k) {
   WifiMenu& m = networks;
   if (m.stage == WifiMenu::JOINING) return;
@@ -1133,10 +1178,9 @@ static void wifiKey(Key k) {
     } else go(sharing ? SC_MENU : SC_CONNECT);
     return;
   }
-  int dir = k == K_DOWN ? 1 : -1;
   if (m.stage == WifiMenu::NETWORKS) {
     int n = m.count + 1;  // the last item refreshes the list
-    if (k != K_OK) m.selected = (m.selected + n + dir) % n;
+    if (k != K_OK) m.selected = cycleWithBack(m.selected, n, k);
     else if (m.selected == m.count) scanWifi();
     else {
       auto& ap = m.networks[m.selected];
@@ -1147,8 +1191,10 @@ static void wifiKey(Key k) {
     }
   } else if (m.stage == WifiMenu::PASSWORD) {
     int n = (int)strlen(m.keys()) + 4;
-    if (k != K_OK) m.key = (m.key + n + dir) % n;
+    if (k != K_OK) m.key = cycleWithBack(m.key, n, k);
     else if (m.typeKey()) joinNetwork();
+  } else if (k == K_UP || k == K_DOWN) {
+    backFocused = m.stage == WifiMenu::SCANNING || !backFocused;
   } else if (k == K_OK && m.stage == WifiMenu::OPEN_NETWORK) {
     joinNetwork();
   } else if (k == K_OK && m.stage == WifiMenu::FAILED) scanWifi();
@@ -1169,6 +1215,9 @@ void ui_key(Key k, uint32_t nowMs) {
   if (SHOW_MASCOT && wasSleepy && screen == SC_MENU) { mood(MOOD_HAPPY, 0.8f); hop(); return; }
 
   if (confirm.target > 0) {  // "Точно?" dialog
+    if (k == K_UP || k == K_DOWN) { backFocused = !backFocused; return; }
+    if (backFocused) k = K_BACK;
+    backFocused = false;
     if (k == K_OK) {
       if (confirmItem == I_SHARE) {
         confirm.target = 0;
@@ -1186,8 +1235,13 @@ void ui_key(Key k, uint32_t nowMs) {
     if (k == K_OK || k == K_BACK) confirm.target = 0;
     return;
   }
+  if (backFocused && (k == K_OK || k == K_BACK)) {
+    backFocused = false;
+    if (hasBackButton()) k = K_BACK;  // reuse each screen's cleanup, including Wi-Fi and optics
+  }
   if (screen == SC_OPTICS) {
     if (k == K_BACK) go(SC_MENU);
+    else if (k == K_UP || k == K_DOWN) backFocused = !opticsReady || !backFocused;
     else if (k == K_OK && opticsReady) {
       if (opticsItem != I_P_RUNOUT) go(SC_MENU);
       else if (moveActive()) H.spin(false, S.rpm);
@@ -1197,6 +1251,7 @@ void ui_key(Key k, uint32_t nowMs) {
   }
   if (fitRequested >= 0) {
     if (k == K_BACK) { fitRequested = -1; H.send("EV FIT CANCEL"); }
+    else if (k == K_UP || k == K_DOWN) backFocused = true;
     return;
   }
   if (screen == SC_FIT) {
@@ -1214,7 +1269,7 @@ void ui_key(Key k, uint32_t nowMs) {
         editing = false;
       }
     } else if (k == K_UP || k == K_DOWN) {
-      fit.sel = (fit.sel + (k == K_DOWN ? 1 : 2)) % 3;
+      fit.sel = cycleWithBack(fit.sel, 3, k);
     } else if (k == K_BACK) {
       H.send("EV FIT CANCEL");
       go(SC_MENU);
@@ -1255,11 +1310,7 @@ void ui_key(Key k, uint32_t nowMs) {
       // activating a row before it becomes visible.
       if (k == K_OK && nav.v < 0.6f && nav.target == 1) break;
       if (k == K_UP || k == K_DOWN) {
-        int d = k == K_DOWN ? 1 : -1;
-        int n = nextSel(pv, pv.sel, d);
-        if (n < 0) { pv.pill.vel += d * 140; B.kickY -= d * 6; break; }
-        pv.sel = n;
-        B.kickY += d * 14;  // a little dive / climb with the selection
+        moveSelection(k == K_DOWN ? 1 : -1);
       } else if (k == K_OK) {
         activate();
       } else if (k == K_BACK) {
@@ -1269,7 +1320,7 @@ void ui_key(Key k, uint32_t nowMs) {
     }
     case SC_SETUP: {
       if (k == K_UP || k == K_DOWN) {
-        suSel = (suSel + (k == K_DOWN ? 1 : suCount)) % (suCount + 1);
+        suSel = cycleWithBack(suSel, suCount + 1, k);
       } else if (k == K_OK) {
         if (suSel == suCount) startPrint();
         else {
@@ -1318,7 +1369,7 @@ void ui_key(Key k, uint32_t nowMs) {
     case SC_CONNECT:
       if (k == K_BACK || (!H.scanWifi && !piOk())) go(SC_MENU);
       else if (k == K_OK) scanWifi();
-      else if (H.scanWifi && piOk()) selectedPi = !selectedPi;
+      else selectedPi = cycleWithBack(selectedPi ? 1 : 0, H.scanWifi && piOk() ? 2 : 1, k) == 1;
       break;
     case SC_WIFI: wifiKey(k); break;
     default: break;
@@ -1401,8 +1452,15 @@ void ui_line(const char* line, uint32_t nowMs) {
     }
     return;
   } else if (!strncmp(line, "FW ", 3)) {  // FW <version> <usb|release> = an update is there · FW - = none
+    // The optional update row can move Back, reboot and power off while the menu is open.
+    ItemId selected = pv.page == PG_SYSTEM ? curItem() : I_NONE;
     fwVer[0] = fwSrc[0] = 0;
     if (strcmp(line + 3, "-")) sscanf(line + 3, "%15s %7s", fwVer, fwSrc);
+    if (selected != I_NONE && curItem() != selected) {
+      pv.sel = pageCount(pv) - 1;  // return to Back if the selected update disappeared
+      for (int i = 0; i < pv.sel; ++i)
+        if (itemAt(pv, i) == selected) { pv.sel = i; break; }
+    }
     return;
   } else if (!strncmp(line, "UPD ", 4)) {  // CHECKING · NONE · AVAIL <ver> · ERR <text> · RUN pi · IDLE
     const char* a = line + 4;
@@ -1426,13 +1484,14 @@ void ui_line(const char* line, uint32_t nowMs) {
       else say(a[3] ? a + 4 : T(S_UPD_ERR), 4);
       mood(MOOD_SAD, 2);
     }
-    else if (!strncmp(a, "RUN", 3)) { updRun = true; updRunT = now; confirm.target = 0; }
+    else if (!strncmp(a, "RUN", 3)) { updRun = true; updRunT = now; confirm.target = 0; backFocused = false; }
     else if (!strncmp(a, "IDLE", 4)) { if (updState == UPD_CHECKING || updState == UPD_AVAIL) updState = UPD_IDLE; }
     if (asleep) { asleep = false; H.brightness(S.bright); }
     return;
   } else if (!strncmp(line, "FWUP", 4)) {  // FWUP = the Raspberry starts writing · FWUP END = it is over
     fwFlashing = strcmp(line, "FWUP END") != 0;
     confirm.target = 0;
+    backFocused = false;
     if (asleep) { asleep = false; H.brightness(S.bright); }
     return;
   } else if (!strncmp(line, "EXPOSURE ", 9)) {
@@ -1540,6 +1599,7 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (!strcmp(reply, "SAVED")) say(T(S_SAVED));
       else if (strcmp(reply, "END")) say(T(S_FIT_ERROR), 3);
     }
+    if (fitRequested >= 0) backFocused = false;
     fitRequested = -1;
     return;
   } else if (!strncmp(line, "RPM ", 4)) {
@@ -1752,7 +1812,7 @@ static void drawHomeCard(Canvas& c, float a, float sel) {
 }
 
 // ================================================================ drawing pieces
-// "Settings › Motor", "Print", "Connect": what the top bar says on this screen
+// The header names the current page alongside the status icons.
 static const char* topTitle() {
   static char t[64];
   t[0] = 0;
@@ -1760,9 +1820,8 @@ static const char* topTitle() {
     static const ItemId GROUP[] = {I_NONE, I_NONE, I_G_MOTOR, I_G_DISPLAY, I_G_SYSTEM, I_G_SOUND, I_G_PROJ, I_P_CALIBRATION, I_NONE};
     if (pv.page == PG_FILES) snprintf(t, sizeof t, "%s", T(S_T_FILES));
     else if (pv.page == PG_SETTINGS) snprintf(t, sizeof t, "%s", T(S_T_SETTINGS));
-    else if (pv.page == PG_CALIBRATION) snprintf(t, sizeof t, "%s · %s", T(S_PROJECTOR), T(S_P_CALIBRATION));
     else if (pv.page > PG_SETTINGS && pv.page < PG_FILES)
-      snprintf(t, sizeof t, "%s · %s", T(S_T_SETTINGS), T(ITEM_NAME[GROUP[pv.page]]));
+      snprintf(t, sizeof t, "%s", T(ITEM_NAME[GROUP[pv.page]]));
   } else if (screen == SC_OPTICS) {
     snprintf(t, sizeof t, "%s", T(ITEM_NAME[opticsItem]));
   } else if (screen == SC_FIT) {
@@ -1780,6 +1839,21 @@ static const char* topTitle() {
 }
 
 static int headerRight = 0;  // where the speed / Raspberry chip begin in the top bar (toasts stop there)
+
+#ifndef ARDUINO
+// Only the simulator has a mouse. Never turn a click on an old frame into a print stop.
+static struct { int x, y, w, h; bool dialog; } backBounds;
+static void backTarget(int x, int y, int w, int h, bool dialog = false) {
+  backBounds = {x, y, w, h, dialog};
+}
+bool ui_back_hit(int x, int y) {
+  const auto& b = backBounds;
+  if (b.dialog ? confirm.target <= 0 : !hasBackButton()) return false;
+  return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
+#else
+static void backTarget(int, int, int, int, bool = false) {}
+#endif
 
 static void drawTopBar(Canvas& c) {
   const uint16_t OK_COL = hex(0x38D97A);
@@ -1848,6 +1922,8 @@ static void drawTopBar(Canvas& c) {
     char tt[64];
     int room = headerRight - 8;
     if (room > 16) {
+      if (screen == SC_WIFI && !scanOnPi && Canvas::textWidth(F_SM, title) > room)
+        title = S.lang ? "ESP32 · 2.4 GHz" : "ESP32 · 2,4 ГГц";
       fitText(F_SM, title, tt, sizeof tt, room);
       c.text(F_SM, 8, 18, tt, LIGHT);
     }
@@ -1855,7 +1931,7 @@ static void drawTopBar(Canvas& c) {
 }
 
 static void drawToast(Canvas& c) {
-  if (toast.v < 0.02f || !toastText[0]) return;
+  if (toast.v < 0.02f || !toastText[0] || confirm.target > 0) return;
   float a = clampf(toast.v, 0, 1);
   // In the top bar where the title is, never over the speed and the Raspberry chip (it hid them);
   // under the bar it covered the first row of a list instead.
@@ -1938,7 +2014,7 @@ static void editTarget(float& x, float& y, float& w, float& h) {
 static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active) {
   float e = active ? clampf(edit.v, 0, 1.15f) : 0;
   float listA = alpha * clampf(1 - e * 1.6f, 0, 1);
-  int clipB = (p.page == PG_MOTOR) ? L.H - 30 : L.H;
+  int clipB = listFooter(p) ? L.H - ROW_H : L.H;
   c.clip((int)LIST_X - 6, (int)LIST_CLIP, L.W, clipB);
   int skip = (p.page == PG_MAIN && !SHOW_MASCOT) ? 1 : 0;  // "Печать" is the card
   float listTop = LIST_TOP;
@@ -1948,7 +2024,6 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
     listTop = cy + ch + ROW_H * 0.5f + 8;
     c.clip((int)LIST_X - 6, (int)(cy + ch + 4), L.W, L.H);
   }
-  float py = listTop + p.pill.v - skip * ROW_H - p.scroll.v;
   if (p.page == PG_FILES && nFiles == 0) {  // loading / empty / no Pi
     bool loading = listing && now - listAskedT < 15;  // the Pi may be reading a big USB stick
     int x = (int)(LIST_X + 8 + dx);
@@ -1963,9 +2038,9 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       fitText(F_SM, T(S_NO_FILES2), l1, sizeof l1, (int)LIST_W - 16);
       c.text(F_SM, x, (int)(LIST_TOP + 51 * k), l1, DIM, alpha);
     }
-    c.noClip();
-    return;
+    listTop += 3 * ROW_H;  // leave the only row, Back, below the empty-state text
   }
+  float py = listTop + p.pill.v - skip * ROW_H - p.scroll.v;
   if (listA > 0.01f) {
     float stretch = clampf(fabsf(p.pill.vel) * 0.012f, 0, 5);
     float pillA = skip ? clampf(p.pill.v / ROW_H, 0, 1) : 1;  // melts into the card on the way up
@@ -2009,6 +2084,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         continue;
       }
       if (infoRow(it)) {  // System: a fact, a dim name and its value (as the old About screen)
+        if (ry - infoH() * 0.5f < LIST_CLIP) continue;
         char v[48], fv[48];
         itemValue(it, v, sizeof v);
         const char* nm = T(ITEM_NAME[it]);
@@ -2021,6 +2097,11 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         c.textRight(F_SM, rx, iy, fv, col, listA);
         c.fillRect(lx, (int)(ry + infoH() / 2.f - 1), rx - lx, 1, LINE, listA);
         continue;
+      }
+      if (active && it == I_BACK && ry >= LIST_CLIP && ry < clipB) {
+        int top = (int)fmx(LIST_CLIP, ry - ROW_H / 2);
+        int bottom = (int)fmn(clipB, ry + ROW_H / 2);
+        backTarget((int)(LIST_X + dx), top, (int)LIST_W, bottom - top);
       }
       uint16_t base = it == I_PRINT ? PINK : ROWTXT;
       if (it == I_POWEROFF || it == I_REBOOT) base = WARN;
@@ -2055,7 +2136,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
     }
     float view = VISIBLE * ROW_H, all = pageHt(p);
     if (all > view + 0.5f) {  // scroll indicator
-      float span = L.H - LIST_CLIP - 8;
+      float span = clipB - LIST_CLIP - 8;
       float frac = clampf(p.scroll.v / (all - view), 0, 1);
       float th = span * view / all;
       c.fillRoundRect(L.W - 3 + dx, LIST_CLIP + 4 + (span - th) * frac, 2, th, 1, FAINT, listA);
@@ -2086,10 +2167,25 @@ static void drawMenu(Canvas& c, float dx, float ca) {
 
 // Setup and fit use the same stationary focus. Only a value being edited is filled.
 static void drawChoice(Canvas& c, int x, int y, int w, int h, const char* label, bool selected, bool filled, float a) {
+  if (backFocused) selected = filled = false;
   if (filled) c.fillRoundRect(x, y, w, h, 9, ACT, a);
   else if (selected) c.strokeRoundRect(x, y, w, h, 9, 2, ACT, a);
   else c.fillRoundRect(x, y, w, h, 9, PANEL, a);
   c.textCentered(F_MD, x + w / 2, y + h / 2 + 6, label, filled ? DARK : LIGHT, a);
+}
+
+// On screens with a button row the last action is on the right, in dial order.
+static void drawBackAction(Canvas& c, int x, int y, int w, int h, float a, bool only = false) {
+  bool focused = backFocused || only;
+  c.fillRoundRect(x, y, w, h, 9, focused ? ACT : PANEL, a);
+  c.textCentered(F_MD, x + w / 2, y + h / 2 + 6, T(S_BACK), editing ? FAINT : focused ? DARK : LIGHT, a);
+  backTarget(x, y, w, h);
+}
+
+static void drawActions(Canvas& c, int x, int y, int w, int h, const char* label, bool selected, float a) {
+  const int backWidth = 100;
+  drawChoice(c, x, y, w - backWidth - 8, h, label, selected, selected, a);
+  drawBackAction(c, x + w - backWidth, y, backWidth, h, a);
 }
 
 static void drawSetup(Canvas& c, float dx, float a) {
@@ -2106,7 +2202,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
   for (int i = 0; i < suCount; ++i) {
     ItemId row = suRows[i];
     int y = 57 + i * pitch;
-    bool selected = i == suSel, active = selected && editing;
+    bool selected = !backFocused && i == suSel, active = selected && editing;
     if (active) c.fillRoundRect(x, y, w, 29, 8, ACT, a);
     else if (selected) c.strokeRoundRect(x, y, w, 29, 8, 2, ACT, a);
     const char* label = T(ITEM_NAME[row]);
@@ -2122,11 +2218,14 @@ static void drawSetup(Canvas& c, float dx, float a) {
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
     c.textRight(value, x + w - 9, y + 20, b, active ? DARK : (row == I_SU_RPM && over ? WARN : LIGHT), a);
   }
-  int by = L.H - 51, bw = 112;
+  const int by = L.H - 51, printWidth = 90, backWidth = 70;
+  const int buttons = printWidth + 6 + backWidth, room = w - buttons - 12;
   c.fillRect(x + 4, by - 6, w - 8, 1, LINE, a);
-  drawChoice(c, x + w - bw, by, bw, 43, T(S_ASK_BTN), suSel == suCount, suSel == suCount && !over, a);
+  drawChoice(c, x + w - buttons, by, printWidth, 43, T(S_ASK_BTN), suSel == suCount, suSel == suCount && !over, a);
+  drawBackAction(c, x + w - backWidth, by, backWidth, 43, a);
   snprintf(b, sizeof b, "%s %.1f %s", T(S_EXPOSED), (double)seconds, T(S_SEC));
-  const Font& font = Canvas::textWidth(F_MD, b) < w - bw - 8 ? F_MD : F_SM;
+  if (Canvas::textWidth(F_SM, b) > room) snprintf(b, sizeof b, "%.1f %s", (double)seconds, T(S_SEC));
+  const Font& font = Canvas::textWidth(F_MD, b) <= room ? F_MD : F_SM;
   c.text(font, x + 6, by + 17, b, LIGHT, a);
   uint16_t color = DIM;
   if (over) {
@@ -2136,7 +2235,7 @@ static void drawSetup(Canvas& c, float dx, float a) {
     snprintf(b, sizeof b, "%s", T(S_RESLICE));
     color = WARN;
   } else if (!f.cadOk && !speedFix) {
-    fitText(F_SM, T(S_W_CADENCE), b, sizeof b, w - bw - 8);
+    snprintf(b, sizeof b, "%s", T(S_W_CADENCE));
     color = WARN;
   } else if (target > 0) {
     float diff = (seconds / target - 1) * 100;
@@ -2146,7 +2245,9 @@ static void drawSetup(Canvas& c, float dx, float a) {
       if (fabsf(diff) > (f.tol > 0 ? f.tol : 5)) color = WARN;
     }
   } else snprintf(b, sizeof b, "%.2f %s", (double)rpm, T(S_RPM));
-  c.text(F_SM, x + 6, by + 37, b, color, a);
+  char summary[80];
+  fitText(F_SM, b, summary, sizeof summary, room);
+  c.text(F_SM, x + 6, by + 37, summary, color, a);
 }
 
 // A schematic of the projected target. No camera or runout sensor is assumed.
@@ -2154,11 +2255,12 @@ static void drawOptics(Canvas& c, float dx, float a) {
   const int x = (int)dx + 10, w = L.W - 20, cx = x + w / 2, cy = 91;
   if (!opticsReady) {
     c.textCentered(F_MD, cx, 123, T(S_WAIT_PI), DIM, a);
+    drawBackAction(c, x, 190, w, 41, a);
     return;
   }
   c.fillRoundRect(x, 34, w, 114, 8, PANEL, a);
   const char* note = "";
-  const char* action = T(S_P_FINISH);
+  const char* action = nullptr;
   char status[64];
   switch (opticsItem) {
     case I_P_FOCUS:
@@ -2205,7 +2307,8 @@ static void drawOptics(Canvas& c, float dx, float a) {
     default: return;
   }
   c.textCentered(F_MD, cx, 174, note, ROWTXT, a);
-  drawChoice(c, x, 190, w, 41, action, true, true, a);
+  if (action) drawActions(c, x, 190, w, 41, action, true, a);
+  else drawBackAction(c, x, 190, w, 41, a, true);
 }
 
 static void drawFit(Canvas& c, float dx, float a) {
@@ -2217,7 +2320,7 @@ static void drawFit(Canvas& c, float dx, float a) {
   c.fillRect(l, 41, r - l, 77, PINK, 0.1f * a);
   for (int y = 44; y < 116; y += 9) c.fillRect(mid, y, 1, 4, DIM, a);
   for (int i = 0; i < 2; ++i) {
-    bool selected = fit.sel == i;
+    bool selected = !backFocused && fit.sel == i;
     int pos = i == 0 ? l : r;
     int thick = selected ? 3 : 1;
     uint16_t col = selected ? PINK : LIGHT;
@@ -2227,7 +2330,8 @@ static void drawFit(Canvas& c, float dx, float a) {
     int bx = x + i * (half + 8);
     drawChoice(c, bx, 134, half, 39, T(i == 0 ? S_EDGE_L : S_EDGE_R), selected, selected && editing, a);
   }
-  drawChoice(c, x, 190, w, 41, fit.saving ? "…" : T(S_SAVE), fit.sel == 2, fit.sel == 2, a);
+  if (fit.saving) drawChoice(c, x, 190, w, 41, "…", true, true, a);
+  else drawActions(c, x, 190, w, 41, T(S_SAVE), fit.sel == 2, a);
 }
 
 // the silhouette centred on (cx, cy): one rectangle per run of set pixels in a row (cheap)
@@ -2388,6 +2492,7 @@ static void drawErr(Canvas& c, float dx, float ca) {
   int x = (int)(16 + dx), w = L.W - 32;
   c.text(F_LG, x, 62, T(S_ERR_TITLE), WARN, ca);
   wrapText(c, F_MD, x, 92, w, 21, errText, LIGHT, ca, 5);
+  drawBackAction(c, x, 190, w, 41, ca, true);
 }
 
 static void drawPassword(Canvas& c, int x, float a) {
@@ -2405,7 +2510,7 @@ static void drawPassword(Canvas& c, int x, float a) {
   if (m.length > visible) c.text(F_SM, x + 74, 73, "…", DIM, a);
   for (int i = 0; i < n; ++i) {
     int kx = x + 2 + i % 10 * 30, ky = 84 + i / 10 * 27;
-    bool sel = i == m.key;
+    bool sel = !backFocused && i == m.key;
     uint16_t ink = sel ? DARK : LIGHT;
     c.fillRoundRect(kx, ky, 27, 24, 5, sel ? ACT : PANEL, a);
     if (chars[i] != ' ') {
@@ -2417,11 +2522,13 @@ static void drawPassword(Canvas& c, int x, float a) {
       c.fillRect(kx + 19, ky + 12, 2, 4, ink, a);
     }
   }
-  int widths[] = {46, 46, 75, 120};
+  int widths[] = {37, 37, 65, 92, 54};
   const char* labels[] = {m.upper && !m.symbols ? "abc" : "ABC", m.symbols ? "123" : "#+=",
-                          T(S_ERASE), T(S_JOIN)};
-  for (int i = 0, bx = x + 2; i < 4; bx += widths[i++] + 4) {
-    bool sel = m.key == n + i, enabled = i != 3 || m.valid();
+                          T(S_ERASE), T(S_JOIN), T(S_BACK)};
+  for (int i = 0, bx = x + 2; i < 5; bx += widths[i++] + 4) {
+    bool sel = backFocused ? i == 4 : i < 4 && m.key == n + i;
+    bool enabled = i != 3 || m.valid();
+    if (i == 4) backTarget(bx, 197, widths[i], 35);
     c.fillRoundRect(bx, 197, widths[i], 35, 7, sel && enabled ? ACT : PANEL, a);
     if (sel && !enabled) c.strokeRoundRect(bx, 197, widths[i], 35, 7, 2, ACT, a);
     c.textCentered(F_SM, bx + widths[i] / 2, 219, labels[i],
@@ -2436,14 +2543,21 @@ static void drawWifi(Canvas& c, float dx, float a) {
   if (m.stage == WifiMenu::PASSWORD) {
     drawPassword(c, x, a);
   } else if (m.stage == WifiMenu::NETWORKS && m.count) {
-    int first = m.selected < 6 ? 0 : m.selected - 5;
-    for (int i = first; i <= m.count && i < first + 6; ++i) {
+    int total = m.count + 2;  // networks, Refresh, Back
+    int selected = backFocused ? total - 1 : m.selected;
+    int first = selected < 6 ? 0 : selected - 5;
+    for (int i = first; i < total && i < first + 6; ++i) {
       int y = 31 + (i - first) * 34;
-      bool sel = i == m.selected;
+      bool sel = i == selected;
       uint16_t color = sel ? DARK : LIGHT;
       if (sel) c.fillRoundRect(x, y, w, 31, 8, ACT, a);
-      if (i == m.count) {
-        c.text(F_MD, x + 10, y + 21, T(S_RESCAN), color, a);
+      if (i >= m.count) {
+        bool back = i == total - 1;
+        c.text(F_MD, x + 10, y + 21, T(back ? S_BACK : S_RESCAN), color, a);
+        if (back) {
+          c.textRight(F_SM, x + w - 10, y + 20, "←", sel ? DARK : DIM, a);
+          backTarget(x, y, w, 31);
+        }
         continue;
       }
       const auto& ap = m.networks[i];
@@ -2457,31 +2571,33 @@ static void drawWifi(Canvas& c, float dx, float a) {
       c.text(F_MD, x + 38, y + 21, name, color, a);
       c.textRight(F_SM, x + w - 10, y + 20, status, sel ? DARK : (ap.active ? PINK : DIM), a);
     }
-    if (m.count >= 6) {
-      int h = 202 * 6 / (m.count + 1);
-      c.fillRoundRect(x + w + 3, 31 + first * 202 / (m.count + 1), 2, h, 1, FAINT, a);
+    if (total > 6) {
+      int h = 202 * 6 / total;
+      c.fillRoundRect(x + w + 3, 31 + first * 202 / total, 2, h, 1, FAINT, a);
     }
   } else if (m.stage == WifiMenu::OPEN_NETWORK || m.stage == WifiMenu::JOINING) {
     fitText(F_MD, m.networks[m.selected].name, name, sizeof name, w - 12);
     c.textCentered(F_MD, x + w / 2, 94, name, LIGHT, a);
     c.textCentered(F_SM, x + w / 2, 122, T(m.stage == WifiMenu::JOINING ? S_JOINING : S_OPEN_NET), DIM, a);
-    if (m.stage == WifiMenu::OPEN_NETWORK) drawChoice(c, x, 182, w, 43, T(S_JOIN), true, true, a);
+    if (m.stage == WifiMenu::OPEN_NETWORK) drawActions(c, x, 182, w, 43, T(S_JOIN), true, a);
   } else {
     Str text = m.stage == WifiMenu::FAILED ? wifiError : (m.stage == WifiMenu::SCANNING ? S_SCAN : S_NO_NET);
     c.textCentered(F_MD, x + w / 2, 115, T(text), LIGHT, a);
-    if (m.stage != WifiMenu::SCANNING) drawChoice(c, x, 182, w, 43, T(S_RESCAN), true, true, a);
+    if (m.stage == WifiMenu::SCANNING) drawBackAction(c, x, 182, w, 43, a);
+    else drawActions(c, x, 182, w, 43, T(S_RESCAN), true, a);
   }
 }
 
 static void drawConnect(Canvas& c, float dx, float ca) {
   char b[64], fb[64];
+  const int left = 10 + (int)dx;
   if (H.scanWifi && piOk()) {
-    int w = (L.W - 28) / 2;
-    drawChoice(c, 10 + (int)dx, 183, w, 45, "Wi-Fi ESP32", !selectedPi, !selectedPi, ca);
-    drawChoice(c, 18 + w + (int)dx, 183, w, 45, "Wi-Fi Pi", selectedPi, selectedPi, ca);
+    drawChoice(c, left, 183, 120, 45, "Wi-Fi ESP32", !selectedPi, !selectedPi, ca);
+    drawChoice(c, left + 126, 183, 92, 45, "Wi-Fi Pi", selectedPi, selectedPi, ca);
+    drawBackAction(c, left + 224, 183, 76, 45, ca);
   } else if (piOk() || H.scanWifi) {
-    drawChoice(c, 10 + (int)dx, 183, L.W - 20, 45, H.scanWifi ? "Wi-Fi ESP32" : T(S_WIFI), true, true, ca);
-  }
+    drawActions(c, left, 183, L.W - 20, 45, H.scanWifi ? "Wi-Fi ESP32" : T(S_WIFI), true, ca);
+  } else drawBackAction(c, left, 183, L.W - 20, 45, ca, true);
   if (!qrOk) {
     if (espIp[0]) {
       fitText(F_MD, espSsid, fb, sizeof fb, L.W - 24);
@@ -2528,7 +2644,7 @@ static void drawConfirm(Canvas& c) {
   float a = clampf(confirm.v, 0, 1);
   if (a < 0.01f) return;
   c.fillRect(0, 0, L.W, L.H, BG, 0.75f * a);
-  float w = fminf(230.f, L.W - 16.f), h = 92, x = L.W / 2.f - w / 2, y = L.H / 2.f - h / 2 + (1 - a) * 14;
+  float w = fminf(230.f, L.W - 16.f), h = 116, x = L.W / 2.f - w / 2, y = L.H / 2.f - h / 2 + (1 - a) * 14;
   c.fillRoundRect(x, y, w, h, 16, PANEL, a);
   c.strokeRoundRect(x, y, w, h, 16, 1.2f, HOT, a);
   char ct[48];
@@ -2538,9 +2654,14 @@ static void drawConfirm(Canvas& c) {
   c.textCentered(F_SM, L.W / 2, (int)y + 26, ct, DIM, a);
   if (confirmItem == I_SHARE) c.textCentered(F_MD, L.W / 2, (int)y + 56, T(S_SHARE_ASK), PINK, a);
   else c.textCentered(F_LG, L.W / 2, (int)y + 56, T(S_SURE), PINK, a);
-  char hb[48];
-  fitText(F_SM, HT(S_SURE_HINT), hb, sizeof hb, (int)w - 16);
-  c.textCentered(F_SM, L.W / 2, (int)y + 78, hb, LIGHT, a * 0.7f);
+  int bw = (int)w / 2 - 16;
+  for (int i = 0; i < 2; ++i) {
+    int bx = (int)x + 12 + i * (bw + 8);
+    bool focused = (i == 0) == backFocused;
+    c.fillRoundRect(bx, y + 71, bw, 33, 8, focused ? ACT : LINE, a);
+    if (i == 0 && confirm.target > 0) backTarget(bx, (int)y + 71, bw, 33, true);
+    c.textCentered(F_MD, bx + bw / 2, (int)y + 93, i == 0 ? T(S_BACK) : "OK", focused ? DARK : LIGHT, a);
+  }
 }
 
 // while the Raspberry writes a new firmware the board stops answering: say so, big
@@ -2687,6 +2808,7 @@ static void think(float dt, bool visible, float s) {
 // ================================================================ frame
 int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush)(int)) {
   if (c.W != L.W || c.H != L.H) layout(c.W, c.H);
+  backTarget(0, 0, 0, 0);  // a scroll or transition can move Back off screen
   now = ((nowMs - bootMs) + subMs) / 1000.f;
   float dt = clampf(now - last, 0.001f, 0.07f);
   last = now;
@@ -2714,6 +2836,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if ((fitRequested >= 0 && now - fitRequested > 4) ||
       (screen == SC_FIT && (!piOk() || (fit.saving && now - fit.sent > 4)))) {
     fitRequested = -1;
+    backFocused = false;
     H.send("EV FIT CANCEL");
     if (screen == SC_FIT) go(SC_MENU);
     say(T(S_FIT_ERROR), 3);
@@ -2756,10 +2879,11 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   LIST_TOP = L.ltop[0] + (L.ltop[1] - L.ltop[0]) * w;
   LIST_CLIP = L.lclip[0] + (L.lclip[1] - L.lclip[0]) * w;
   VISIBLE = w > 0.5f ? L.vis[1] : L.vis[0];
-  if (screen == SC_MENU && pv.page == PG_MOTOR && VISIBLE > 1) VISIBLE--;
+  if (screen == SC_MENU && listFooter(pv) && VISIBLE > 1) VISIBLE--;
 
-  float top = rowPos(pv, pv.sel);
-  float edge = rowEdge(pv, pv.sel), selH = rowHt(pv, pv.sel);
+  int selected = fitRequested >= 0 && backFocused ? pageCount(pv) - 1 : pv.sel;
+  float top = rowPos(pv, selected);
+  float edge = rowEdge(pv, selected), selH = rowHt(pv, selected);
   if (pv.page == PG_MAIN && !SHOW_MASCOT) edge = fmx(edge - ROW_H, 0);  // rows under the card
   {  // the list starts to move one row before the selection reaches the edge: no sudden jumps
     float view = VISIBLE * ROW_H, all = pageHt(pv);
@@ -2773,6 +2897,9 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   pv.pill.target = top;
   pv.pill.step(dt, 300, 27);  // softer spring: a little overshoot, no snapping
   pv.scroll.step(dt, 10);
+  // Resolve subpixel rounding at rest so stepping and wrapping draw identical rows.
+  if (fabsf(pv.pill.v - top) < 0.01f && fabsf(pv.pill.vel) < 0.1f) pv.pill.snap(top);
+  if (fabsf(pv.scroll.v - pv.scroll.target) < 0.01f) pv.scroll.v = pv.scroll.target;
   nav.step(dt, 8);
   edit.step(dt, 260, 24);
   bump.step(dt, 500, 34);
