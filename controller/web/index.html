@@ -164,7 +164,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 :root{--field:var(--surface-alt);--line:var(--border);--rule:var(--border-soft);--soft:var(--muted);
   --pink:var(--accent);--tint:var(--accent-soft);--ok:#79D7B5;--err:#FFA2A6;--danger:#45252B;
   --pad:clamp(18px,2.1vw,36px);--head:64px;--rail:clamp(316px,30.5vw,420px)}
-:root[data-theme=light]{--ok:#13694D;--err:#AE2534;--danger:#FFE4E5}
+:root[data-theme=light]{--ok:#13694D;--err:#AE2534;--danger:#FFE4E5;--pink:var(--accent-pressed);--warn:#975300}
 *{box-sizing:border-box}
 [hidden],.empty-on-load:empty,.wifi p:empty,.fit-msg:empty,#heroBtns:empty,#meta:empty,#notice:empty,#setupLabel:empty{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
@@ -191,8 +191,8 @@ button.danger{color:var(--err);background:var(--danger);min-height:48px;border-r
 button.danger:hover:not(:disabled){background:var(--err);color:var(--bg)}
 input,select{min-height:40px;background:var(--input);border-color:var(--line);padding:8px 11px;font-size:14px;accent-color:var(--pink)}
 input[aria-invalid=true]{border-color:var(--err)}
-input[type=number]{text-align:right;width:115px;font-variant-numeric:tabular-nums}
-input[type=number]:user-invalid{color:var(--err);border-color:var(--err)}
+input.numeric{text-align:right;width:115px;font-variant-numeric:tabular-nums}
+input.numeric:user-invalid{color:var(--err);border-color:var(--err)}
 input::placeholder{font-size:14px;color:var(--muted);opacity:1}
 input[type=range]{width:100%;margin:1px 0 6px;min-height:30px;padding:0;cursor:pointer;display:block}
 input[type=range]:disabled{cursor:default}
@@ -258,7 +258,8 @@ header{height:var(--head);border-bottom:1px solid var(--line);display:grid;grid-
 .recent b{font-size:15px;overflow-wrap:anywhere}
 .recent small{font-size:12px;color:var(--muted);margin-top:5px;font-weight:450}
 .recent img{width:54px;height:54px;object-fit:contain;flex:none;border-radius:var(--radius-sm)}
-.recent .icon{color:var(--pink);margin-left:auto}
+.recent .icon{color:var(--muted);margin-left:auto}
+.recent button:hover .icon{color:var(--pink)}
 .hero.active h1{font-size:21px}
 #progress{margin-top:18px}
 .metric-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
@@ -271,7 +272,7 @@ header{height:var(--head);border-bottom:1px solid var(--line);display:grid;grid-
 #track i{background:linear-gradient(to right,var(--accent) calc(100% - 24px),color-mix(in srgb,var(--accent),var(--text) 55%))}
 [data-theme=light] #track i{background:linear-gradient(to right,var(--accent) calc(100% - 24px),var(--accent-pressed))}
 .hero.active #heroBtns button{width:100%}
-.hero footer{position:sticky;top:calc(100dvh - 40px);padding:12px 0;border-top:1px solid var(--card-border);font-size:11px}
+.hero footer{display:flex;gap:12px;flex-wrap:wrap;position:sticky;top:calc(100dvh - 40px);padding:12px 0;border-top:1px solid var(--card-border);font-size:11px}
 .seg,.stepper{padding:4px;gap:4px;background:var(--well);border-radius:var(--radius)}
 .seg button,.stepper button{background:transparent;font-size:13px;color:var(--muted);font-weight:500;min-height:34px;padding:0 12px;border-radius:var(--radius-sm)}
 .seg button[aria-pressed=true],.seg button:hover:not(:disabled){background:var(--raised);color:var(--text)}
@@ -280,7 +281,7 @@ header{height:var(--head);border-bottom:1px solid var(--line);display:grid;grid-
 .stepper button{padding:0;width:32px;flex:none;background:var(--raised);min-height:32px;font-size:16px;font-weight:600;color:var(--text);user-select:none;touch-action:none}
 .stepper button:hover:not(:disabled){color:var(--pink);background:var(--seg-on)}
 .stepper:focus-within{outline:1px solid var(--pink)}
-.field .stepper input[type=number]{width:0;flex:1;min-width:0;background:none;text-align:center;padding:0;min-height:32px;appearance:textfield;border:0}
+.field .stepper input.numeric{width:0;flex:1;min-width:0;background:none;text-align:center;padding:0;min-height:32px;appearance:textfield;border:0}
 .stepper input::-webkit-inner-spin-button,.stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .stepper input:focus{outline:none}
 /* File browser and print log */
@@ -297,16 +298,17 @@ header{height:var(--head);border-bottom:1px solid var(--line);display:grid;grid-
 .bar{margin-top:7px;height:4px;background:var(--line);border-radius:4px;overflow:hidden}
 .bar i{display:block;width:0;height:100%;background:var(--pink)}
 .file-head,.file-main{display:grid;grid-template-columns: minmax(0,1fr) 12% 14% 12% 32px;align-items:center;column-gap:12px}
-.file-head{color:var(--muted);font-size:13px;border-bottom:1px solid var(--line);padding:4px 52px 10px 6px}
-.file-head span:last-child{grid-column:4/6}
+.file-head{color:var(--muted);font-size:13px;border-bottom:1px solid var(--line);padding:4px 56px 10px 7px}
+.file-head span:not(:first-child),.file-main .metric,.file-main .size{text-align:right;font-variant-numeric:tabular-nums}
 .file{border-bottom:1px solid var(--rule);position:relative;padding-right:3px;gap:6px}
 .file-main{width:100%;min-width:0;background:transparent;color:var(--soft);font-weight:450;text-align:left;padding:15px 6px;border-radius:8px;line-height:1.35;font-size:14px;flex:1}
 .file-main:disabled{opacity:1}
 .file-main .next{color:var(--muted);justify-self:center}
-.file-main:hover:not(:disabled),.logrow:hover{background:var(--surface)}
+.file-main:is(:hover,:focus-visible):not(:disabled),.logrow:hover{background:var(--surface)}
+.file-main:is(:hover,:focus-visible):not(:disabled){color:var(--text)}
 .file-main:hover:not(:disabled) .next{color:var(--pink)}
 .file-main:disabled .next{visibility:hidden}
-button.remove{padding:0;width:40px;height:42px}
+button.remove{padding:0;width:40px;flex-shrink:0;height:42px}
 button.remove:hover:not(:disabled){background:var(--danger);color:var(--err)}
 .remove .icon{width:18px;height:18px}
 .item{display:flex;gap:15px;align-items:center;min-width:0}
@@ -320,7 +322,12 @@ img[data-thumb]:not([src]){visibility:hidden}
 .d,.e,.w{display:block;font-size:13px;font-weight:400;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
 .e,#wifiError{color:var(--err)}
 .w,.fit-msg{color:var(--warn)}
-.badge{color:var(--pink);font-weight:600;margin-right:8px;font-size:13px}
+.badge{color:var(--pink);font-weight:600;font-size:13px}
+/* Let independent values wrap between units, never at punctuation. */
+.facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 13px}
+.facts>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.facts.compact{column-gap:10px}
+.recent small.facts{display:flex}
 .mobile-data{display:none}
 .empty{padding:55px 20px;text-align:center;border:1px dashed var(--line);border-radius:10px}
 .empty b{display:block;color:var(--text);font-size:18px;margin-bottom:6px}
@@ -349,7 +356,7 @@ img[data-thumb]:not([src]){visibility:hidden}
 .field label{color:var(--soft);min-width:0;overflow-wrap:anywhere}
 .field select,.txt{width:46%;font-size:15px}
 .field input{flex-shrink:0}
-.prof input[type=number]{width:32%;min-width:104px}
+.prof input.numeric{width:32%;min-width:104px}
 .prof .field{font-size:14px}
 .prof #pSave{min-width:140px}
 #onlineBoard{margin-top:22px;border-top:1px solid var(--rule);padding-top:17px}
@@ -380,7 +387,7 @@ img[data-thumb]:not([src]){visibility:hidden}
 #wiring .dial{color:var(--ok)}
 #wiring .aux{color:var(--muted)}
 @media(max-width:415px){#pinout b{min-width:43px;font-size:12px}#pinout li{gap:3px}#pinout small{width:20px}.pboard{width:129px}}
-#profId{overflow-wrap:anywhere}
+#profId{overflow-wrap:anywhere;display:flex;gap:12px;flex-wrap:wrap}
 #conflict{margin-top:12px;padding:14px;background:var(--card);border-left:3px solid var(--warn);border-radius:var(--radius)}
 #conflictValues{white-space:pre-line;overflow-wrap:anywhere;font-size:13px;margin-top:8px;color:var(--muted)}
 #conflict button{padding-inline:10px;font-size:13px}
@@ -429,7 +436,7 @@ body:has(.sheet.open){overflow:hidden}
 .box{width:min(526px,100%);max-height:calc(100vh - 28px);background:var(--surface);padding:24px 24px 0;border-radius:17px;border:1px solid var(--line);max-height:calc(100dvh - 28px);overflow-y:auto;overscroll-behavior:contain}
 .box .item{margin-bottom:14px}
 #shFrames{margin:4px 0 -4px;display:inline-flex;color:var(--pink);background:none;border:0;padding:0;gap:7px;min-height:34px;font-size:14px}
-#shFrames:after{content:"";width:6px;height:6px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg)}
+#shFrames:hover:not(:disabled){color:var(--text);background:var(--field)}
 #film .viewer{position:relative;display:grid;place-items:center;aspect-ratio:8/5;width:100%;overflow:hidden;border-radius:10px;background:black;color:#e3dee4}
 #frameCanvas{width:100%;display:block}
 #edgeGuide{border-inline:1px dashed #ffa0c2;position:absolute;inset-block:4px;pointer-events:none}
@@ -486,6 +493,7 @@ body:has(.sheet.open){overflow:hidden}
  .box .item>div{max-width:100%}
  #sheetFields{padding:21px 22px 0}
  .panel-title{margin-bottom:14px}
+ .box:not(:has(#film:not([hidden]))) .item .facts{justify-content:center}
  .box:not(:has(#film:not([hidden]))) #shFrames{margin:12px 0 0;padding:0 12px;min-height:42px;border:1px solid var(--line)}
 }
 @media(min-width:861px) and (max-width:1200px){
@@ -511,7 +519,7 @@ body:has(.sheet.open){overflow:hidden}
  button.remove{width:36px}
  .n{font-size:15px}.pic{height:54px;width:54px}
  .d,.e,.w{font-size:13px;line-height:1.32}
- .mobile-data{display:block;color:var(--muted);margin-top:3px;font-size:13px}
+ .mobile-data{display:flex;color:var(--muted);margin-top:3px;font-size:13px}
  .logrow{grid-template-columns:minmax(0,1fr) 131px;gap:6px;padding:15px 0}
  .logrow .settings{grid-column:1/-1;grid-row:2;font-size:13px}
  .logrow .result{grid-column:2;grid-row:1;text-align:right}
@@ -563,7 +571,7 @@ body:has(.sheet.open){overflow:hidden}
  .recent button{background:none;color:var(--pink);border:0;gap:6px;width:auto;min-width:0;padding:0 2px;min-height:34px}
  .recent button span{min-width:0}
  .recent b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
- .recent small,.recent img,.panel-title{display:none}
+ .recent small.facts,.recent img,.panel-title{display:none}
  .cards{grid-template-columns:1fr;gap:26px}
  .work.cards .card{max-width:580px;width:100%;margin-inline:auto}
  .file-head,.file-main{grid-template-columns:minmax(0,1fr) 86px 106px 26px;gap:8px}
@@ -741,7 +749,7 @@ body:has(.sheet.open){overflow:hidden}
     </section>
     <section id="library" class="work">
       <div class="toolbar">
-        <label class="search"><i data-icon="search"></i><input id="query" type="search" data-ph="find" data-label="find" autocomplete="off"></label>
+        <label class="search"><i data-icon="search"></i><input id="query" type="search" maxlength="255" data-ph="find" data-label="find" autocomplete="off"></label>
         <div class="seg" id="source" role="group" data-label="source">
           <button data-src="" aria-pressed="true" data-i="all"></button>
           <button data-src="lib" aria-pressed="false" data-i="internal"></button>
@@ -805,7 +813,7 @@ body:has(.sheet.open){overflow:hidden}
         <h2 data-i="projection"></h2>
         <div class="field"><label id="expLabel" for="expN" data-i="factor">Экспозиция от расчёта, %</label><input type="number" id="expN" min="30" max="300" step="0.01" value="100" required disabled></div>
         <input type="range" id="expRange" aria-labelledby="expLabel" min="30" max="300" step="1" value="100" disabled>
-        <div class="field"><label for="warmN" data-i="warmup">Прогрев проектора, мин</label><input type="number" id="warmN" min="0" max="60" step="1" value="5"></div>
+        <div class="field"><label for="warmN" data-i="warmup">Прогрев проектора, мин</label><input type="number" id="warmN" min="0" max="60" step="1" value="5" required></div>
       </section>
     </section>
     <section class="cards work" id="settings" hidden>
@@ -834,7 +842,7 @@ body:has(.sheet.open){overflow:hidden}
         <div><span id="rpmNow">0.00</span> <span class="meta" data-i="rpm"></span></div>
         <div class="field"><span data-i="pGear"></span><output id="pGear">—</output></div>
         <div class="field"><label for="rpmSet" data-i="speed"></label><input type="number" id="rpmSet" min="1" max="30" step="0.01" value="4.00" required></div>
-        <div class="row"><button id="mOn" data-i="spin"></button><button class="ghost" id="mOff" data-i="stop"></button></div>
+        <div class="row"><button class="ghost" id="mOn" data-i="spin"></button><button class="ghost" id="mOff" data-i="stop"></button></div>
       </section>
       <div id="onlineBoard">
         <details id="wiring" class="card">
@@ -854,7 +862,7 @@ body:has(.sheet.open){overflow:hidden}
   <div class="box">
     <div class="item">
       <img id="shPv" alt="" hidden>
-      <div><h2 id="shName"></h2><div class="meta" id="shMeta"></div><div class="plan" id="shPlan"></div>
+      <div><h2 id="shName"></h2><div class="meta facts compact" id="shMeta"></div><div class="plan facts compact" id="shPlan"></div>
         <button id="shFrames" data-i="showFrames" hidden></button>
       </div>
     </div>
@@ -983,6 +991,7 @@ const I18N = {
     "rpm": "об/мин",
     "speed": "Скорость, об/мин",
     "spin": "Крутить",
+    "setSpeed": "Изменить скорость",
     "stop": "Стоп",
     "fitStart": "Подогнать под колбу",
     "fitActive": "Подгонка под колбу",
@@ -1027,6 +1036,10 @@ const I18N = {
     "frameError": "Не удалось получить кадр",
     "planFailed": "Не удалось рассчитать засветку",
     "invalid": "Проверь значения",
+    "number": "Введи число",
+    "range": "Допустимый диапазон",
+    "increment": "Шаг",
+    "contrastMin": "Укажи 0 или число от 1 до 10 000 000",
     "calculating": "Рассчитываю засветку…",
     "seconds": "с",
     "resinFactor": "Множитель смолы",
@@ -1230,6 +1243,7 @@ const I18N = {
     "rpm": "rpm",
     "speed": "Speed, rpm",
     "spin": "Spin",
+    "setSpeed": "Set speed",
     "stop": "Stop",
     "fitStart": "Fit to vial",
     "fitActive": "Fitting to vial",
@@ -1274,6 +1288,10 @@ const I18N = {
     "frameError": "Frame unavailable",
     "planFailed": "Could not calculate exposure",
     "invalid": "Check the values",
+    "number": "Enter a number",
+    "range": "Allowed range",
+    "increment": "Step",
+    "contrastMin": "Use 0 or a value from 1 to 10,000,000",
     "calculating": "Calculating exposure…",
     "seconds": "s",
     "resinFactor": "Resin multiplier",
@@ -1413,6 +1431,9 @@ const $=id=>document.getElementById(id);
 $("brandMark").src=$("brandIcon").href;
 const t=k=>I18N[lang][k] || k;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const facts=(...values)=>values.filter(v=>v!==null && v!==undefined && v!==false && v!=="")
+  .map(v=>`<span>${esc(v)}</span>`).join(" ");
+const dateLabel=v=>String(v||"").replace(/^(\d{4})-(\d\d)-(\d\d)/,lang==="ru"?"$3.$2.$1":"$1-$2-$3");
 const fixed=(n,k=2)=>Number(n).toLocaleString(lang,{maximumFractionDigits:k});
 const percent=n=>Math.round(10000*n)/100;
 const sec=n=>fixed(n)+" "+t("seconds");
@@ -1432,7 +1453,7 @@ const icons={
   settings:"M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3M16 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM10 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM18 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
   upload:"M12 16V3M7 8l5-5 5 5M4 15v5h16v-5",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6",
-  next:"m9 6 6 6-6 6",arrow:"M4 12h16m-6-6 6 6-6 6",
+  next:"m9 6 6 6-6 6",
   trash:"M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7",
   cube:"m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10M7.5 4.5l9 5",
   video:"M3 5h18v14H3Zm7 4 5 3-5 3Z"
@@ -1442,6 +1463,58 @@ document.querySelectorAll("[data-icon]").forEach(el=>el.outerHTML=icon(el.datase
 let S=null, FILES=[], filesReady=false, sel=null, tab="library";
 function setText(el,txt){if(el.textContent!==txt) el.textContent=txt;}
 function setHTML(el,txt){if(el._markup!==txt) {el.innerHTML=txt;el._markup=txt;}}
+// A native number input can silently discard the comma ("2,1" becomes
+// "21"). Capture the original text, then validate with a native number
+// field before reading it. Keep the same min, max and step in both languages.
+const numericFields=new Map();
+const localNumber=v=>lang==="ru"?String(v).replace(".",","):String(v).replace(",",".");
+function numberOf(el){
+  const check=numericFields.get(el);
+  const raw=el.value.trim().replace(",",".");
+  check.value=raw;
+  const n=check.valueAsNumber, valid=check.validity;
+  let error="";
+  if((raw && !Number.isFinite(n)) || valid.valueMissing) error=t("number");
+  else if(el.id==="pContrast" && n>0 && n<1) error=t("contrastMin");
+  else if(valid.rangeOverflow || valid.rangeUnderflow) error=t("range")+" "+localNumber(check.min)+"–"+localNumber(check.max);
+  else if(valid.stepMismatch) error=t("increment")+" "+localNumber(check.step);
+  el.setCustomValidity(error);
+  el.setAttribute("aria-invalid",!!error);
+  if(Number.isFinite(n)) el.setAttribute("aria-valuenow",n);else el.removeAttribute("aria-valuenow");
+  return n;
+}
+function setNumber(el,value){
+  const next=localNumber(value);
+  if(el.value!==next) el.value=next;
+  numberOf(el);
+}
+for(const el of document.querySelectorAll('input[type="number"]')){
+  const check=el.cloneNode();
+  check.disabled=false;
+  numericFields.set(el,check);
+  el.type="text";el.inputMode=el.step==="1"?"numeric":"decimal";
+  el.classList.add("numeric");
+  el.setAttribute("role","spinbutton");
+  el.setAttribute("aria-valuemin",el.min);
+  el.setAttribute("aria-valuemax",el.max);
+  el.addEventListener("input",e=>{
+    if(!e.isComposing && el.value!==localNumber(el.value)){
+      const a=el.selectionStart,b=el.selectionEnd;
+      el.value=localNumber(el.value);
+      el.setSelectionRange(a,b);
+    }
+    numberOf(el);
+  });
+  el.addEventListener("keydown",e=>{
+    if(e.key==="Enter" && !e.isComposing){e.preventDefault();el.blur();}
+    if((e.key==="ArrowUp" || e.key==="ArrowDown") && !el.closest(".stepper")){
+      e.preventDefault();
+      const n=numberOf(el);
+      setNumber(el,Math.max(+el.min,Math.min(+el.max,(Number.isFinite(n)?n:0)+(e.key==="ArrowUp"?1:-1))));
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+  });
+}
 // Same − / editable number / + as SpinSlicer's Stepper. Preserve the
 // input's native precision and validations independently of the jog step.
 const steppers=[];
@@ -1453,12 +1526,12 @@ function installStepper(id,step){
   box.append(dec,field,inc);
   const update=dir=>{
     if(field.disabled || !field.offsetWidth) return;
-    const value=field.valueAsNumber;
+    const value=numberOf(field);
     if(!Number.isFinite(value)){field.focus();return;}
     const next=Math.max(field.min===""?-Infinity:+field.min,
       Math.min(field.max===""?Infinity:+field.max,Number((value+dir*step).toFixed(6))));
     if(value===next) return;
-    field.value=next;
+    setNumber(field,next);
     field.dispatchEvent(new Event("input",{bubbles:true}));
     if(field.onchange) field.dispatchEvent(new Event("change",{bubbles:true}));
   };
@@ -1508,6 +1581,7 @@ function applyLang(){
   document.querySelectorAll("[data-label]").forEach(e=>e.setAttribute("aria-label",t(e.dataset.label)));
   $("lang").textContent=lang==="ru"?"EN":"RU";
   $("lang").setAttribute("aria-label",lang==="ru"?"English":"Русский");
+  for(const field of numericFields.keys()) setNumber(field,field.value);
   labelSteppers();
   refreshPlaceholder();
   applyTheme();
@@ -1673,7 +1747,7 @@ function render(){
     context=t("calibration");
     title=S.optics?t(S.optics):t(S.fit==="screen"?"fitScreen":"fitActive");
     if(S.optics) btns=stop;
-    else if(tab!=="projector") btns=`<button class="rose" data-act="fit">${t("projector")} ${icon("arrow")}</button>`;
+    else if(tab!=="projector") btns=`<button class="rose" data-act="fit">${t("projector")}</button>`;
   } else if(waiting){
     context=t("waiting");
     title=request.name;
@@ -1694,13 +1768,13 @@ function render(){
       }
     }
     if(!notice) notice=issue || (S.warmup_left_s>0?t("warmLeft")+" "+fmtT(S.warmup_left_s):"");
-    if(last && !btns && !issue && !projectorBusy()){
+    if(last && !btns && !issue && !projectorBusy() && (incoming || tab==="library" || tab==="log")){
       const label=t(incoming?"incoming":st==="done"?"last":"printLast");
       const detail=[last.resin?.name,last.suggested?.time_s?fmtT(last.suggested.time_s):"",fixed(last.suggested?.rpm||last.rpm)+" "+t("rpm")];
       btns=`<div class="recent"><span>${label}</span>
         <button data-act="prepare" data-id="${esc(encodeURIComponent(last.id))}" title="${esc(last.name)}">
           ${last.preview?'<img alt="" '+thumbAttr(last)+' onerror="this.hidden=true">':""}
-          <span><b>${esc(last.name)}</b><small>${esc(detail.filter(Boolean).join(" · "))}</small></span>${icon("arrow")}
+          <span><b>${esc(last.name)}</b><small class="facts compact">${facts(...detail)}</small></span>${icon("next")}
         </button></div>`;
     }
   }
@@ -1713,18 +1787,18 @@ function render(){
     $("files")._locked=fileLock;
     document.querySelectorAll("#files button[data-id]").forEach(b=>b.disabled=fileLock||!!b.dataset.bad);
   }
+  setText($("mOn"),t(manualSpin()?"setSpeed":"spin"));
   $("mOn").disabled=locked||!S.esp||!$("rpmSet").validity.valid;
-  $("mOff").disabled=locked||!S.esp;
-  for(const c of document.querySelectorAll("#rpmSet,#warmN,.prof input,.prof select,#pSave")){
+  $("mOff").disabled=locked||!S.esp||!manualSpin();
+  for(const c of document.querySelectorAll("#rpmSet,.prof input,.prof select,#pSave")){
     c.disabled=locked || (c.closest(".prof") && (!PROF || savingProfile || manualSpin()));
   }
   profileNotice();
   if($("sheet").classList.contains("open")) updatePrintButton();
   drawFit();
   if(tab==="log") renderHist();
-  if(document.activeElement!==$("warmN") && !savingWarm) $("warmN").value=settings.warmup_min;
   drawExposure();
-  setText($("foot"),"Raspberry Pi "+(S.version||"")+(S.esp_version?" · ESP32 "+S.esp_version:""));
+  setHTML($("foot"),facts("Raspberry Pi "+(S.version||""), S.esp_version&&"ESP32 "+S.esp_version));
 }
 $("heroBtns").onclick=async e=>{
   const b=e.target.closest("[data-act]");
@@ -1769,8 +1843,8 @@ function renderFiles(){
   }
   box.innerHTML=subset.slice(0,fileCount).map(f=>{
     const n=encodeURIComponent(f.id), usb=f.source==="usb", valid=f.rpm&&!f.error;
-    const details=[f.resin?.name,f.frames&&f.frames+" "+t("frames")].filter(Boolean).map(esc).join(" · ");
-    const desc=details+(f.width?'<span class="resolution">'+(details?" · ":"")+esc(f.width)+"×"+esc(f.height)+'</span>':"");
+    const desc=facts(f.resin?.name,f.frames&&f.frames+" "+t("frames"))+
+      (f.width?`<span class="resolution">${esc(f.width)}×${esc(f.height)}</span>`:"");
     const warn=[f.other_printer&&t("otherPrinter"),f.reversed&&t("reversed"),...(f.warnings||[])].filter(Boolean).map(esc).join(" · ");
     const time=f.suggested?.time_s?fmtT(f.suggested.time_s):f.plan_revs && f.rev_s?fmtT(f.plan_revs*f.rev_s):"—";
     const speed=f.rpm?fixed(f.suggested?.rpm||f.rpm)+" "+t("rpm"):"—";
@@ -1779,8 +1853,8 @@ function renderFiles(){
       <button class="file-main go" data-id="${esc(n)}" ${valid?"":"data-bad=1 disabled"}>
         <span class="item"><span class="pic">${icon(f.format==="spin"?"cube":"video")}${thumb}</span>
         <span class="t"><span class="n" title="${esc(f.name)}">${esc(f.name)}</span>
-        <span class="d">${usb?'<span class="badge">USB</span>':""}${desc}</span>
-        ${valid?`<span class="mobile-data">${[time!=="—"&&time,speed,fmtMB(f.size)].filter(Boolean).join(" · ")}</span>`:
+        <span class="d facts">${usb?'<span class="badge">USB</span>':""}${desc}</span>
+        ${valid?`<span class="mobile-data facts compact">${facts(time!=="—"&&time,speed,fmtMB(f.size))}</span>`:
           `<span class="e">${esc(f.error||t("bad"))}</span>`}
         ${warn?`<span class="w">${warn}</span>`:""}</span></span>
         <span class="metric">${time}</span><span class="metric">${speed}</span><span class="size">${fmtMB(f.size)}</span>${icon("next","next")}
@@ -1791,7 +1865,29 @@ function renderFiles(){
   box._locked=undefined;
 }
 let fileSource="";
-$("query").oninput=()=>{fileCount=30;renderFiles();render();};
+const query=$("query");
+// Keep searches local to the browser. The URL fragment is not sent to the Pi
+// or ESP, so a Russian filename cannot overflow the board's HTTP headers.
+function readFilters(){
+  const params=new URLSearchParams(location.hash.slice(1)), src=params.get("source");
+  fileSource=src==="usb" || src==="lib"?src:"";
+  query.value=(params.get("q")||"").slice(0,query.maxLength);
+  fileCount=30;
+  if(filesReady){renderFiles();render();}
+}
+if(/^https?:$/.test(location.protocol)){
+  readFilters();
+  addEventListener("hashchange",readFilters);
+}
+query.oninput=()=>{
+  fileCount=30;renderFiles();render();
+  if(!/^https?:$/.test(location.protocol)) return;
+  const url=new URL(location.href), params=new URLSearchParams(url.hash.slice(1));
+  for(const [key,val] of [["source",fileSource],["q",query.value]])
+    if(val) params.set(key,val); else params.delete(key);
+  url.hash=params.toString();
+  try{history.replaceState(null,"",url);}catch{} // e.g. private frames
+};
 $("source").onclick=e=>{
   const b=e.target.closest("[data-src]");
   if(b && fileSource!==b.dataset.src){fileSource=b.dataset.src;$("query").oninput();}
@@ -1829,6 +1925,12 @@ async function loadFiles(){
       if(f) received={id:f.id,revision:f.revision};
     }
     FILES=files;filesReady=true;$("hist")._render=null;
+    if(!submitting && staleFile()){
+      stopPlan();
+      if(!$("film").hidden){toggleFilm(false);$("shBack").focus({preventScroll:true});}
+      $("shFrames").hidden=true;
+      $("shSum").textContent="";
+    }
     renderFiles();render();
   }catch{
     if(session!==live||request!==filesRequest) return;
@@ -1878,7 +1980,7 @@ async function enqueue(files){
     if(session!==live) return;
     if(errors.length) toast(errors[0]);
     else if(done) toast(t("uploaded")+" · "+done);
-    if(done) { $("query").value=fileSource=""; await loadFiles(); }
+    if(done) await loadFiles();
   }finally{uploading=false;uploadQueue=[];$("bar").hidden=true;scheduleArt();}
 }
 let hoverDepth=0;
@@ -1928,14 +2030,15 @@ function renderHist(){
     const f=byId.get(e.id), verdict=["under","ok","over"].includes(e.result)?e.result:"";
     const reason=!filesReady?"loading":!f||f.error?"missingJob":!e.revision||!e.setup||e.delay_s==null||!e.rpm||S.engine!=="angle"?"oldJob":
       f.revision!==e.revision?"changedJob":"";
-    const date=String(e.t||"").replace(/^(\d{4})-(\d\d)-(\d\d)/,"$3.$2.$1");
+    const date=dateLabel(e.t);
     const shown=coverage(e);
     const late=Number.isInteger(e.missed_vsync)&&e.missed_vsync>0?t("hdmiLate")+" "+e.missed_vsync:"";
     return `<div class="logrow">
-      <div class="t"><div class="when">${esc(date)} · #${esc(e.n)}</div><span class="n" title="${esc(e.file)}">${esc(e.file)}</span></div>
-      <div class="settings">${esc(e.revs)} ${t("tshort")} · ${fmtT(e.time_s)} · ${fixed(e.rpm)} ${t("rpm")}
-        <span class="d">${e.resin?.name?esc(e.resin.name)+" · ":""}${fixed(percent(e.factor*(e.resin_factor||1)))}%</span>
-        ${shown||late?`<span class="${shown&&e.presented_frames<e.frames_per_rev?"w":"d"}">${[shown,late].filter(Boolean).join(" · ")}</span>`:""}</div>
+      <div class="t"><div class="when facts compact">${facts(date,"#"+e.n)}</div><span class="n" title="${esc(e.file)}">${esc(e.file)}</span></div>
+      <div class="settings">
+        <div class="facts">${facts(e.revs+" "+t("tshort"),fmtT(e.time_s),fixed(e.rpm)+" "+t("rpm"))}</div>
+        <span class="d facts">${facts(e.resin?.name,fixed(percent(e.factor*(e.resin_factor||1)))+"%")}</span>
+        ${shown||late?`<span class="facts ${shown&&e.presented_frames<e.frames_per_rev?"w":"d"}">${facts(shown,late)}</span>`:""}</div>
       <span class="result ${verdict}">${t(verdict||"readOnly")}</span>
       ${reason?`<span class="unavailable">${t(reason)}</span>`:
         `<button class="ghost" data-index="${i}" ${locked?"disabled":""}>${t("restore")}</button>`}
@@ -2217,17 +2320,17 @@ function openSheet(n,h=null){
     else img.src=thumbSrc(f);
   }
   scheduleArt();
-  $("shMeta").textContent=[f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" fps"].filter(Boolean).join(" · ");
-  $("shPlan").textContent=f.plan_revs?
-    t("planOf")+" · "+sec(f.plan_revs*f.rev_s)+(f.tolerance_pct?" · "+t("tol")+" ±"+fixed(f.tolerance_pct)+"%":""):t("noPlan");
-  $("fromLog").textContent=h?t("fromLog")+" #"+h.n+" · "+h.t:"";
-  $("shFactor").value=percent(h?.factor??S.settings.factor??1);
+  $("shMeta").innerHTML=facts(f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" fps");
+  $("shPlan").innerHTML=f.plan_revs?
+    facts(t("planOf")+" "+sec(f.plan_revs*f.rev_s),f.tolerance_pct&&t("tol")+" ±"+fixed(f.tolerance_pct)+"%"):esc(t("noPlan"));
+  $("fromLog").textContent=h?t("fromLog")+" #"+h.n+"  "+dateLabel(h.t):"";
+  setNumber($("shFactor"),percent(h?.factor??S.settings.factor??1));
   $("shFactor").closest(".field").hidden=!f.plan_revs;
-  $("delay").value=h?.delay_s??S.settings.delay_s??3;
-  $("revs").value=f.revs||1;
+  setNumber($("delay"),h?.delay_s??S.settings.delay_s??3);
+  setNumber($("revs"),f.revs||1);
   $("revs").closest(".field").hidden=f.format==="spin";
-  $("shTurns").value=h?.revs??S.settings.default_revs??1;
-  $("shRpm").value=h?.rpm??f.rpm;
+  setNumber($("shTurns"),h?.revs??S.settings.default_revs??1);
+  setNumber($("shRpm"),h?.rpm??f.rpm);
   $("speedField").hidden=S.engine!=="angle"||!f.revision;
   $("autoTurns").hidden=!f.plan_revs;
   turnsManual=!!h||!f.plan_revs;
@@ -2239,8 +2342,13 @@ function openSheet(n,h=null){
   $("shBack").focus({preventScroll:true});
   updatePlan();
 }
+function staleFile(){
+  if(!original || !filesReady) return false;
+  const current=FILES.find(f=>f.id===original.id);
+  return !current || current.error || current.revision!==original.revision;
+}
 function updatePrintButton(){
-  const blocked=!S?t("disconnected"):editorBusy()?t("busy"):
+  const blocked=!S?t("disconnected"):staleFile()&&!submitting?t("stale"):editorBusy()?t("busy"):
     S.hdmi===false?t("hdmi"):!S.esp?t("noEsp"):!S.projector?t("fitUnavailable"):"";
   setText($("blockReason"),blocked);
   $("shGo").disabled=!$("film").hidden || !planReady || submitting || !!blocked || !$("delay").validity.valid;
@@ -2257,16 +2365,18 @@ function updatePlan(defer=false){
   $("autoTurns").setAttribute("aria-pressed",!turnsManual);
   $("autoRpm").setAttribute("aria-pressed",!speedManual);
   const version=planVersion, f=original;
+  if(staleFile()) return;
   if(!f || (f.plan_revs && !$("shFactor").validity.valid) ||
      (turnsManual && !$("shTurns").validity.valid) || (speedManual && !$("shRpm").validity.valid) ||
      (f.format!=="spin" && !$("revs").validity.valid)){
-    $("shSum").textContent=t("invalid");
+    const bad=[$("shRpm"),$("shTurns"),$("shFactor"),$("revs")].find(el=>!el.validity.valid && el.offsetWidth);
+    $("shSum").textContent=bad?.validationMessage||t("invalid");
     return;
   }
-  const body={id:sel,factor:+$("shFactor").value/100};
-  if(turnsManual) body.revs=+$("shTurns").value;
-  if(speedManual) body.rpm=+$("shRpm").value;
-  if(f.format!=="spin" && Math.abs(+$("revs").value-(f.revs||1))>1e-8) body.video_revs=+$("revs").value;
+  const body={id:sel,factor:numberOf($("shFactor"))/100};
+  if(turnsManual) body.revs=numberOf($("shTurns"));
+  if(speedManual) body.rpm=numberOf($("shRpm"));
+  if(f.format!=="spin" && Math.abs(numberOf($("revs"))-(f.revs||1))>1e-8) body.video_revs=numberOf($("revs"));
   $("shSum").textContent=t("calculating");
   if(defer) recalc=setTimeout(()=>calculate(version,f,body),170);
   else calculate(version,f,body);
@@ -2283,16 +2393,15 @@ async function calculate(version,f,body){
     if(speedManual && (!p.plan_id || Math.abs(p.rpm-body.rpm)>1e-6)) throw new Error(t("stale"));
     if(restored && (restored.revision!==p.revision || JSON.stringify(restored.setup)!==JSON.stringify(p.setup) ||
       (restored.resin_factor??1)!==(p.resin_factor??1))) throw new Error(t("changedSetup"));
-    if(!turnsManual) $("shTurns").value=p.revs;
-    if(!speedManual) $("shRpm").value=Number(p.rpm.toFixed(4));
+    if(!turnsManual) setNumber($("shTurns"),p.revs);
+    if(!speedManual) setNumber($("shRpm"),Number(p.rpm.toFixed(4)));
     let html=`<div class="section-head"><b>${t("exposure")}</b><b>${sec(p.time_s)}</b></div>`;
-    html+=p.revs+" "+t("tshort")+" · "+fixed(p.rpm,4)+" "+t("rpm");
-    if(p.dose_dev_pct!=null){
-      const offset=p.dose_dev_pct;
-      if(Math.abs(offset)<.05) html+=" · "+t("validPlan");
-      else html+='<div class="d">'+t(offset>0?"above":"below")+" "+fixed(Math.abs(offset),1)+"%</div>";
-    }
-    if(p.plan_revs && p.resin_factor && p.resin_factor!==1) html+="<br>"+t("resinFactor")+" "+fixed(percent(p.resin_factor))+"%";
+    const offset=p.dose_dev_pct;
+    html+='<div class="facts">'+facts(p.revs+" "+t("tshort"),fixed(p.rpm,4)+" "+t("rpm"),
+      offset!=null && Math.abs(offset)<.05 && t("validPlan"))+'</div>';
+    if(offset!=null && Math.abs(offset)>=.05)
+      html+='<div class="d">'+t(offset>0?"above":"below")+" "+fixed(Math.abs(offset),1)+"%</div>";
+    if(p.plan_revs && p.resin_factor && p.resin_factor!==1) html+=t("resinFactor")+" "+fixed(percent(p.resin_factor))+"%";
     const warn=msg=>{html+='<span class="w">'+esc(msg)+'</span>';};
     const delta=Math.abs(p.dose_dev_pct||0), tolerance=p.tolerance_pct||5;
     if(delta>tolerance) warn(t("planLimit"));
@@ -2348,7 +2457,7 @@ $("shGo").onclick=async()=>{
   updatePrintButton();
   if($("shGo").disabled || !prepared) return;
   const {video_revs,...plan}=prepared, session=live, version=planVersion;
-  const body={...plan,delay_s:+$("delay").value,per_job:true};
+  const body={...plan,delay_s:numberOf($("delay")),per_job:true};
   submitting=true;
   updatePrintButton();
   const controls=sheet.querySelectorAll("input,button:not(#shGo)");
@@ -2382,7 +2491,7 @@ $("shGo").onclick=async()=>{
 // printer profile (GET/POST /api/printer)
 // An open form can outlive a reconnect or an edit from SpinSlicer. Send
 // changed fields only. Merge independent edits, flag actual disagreements.
-let PROF=null, savingWarm=false, savingProfile=false, profileRequest=0;
+let PROF=null, savingProfile=false, profileRequest=0, savedProfile=null;
 const PF={pName:"name",pDir:"motor_dir",pIrr:"irradiance_mw_cm2",pContrast:"contrast",pDiam:"vial_diameter_mm",
           pWall:"vial_wall_mm",pN:"vial_n"};
 const drafts=new Map();
@@ -2390,7 +2499,7 @@ const profileValues=p=>({pName:p.name,pDir:p.motor.direction,pIrr:p.projector.ir
                          pDiam:p.vial.diameter_mm,pWall:p.vial.wall_mm,pN:p.vial.n_glass});
 function fieldValue(id){
   const v=$(id).value.trim();
-  return id==="pName" || id==="pDir"?v:v===""?null:+v;
+  return id==="pName" || id==="pDir"?v:v===""?null:numberOf($(id));
 }
 function profileNotice(){
   const changed=Array.from(drafts.keys()).filter(id=>$(id).classList.contains("conflict"));
@@ -2401,26 +2510,31 @@ function profileNotice(){
     const value=id==="pDir"?t(v==="ccw_from_top"?"ccw":"cw"):v==null?t("dontKnow"):typeof v==="number"?fixed(v,3):v;
     return $(id).labels[0].textContent+" · "+value;
   }).join("\n"));
+  setText($("pSave"),t(!drafts.size && savedProfile && savedProfile===PROF?.revision?"saved":"save"));
   $("pSave").disabled=!PROF || !drafts.size || !!changed.length || savingProfile || editorBusy();
 }
 function renderProfile(){
   const p=PROF;if(!p) return;
-  setText($("profId"),p.id+(p.projector.hz?" · "+fixed(p.projector.hz)+" "+t("hz"):""));
+  setHTML($("profId"),facts(p.id,p.projector.hz&&fixed(p.projector.hz)+" "+t("hz")));
   setText($("pGear"),p.motor.gear?fixed(p.motor.gear):"—");
   const values=profileValues(p);
   for(const [id,v] of Object.entries(values)){
     const el=$(id), draft=drafts.get(id);
     if(draft && (draft.printer!==p.id || v===draft.value)) drafts.delete(id);
     el.classList.toggle("conflict",drafts.has(id) && v!==draft.base);
-    if(document.activeElement!==el || !drafts.has(id)) el.value=(drafts.get(id)?.raw??v)??"";
+    if(document.activeElement!==el || !drafts.has(id)){
+      const value=drafts.get(id)?.raw??v??"";
+      if(numericFields.has(el)) setNumber(el,value);else el.value=value;
+    }
   }
   profileNotice();
 }
 $("profile").oninput=e=>{
   const id=e.target.id;
   if(!PROF || !PF[id]) return;
+  savedProfile=null;
   const value=fieldValue(id), base=profileValues(PROF)[id];
-  if(value===base && !e.target.validity.badInput) drafts.delete(id);
+  if(value===base && e.target.validity.valid) drafts.delete(id);
   else drafts.set(id,{printer:PROF.id,base:drafts.get(id)?.base??base,raw:e.target.value,value});
   if(!drafts.has(id)) e.target.classList.remove("conflict");
   profileNotice();
@@ -2440,7 +2554,7 @@ async function loadProfile(){
     if(!session || live!==session || token!==profileRequest) return;
     if(!profile?.projector) throw new Error();
     PROF=profile;renderProfile();render();
-  }catch{if(S && session===live && token===profileRequest) $("profId").textContent=t("failedProfile");}
+  }catch{if(S && session===live && token===profileRequest) setHTML($("profId"),esc(t("failedProfile")));}
 }
 $("pSave").onclick=async()=>{
   if(!PROF || !S || $("pSave").disabled || editorBusy() || savingProfile) return;
@@ -2452,59 +2566,66 @@ $("pSave").onclick=async()=>{
   try{
     const r=await api("/api/printer",b);
     if(live!==session) return;
-    if(r.ok) drafts.clear();
+    if(r.ok){drafts.clear();savedProfile=r.printer?.revision;}
     if(r.printer){PROF=r.printer;renderProfile();}
-    if(r.ok){loadFiles();toast(t("saved"));}
+    if(r.ok) loadFiles();
     else toast(r.code==="stale"?t("changedProfile"):message(r));
   }catch{if(live===session) toast(t("disconnected"));}
   finally{savingProfile=false;render();}
-};
-$("warmN").onchange=async()=>{
-  if(projectorBusy() || !S || !$("warmN").reportValidity()) return;
-  savingWarm=true;
-  const r=await send("/api/settings",{warmup_min:+$("warmN").value});
-  if(r.ok && S && r.settings) S.settings.warmup_min=r.settings.warmup_min;
-  savingWarm=false;
 };
 const expN=$("expN"), expRange=$("expRange");
 const projectorBusy=()=>!S || S.state==="print" || S.state==="wait" || S.request?.state==="waiting_confirm" ||
   S.firmware?.state==="flashing" || S.update?.state==="updating";
 const manualSpin=()=>S?.manual_motor ?? (S?.motor_rpm>.01 && !["wait","print"].includes(S?.state));
 const editorBusy=()=>projectorBusy() || calibrating() || manualSpin();
-let movingExposure=false, savingExposure=false, nextExposure=null;
+let movingExposure=false, writingSettings=null, pendingSettings={};
+const warm=$("warmN");
 function drawExposure(){
-  expN.disabled=expRange.disabled=projectorBusy() || calibrating();
-  if(S.optics) nextExposure=null;
-  if(movingExposure || savingExposure || document.activeElement===expN || expRange.matches(":active")) return;
-  expN.value=percent(S.settings.factor);
-  expRange.value=Math.round(expN.valueAsNumber);
+  expN.disabled=expRange.disabled=warm.disabled=projectorBusy() || calibrating();
+  if(expN.disabled) pendingSettings={};
+  if(writingSettings) return;
+  if(document.activeElement!==warm) setNumber(warm,S.settings.warmup_min);
+  if(movingExposure || document.activeElement===expN || expRange.matches(":active")) return;
+  setNumber(expN,percent(S.settings.factor));
+  expRange.value=Math.round(numberOf(expN));
 }
-expN.oninput=()=>{ if(expN.validity.valid) expRange.value=Math.round(expN.valueAsNumber); };
-expRange.oninput=()=>{ movingExposure=true; expN.value=expRange.value; };
-expRange.onpointercancel=expRange.onblur=()=>{ movingExposure=false; };
-expN.onchange=expRange.onchange=async()=>{
-  movingExposure=false;
-  if(expN.disabled || !expN.reportValidity()) return;
-  // Serialize writes so a slow response cannot replace a newer edit.
-  nextExposure=expN.valueAsNumber/100;
-  if(savingExposure) return;
-  savingExposure=true;
-  while(nextExposure!==null){
-    const factor=nextExposure;
-    nextExposure=null;
-    try{
-      const r=await api("/api/settings",{factor});
-      if(r.ok && r.settings && S) S.settings.factor=r.settings.factor;
-      else toast(r.error==="busy"?t("busy"):r.error||t("invalid"));
-    } catch { toast(t("disconnected")); }
+// Only send the last change of each control while an earlier save is in flight.
+async function saveControl(key,value){
+  const session=live;
+  if(!session || projectorBusy() || calibrating()) return;
+  pendingSettings[key]=value;
+  if(writingSettings) return;
+  writingSettings=session;
+  try{
+    while(live===session && !projectorBusy() && !calibrating() && Object.keys(pendingSettings).length){
+      const changes=pendingSettings;
+      pendingSettings={};
+      const r=await api("/api/settings",changes);
+      if(live!==session || !S) return;
+      if(r.ok && r.settings){
+        for(const name of Object.keys(changes)) S.settings[name]=r.settings[name];
+      }else toast(message(r));
+    }
+  }catch{if(live===session) toast(t("disconnected"));}
+  finally{
+    if(writingSettings===session){
+      writingSettings=null;pendingSettings={};
+      if(S) drawExposure();
+    }
   }
-  savingExposure=false;
-  drawExposure();
+}
+warm.onchange=()=>{if(warm.reportValidity()) saveControl("warmup_min",numberOf(warm));};
+expN.oninput=()=>{ if(expN.validity.valid) expRange.value=Math.round(numberOf(expN)); };
+expRange.oninput=()=>{ movingExposure=true; setNumber(expN,expRange.value); };
+expRange.onpointercancel=expRange.onblur=()=>{ movingExposure=false; };
+expN.onchange=expRange.onchange=()=>{
+  movingExposure=false;
+  if(!expN.disabled && expN.reportValidity()) saveControl("factor",numberOf(expN)/100);
 };
 
 // motor + projector
 $("rpmSet").oninput=render;
-$("mOn").onclick=()=>send("/api/motor",{on:true,rpm:+$("rpmSet").value});
+$("mOn").onclick=()=>send("/api/motor",{on:true,rpm:numberOf($("rpmSet"))});
 $("mOff").onclick=()=>send("/api/motor",{on:false});
 
 // Drag locally. Keep a single preview in flight so replies cannot reorder the edges.
@@ -2782,18 +2903,19 @@ function showPrinter(visible){
   if(activeUpload){activeUpload.abort();toast(t("cutUpload"));}
   abortArt?.();
   for(const req of requests) req.abort();
-  S=PROF=sel=null;profileRequest++;received=null;
+  S=PROF=sel=savedProfile=null;profileRequest++;received=null;
   $("wiring").open=false;
   clearPins();
   FILES=[];filesReady=false;
   logEntries=null;logVersion++;filesRequest++;loadingLog=false;
   $("hist")._render=null;
   $("files").replaceChildren();
-  $("profId").textContent="";$("setupLabel").textContent="";
+  setHTML($("profId"),"");$("setupLabel").textContent="";
   document.querySelectorAll(".prof input").forEach(field=>field.value="");
   closeSheet(true);
   clearTimeout(fitTimer);
-  fit=drag=fitTimer=nextExposure=null;
+  fit=drag=fitTimer=writingSettings=null;
+  pendingSettings={};movingExposure=false;
   ++fitEpoch;fitAction=fitError="";previous=[];
 }
 function revealActivity(){
