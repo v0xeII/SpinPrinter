@@ -84,20 +84,26 @@ static int frame_unpack(const Frames* f, int i, uint8_t* dst) {
 
 static int frame_add(Frames* f, const uint8_t* gray) {
   int sz = f->w * f->h, cap = LZ4_compressBound(sz);
+  if (cap <= 0) return -1;
   char* tmp = malloc(cap);
+  if (!tmp) return -1;
   int c = LZ4_compress_default((const char*)gray, tmp, sz, cap);
-  uint8_t* keep;
-  if (c <= 0 || c >= sz) {
-    keep = malloc(sz);
-    memcpy(keep, gray, sz);
-    c = sz;
-  } else {
-    keep = malloc(c);
-    memcpy(keep, tmp, c);
-  }
+  int raw = c <= 0 || c >= sz;
+  if (raw) c = sz;
+  uint8_t* keep = malloc(c);
+  if (!keep) { free(tmp); return -1; }
+  memcpy(keep, raw ? gray : (const uint8_t*)tmp, c);
   free(tmp);
-  f->data = realloc(f->data, sizeof(*f->data) * (f->n + 1));
-  f->len = realloc(f->len, sizeof(*f->len) * (f->n + 1));
+  // Grow in small blocks. Keep both old allocations reachable on OOM.
+  if (!(f->n % 64)) {
+    size_t count = (size_t)f->n + 64;
+    uint8_t** data = realloc(f->data, sizeof(*f->data) * count);
+    if (!data) { free(keep); return -1; }
+    f->data = data;
+    int* len = realloc(f->len, sizeof(*f->len) * count);
+    if (!len) { free(keep); return -1; }
+    f->len = len;
+  }
   f->data[f->n] = keep;
   f->len[f->n] = c;
   f->n++;
@@ -133,8 +139,15 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
     return 0;
   }
   pid_t pid = fork();
+  if (pid < 0) {
+    // Cleanup below must only ever signal a child we actually started.
+    snprintf(err, errn, "ffmpeg: %s", strerror(errno));
+    close(pfd[0]);
+    close(pfd[1]);
+    return 0;
+  }
   if (pid == 0) {
-    dup2(pfd[1], 1);
+    if (dup2(pfd[1], 1) < 0) _exit(127);
     close(pfd[0]);
     close(pfd[1]);
     execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-frames:v", nfr, "-vf", vf, "-f", "rawvideo",
@@ -143,12 +156,12 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
   }
   close(pfd[1]);
   Frames* f = calloc(1, sizeof *f);
-  f->w = w;
-  f->h = h;
   int sz = w * h;
   uint8_t* buf = malloc(sz);
   err[0] = 0;
-  for (;;) {
+  if (!f || !buf) snprintf(err, errn, "не хватает памяти для кадров");
+  else { f->w = w; f->h = h; }
+  while (!err[0]) {
     int got = 0;
     while (got < sz) {
       ssize_t r = read(pfd[0], buf + got, sz - got);
@@ -157,7 +170,10 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
       got += (int)r;
     }
     if (got < sz) break;
-    frame_add(f, buf);
+    if (frame_add(f, buf)) {
+      snprintf(err, errn, "не хватает памяти для кадра %d", f->n + 1);
+      break;
+    }
     if (progress) progress(f->n, want);
     if (budget && f->comp > budget) {
       snprintf(err, errn, "не хватает памяти: %d кадров уже %.0f МБ", f->n, f->comp / 1e6);
@@ -169,8 +185,8 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
   close(pfd[0]);
   kill(pid, SIGTERM);
   int st = 0;
-  waitpid(pid, &st, 0);
-  if (!err[0] && f->n == 0)
+  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+  if (!err[0] && (!f || f->n == 0))
     snprintf(err, errn, WIFEXITED(st) && WEXITSTATUS(st) == 127 ? "ffmpeg не установлен" : "ffmpeg не смог прочитать файл");
   if (err[0]) {
     frames_free(f);
@@ -184,13 +200,13 @@ static uint8_t* read_pgm(const char* path, int* w, int* h) {
   FILE* fp = fopen(path, "rb");
   if (!fp) return 0;
   int W = 0, H = 0, mx = 0;
-  if (fscanf(fp, "P5 %d %d %d", &W, &H, &mx) != 3 || W <= 0 || H <= 0 || mx != 255) {
+  if (fscanf(fp, "P5 %d %d %d", &W, &H, &mx) != 3 || W <= 0 || H <= 0 || W > LZ4_MAX_INPUT_SIZE / H || mx != 255) {
     fclose(fp);
     return 0;
   }
   fgetc(fp);
   uint8_t* p = malloc((size_t)W * H);
-  size_t r = fread(p, 1, (size_t)W * H, fp);
+  size_t r = p ? fread(p, 1, (size_t)W * H, fp) : 0;
   fclose(fp);
   if (r != (size_t)W * H) {
     free(p);
@@ -323,25 +339,23 @@ static void* loader(void* arg) {
   frames_free(prev);
   size_t budget = mem_budget ? mem_budget : mem_available() * 3 / 4;
   Frames* f = decode(j->path, j->n, proj_w, proj_h, budget, load_progress, err, sizeof err);
-  if (!f) {
-    emit("ERR %s", err);
-  } else if (f->n != j->n) {
-    emit("ERR неполный оборот, кадров %d из %d", f->n, j->n);
+  // Make LOADED an actual readiness barrier. ARM can arrive as soon as the
+  // controller sees it, even before this thread would otherwise run again.
+  if (f && f->n != j->n) {
+    snprintf(err, sizeof err, "неполный оборот, кадров %d из %d", f->n, j->n);
     frames_free(f);
-  } else {
-    pthread_mutex_lock(&fill_mu);
-    pthread_mutex_lock(&S.mu);
-    Frames* old = S.fr;
-    S.fr = f;
-    S.fr_id++;
-    pthread_mutex_unlock(&S.mu);
-    pthread_mutex_unlock(&fill_mu);
-    frames_free(old);
-    emit("LOADED %d %d %d %.1f %.1f %.2f", f->n, f->w, f->h, f->raw / 1e6, f->comp / 1e6, (now_ns() - t0) / 1e9);
+    f = 0;
   }
+  pthread_mutex_lock(&fill_mu);
   pthread_mutex_lock(&S.mu);
   S.loading = 0;
+  if (f) {
+    S.fr = f;
+    S.fr_id++;
+    emit("LOADED %d %d %d %.1f %.1f %.2f", f->n, f->w, f->h, f->raw / 1e6, f->comp / 1e6, (now_ns() - t0) / 1e9);
+  } else emit("ERR %s", err);
   pthread_mutex_unlock(&S.mu);
+  pthread_mutex_unlock(&fill_mu);
   free(j);
   return 0;
 }
@@ -353,7 +367,8 @@ static void command(char* line) {
   if (line[0] == 'A' && line[1] == ' ') {
     double a, rpm, rtt = 0;
     long long t;
-    if (sscanf(line + 2, "%lf %lf %lld %lf", &a, &rpm, &t, &rtt) >= 3) {
+    if (sscanf(line + 2, "%lf %lf %lld %lf", &a, &rpm, &t, &rtt) >= 3 &&
+        isfinite(a) && isfinite(rpm) && isfinite(rtt) && t >= 0 && rtt >= 0 && fabs(rpm) <= 1000) {
       pthread_mutex_lock(&S.mu);
       model_sample(&S.m, a, rpm, (int64_t)t, rtt, rx);
       pthread_mutex_unlock(&S.mu);
@@ -373,7 +388,8 @@ static void command(char* line) {
     S.mode = M_BLACK;
     S.quit = 1;
   } else if (!strncmp(line, "OFFSET ", 7)) {
-    S.offset = atoi(line + 7);
+    if (busy) emit("ERR идёт печать");
+    else S.offset = atoi(line + 7);
   } else if (!strncmp(line, "PHASE ", 6)) {
     double phase = atof(line + 6);
     if (busy) emit("ERR идёт печать");
@@ -400,12 +416,23 @@ static void command(char* line) {
     else if (sscanf(line + 5, "%d %n", &n, &used) < 1 || n <= 0 || !line[5 + used]) emit("ERR LOAD <кадров> <файл>");
     else {
       LoadJob* j = calloc(1, sizeof *j);
-      j->n = n;
-      snprintf(j->path, sizeof j->path, "%s", line + 5 + used);
-      S.loading = 1;
-      pthread_t th;
-      pthread_create(&th, 0, loader, j);
-      pthread_detach(th);
+      if (!j) emit("ERR не хватает памяти для загрузки");
+      else if (strlen(line + 5 + used) >= sizeof j->path) {
+        free(j);
+        emit("ERR слишком длинный путь к файлу");
+      } else {
+        j->n = n;
+        strcpy(j->path, line + 5 + used);
+        pthread_t th;
+        int rc = pthread_create(&th, 0, loader, j);
+        if (rc) {
+          free(j);
+          emit("ERR загрузка кадров: %s", strerror(rc));
+        } else {
+          S.loading = 1;
+          pthread_detach(th);
+        }
+      }
     }
   } else if (!strncmp(line, "IMAGE ", 6)) {
     int w, h;
@@ -523,8 +550,13 @@ static int run(Out* o) {
       dose = calloc(nfr, sizeof *dose);
       flips = missed = 0;
       fill_max = 0;
-      S.mode = M_LIGHT;
-      emit("LIGHT %.4f", dir * start);
+      if (!gray || !dose) {
+        S.mode = M_BLACK;
+        emit("ERR не хватает памяти для проекции");
+      } else {
+        S.mode = M_LIGHT;
+        emit("LIGHT %.4f", dir * start);
+      }
     }
     if (S.mode == M_LIGHT) {
       double f = dir * predict(&S.m, t_next);
@@ -558,7 +590,16 @@ static int run(Out* o) {
         int ok = S.fr && S.fr_id == want.id && !frame_unpack(S.fr, want.idx, gray);
         if (ok) blit(o, gray, S.fr->w, S.fr->h, want.off);
         pthread_mutex_unlock(&fill_mu);
-        if (!ok) want.kind = C_BLACK, blit_black(o);
+        if (!ok) {
+          pthread_mutex_lock(&S.mu);
+          if (S.mode == M_LIGHT && S.fr_id == want.id) {
+            S.mode = M_BLACK;
+            emit("ERR не читается кадр %d", want.idx + 1);
+          }
+          pthread_mutex_unlock(&S.mu);
+          want = (Content){.kind = C_BLACK};
+          blit_black(o);
+        }
       } else if (want.kind == C_IMAGE) {
         pthread_mutex_lock(&S.mu);
         blit(o, S.img, S.img_w, S.img_h, 0);
@@ -636,25 +677,28 @@ static int bench(Out* o, const char* video, int n, double seconds) {
   printf("== Тест проектора %s · вывод %s %dx%d %.3f Гц, кадры %dx%d\n", VERSION, o->name, o->w, o->h, o->hz, w, h);
   Frames* f;
   uint8_t* g = malloc(sz);
+  if (!g) return 1;
   int64_t t0 = now_ns();
   if (video) {
     char err[200];
     f = decode(video, n, w, h, 0, 0, err, sizeof err);
     if (!f) {
       printf("ошибка: %s\n", err);
+      free(g);
       return 1;
     }
     printf("видео %s: %d кадров, разжато ffmpeg за %.1f с (%.1f кадр/с)\n", video, f->n, (now_ns() - t0) / 1e9,
            f->n / ((now_ns() - t0) / 1e9));
   } else {
     f = calloc(1, sizeof *f);
+    if (!f) { free(g); return 1; }
     f->w = w;
     f->h = h;
     double tc = 0;
     for (int k = 0; k < n; k++) {
       synth_frame(g, w, h, k, n);
       int64_t c0 = now_ns();
-      frame_add(f, g);
+      if (frame_add(f, g)) { frames_free(f); free(g); return 1; }
       tc += (now_ns() - c0) / 1e6;
     }
     printf("синтетические кадры (похожи на CAL, но не настоящие): %d шт, сжатие LZ4 %.2f мс/кадр\n", n, tc / n);
@@ -667,6 +711,7 @@ static int bench(Out* o, const char* video, int n, double seconds) {
          avail * 0.75 / ((double)f->comp / n));
   // unpack speed
   double* ts = malloc(sizeof(double) * n * 3);
+  if (!ts) { frames_free(f); free(g); return 1; }
   for (int r = 0; r < 3; r++)
     for (int i = 0; i < n; i++) {
       int64_t a = now_ns();
@@ -683,21 +728,23 @@ static int bench(Out* o, const char* video, int n, double seconds) {
   double* iv = malloc(sizeof(double) * cap);
   double* fl = malloc(sizeof(double) * cap);
   long cnt = 0, miss = 0;
+  if (!iv || !fl) goto failed;
   int64_t tp = 0, tq;
-  o->flip(o, &tp);
+  if (o->flip(o, &tp)) goto failed;
   int64_t tend = tp + (int64_t)(seconds * 1e9);
   while (cnt < cap - 1) {
     int64_t a = now_ns();
     frame_unpack(f, (int)(cnt % n), g);
     blit(o, g, w, h, 0);
     fl[cnt] = (now_ns() - a) / 1e6;
-    if (o->flip(o, &tq)) break;
+    if (o->flip(o, &tq)) goto failed;
     iv[cnt] = (tq - tp) / 1e6;
     miss += llround((double)(tq - tp) / period) - 1;
     tp = tq;
     cnt++;
     if (tq >= tend) break;
   }
+  if (!cnt) goto failed;
   double sum = 0, sq = 0;
   for (long i = 0; i < cnt; i++) sum += iv[i], sq += iv[i] * iv[i];
   double mean = sum / cnt, sd = sqrt(fmax(0, sq / cnt - mean * mean));
@@ -712,12 +759,17 @@ static int bench(Out* o, const char* video, int n, double seconds) {
          "fill_ms_max=%.3f vsync_mean_ms=%.3f vsync_sd_ms=%.3f vsync_max_ms=%.3f missed=%ld mem_avail_mb=%.0f\n",
          o->name, w, h, o->hz, n, f->raw / 1e6, f->comp / 1e6, (double)f->raw / f->comp, unpack_med, fl[cnt - 1], mean,
          sd, iv[cnt - 1], miss, avail / 1e6);
+  int result = 0;
+  goto cleanup;
+failed:
+  result = 1;
+cleanup:
   free(ts);
   free(iv);
   free(fl);
   free(g);
   frames_free(f);
-  return 0;
+  return result;
 }
 
 // ============================================================================ main
@@ -762,6 +814,9 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 256; i++) lut[i] = 0xFF000000u | (uint32_t)i * 0x010101u;
   signal(SIGPIPE, SIG_IGN);
   if ((!proj_w || !proj_h) && strcmp(out, "drm")) proj_w = 1280, proj_h = 800;
+  if (proj_w < 0 || proj_h < 0 || (proj_h && proj_w > LZ4_MAX_INPUT_SIZE / proj_h) ||
+      !isfinite(hz) || hz < 1 || hz > 10000 || frames <= 0 || !isfinite(seconds) || seconds <= 0 || seconds > 86400)
+    return 2;
   Out* o = !strcmp(out, "null") ? out_null_open(proj_w, proj_h, hz)
            : !strcmp(out, "sdl") ? out_sdl_open(proj_w, proj_h, fullscreen)
                                  : out_drm_open(proj_w, proj_h, card);
