@@ -37,9 +37,14 @@ struct DialInput {
 
   void begin(bool pressed) {
     raw = down = fired = pressed;  // holding the button at boot does nothing
-    pendingClick = false;
+    pendingClick = guard = false;
     head = count = delivered = 0;
   }
+
+  // The default preserves double-click Back. In immediate mode never let
+  // the second half of a habitual double-click activate the next screen.
+  void setImmediate(bool on) { immediate = on; }
+  bool pressed() const { return (down && !fired) || pendingClick; }
 
   void IRAM_ATTR button(bool pressed, uint32_t us) {
     // Settle the previous level before replacing it. A whole click may
@@ -59,6 +64,7 @@ struct DialInput {
     // it before that detent, never before turns made prior to the press.
     if (down) release();
     if (pendingClick) click();
+    guard = false;  // intentionally selected another item
     push(delta > 0 ? DOWN : UP);
   }
 
@@ -80,6 +86,7 @@ struct DialInput {
   Event events[CAPACITY] = {};
   uint8_t head = 0, count = 0, delivered = 0;
   bool raw = false, down = false, fired = false, pendingClick = false;
+  bool immediate = false, guard = false;
   uint32_t changed = 0, start = 0, released = 0;
 
   void IRAM_ATTR push(Event event) {
@@ -95,15 +102,20 @@ struct DialInput {
     down = false;
     pendingClick = !fired;
     released = changed;
+    if (pendingClick && immediate) {
+      click();
+      guard = true;
+    }
   }
   void IRAM_ATTR advance(uint32_t us) {
     if (raw != down && us - changed >= DEBOUNCE_US) {
       if (raw) {
         down = true;
         start = changed;
-        fired = pendingClick;
+        fired = pendingClick || guard;
+        guard = false;
+        if (pendingClick) push(BACK);
         pendingClick = false;
-        if (fired) push(BACK);
       } else {
         release();
       }
@@ -112,6 +124,9 @@ struct DialInput {
       fired = true;
       push(BACK);
     }
-    if (!down && !raw && pendingClick && us - released >= DOUBLE_US) click();
+    if (!down && !raw && us - released >= DOUBLE_US) {
+      if (pendingClick) click();
+      guard = false;
+    }
   }
 };

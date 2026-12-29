@@ -13,7 +13,7 @@ enum Str {
   // motor
   S_ROTATION, S_SPEED, S_DIRECTION, S_ACCEL, S_MICROSTEP, S_STEPS_REV, S_GEAR, S_ONEREV, S_ZERO,
   // screen
-  S_BRIGHT, S_LANG,
+  S_BRIGHT, S_LANG, S_REVERSE_DIAL, S_DOUBLE,
   // pi
   S_REBOOT, S_POWEROFF, S_SURE, S_REBOOT_SHORT, S_POWEROFF_SHORT,
   // files + setup
@@ -80,7 +80,7 @@ static const char* const STR[2][S_COUNT] = {
         "Один оборот", "Стоп", "Калибровка недоступна", "Мотор ещё вращается",
         "Вращение", "Скорость", "Направление", "Разгон", "Микрошаг", "Шагов/оборот", "Передача", "Ровно 1 оборот",
         "Обнулить угол",
-        "Яркость", "Язык",
+        "Яркость", "Язык", "Реверс ручки", "Двойное нажатие",
         "Перезагрузить Raspberry", "Выключить Raspberry", "Точно?", "Перезагрузить", "Выключить",
         "Видео", "Загружаю список…", "Файлов нет", "Вставь флешку или загрузи файл.", "USB",
         "Обороты", "Экспозиция", "Пауза до света", "ПЕЧАТЬ", "Нажать: OK · держать: назад", "с",
@@ -100,7 +100,7 @@ static const char* const STR[2][S_COUNT] = {
         "выбрать видео", "Карточка", "Аксолотль",
         "Ещё удержание для стопа", "из SpinSlicer", "Запускаю…", "Печать отменена",
         "Нажать: ответ · держать: пропуск",
-        "Экран", "Подогнать под колбу", "Мотор", "Система",
+        "Экран и ввод", "Подогнать под колбу", "Мотор", "Система",
         "Сеть", "Место", "Напечатано", "Плата", "ГБ", "ч", "Обновить прошивку", "Обновляю прошивку…",
         "Не выключай принтер",
         "Засыпать", "мин",
@@ -142,7 +142,7 @@ static const char* const STR[2][S_COUNT] = {
         "One turn", "Stop", "Calibration unavailable", "Motor still turning",
         "Rotation", "Speed", "Direction", "Ramp", "Microsteps", "Steps/rev", "Gear ratio", "Exactly 1 turn",
         "Zero angle",
-        "Brightness", "Language",
+        "Brightness", "Language", "Reverse dial", "Double-click",
         "Reboot Raspberry", "Shut down Raspberry", "Sure?", "Reboot", "Shut down",
         "Videos", "Loading list…", "No files", "Insert a USB drive or upload a file.", "USB",
         "Turns", "Exposure", "Dark spin-up", "PRINT", "Click: OK · hold: back", "s",
@@ -162,7 +162,7 @@ static const char* const STR[2][S_COUNT] = {
         "choose a video", "Card", "Axolotl",
         "Hold again to stop", "from SpinSlicer", "Starting…", "Print cancelled",
         "Click: answer · hold: skip",
-        "Display", "Fit to vial", "Motor", "System",
+        "Display & input", "Fit to vial", "Motor", "System",
         "Network", "Storage", "Prints", "Board", "GB", "h", "Update firmware", "Updating firmware…",
         "Do not switch the printer off",
         "Sleep after", "min",

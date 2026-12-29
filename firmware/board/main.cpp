@@ -145,8 +145,11 @@ static void writeSettings(const Settings& s) {
   prefs.putUChar("sound", s.sound);
   prefs.putUChar("clicks", s.clicks);
   prefs.putUChar("buzz", s.buzzPin < 0 ? 255 : s.buzzPin);
+  prefs.putBool("reverseDial", s.reverseDial);
+  prefs.putBool("immediate", s.immediate);
 }
 static void hSave(const Settings& s) {  // from the UI loop only
+  input_config(s);
   pendingSave = s;
   savePending = motor_rpm() != 0;
   if (!savePending) writeSettings(s);
@@ -268,6 +271,8 @@ void setup() {
   s.theme = prefs.getUChar("theme", 0);
   s.sound = prefs.getUChar("sound", SOUND_QUIET);
   s.clicks = prefs.getUChar("clicks", 0);
+  s.reverseDial = prefs.getBool("reverseDial", false);
+  s.immediate = prefs.getBool("immediate", false);
   int buzz = prefs.getUChar("buzz", PIN_BUZZER < 0 ? 255 : PIN_BUZZER);
   // flash can hold anything after a bad write or an older firmware: bring every value into range
   if (!(s.rpm >= RPM_MIN && s.rpm <= RPM_MAX)) s.rpm = RPM_DEFAULT;
@@ -295,6 +300,7 @@ void setup() {
   buzzer_init();
   buzzer_pin(s.buzzPin);
   motor_init(toMotor(s), board.step, board.dir, board.en == 255 ? -1 : board.en);
+  input_config(s);
   input_init(board);
   lines = xQueueCreate(48, sizeof(Line));
   txq = xQueueCreate(24, sizeof(Line));
@@ -304,6 +310,7 @@ void setup() {
     hal.scanWifi = station_scan;
     hal.joinWifi = station_join;
     hal.shareWifi = station_share;
+    hal.pressed = input_pressed;
     ui_init(hal, s, millis());
   }
   // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.
