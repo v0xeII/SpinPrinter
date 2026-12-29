@@ -260,7 +260,7 @@ class VirtualBoard {
   scene(name) {
     const paths = {files:"o", setup:"oo", frames:this.proposed?"oouod":"oo", speed:"ooddo", settings:"ddo", projector:"ddodo",
       calibration:"ddodoo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
-      connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", history:this.proposed?"dddo":"o",
+      connect:"do", wifi:"doo", ap:"do", system:"ddoddddo", pins:this.proposed?"ddoddddoddo":"ddoddddo", history:this.proposed?"dddo":"o",
       record:this.proposed?"dddoo":"oo", input:"ddoddo",
       width:this.proposed?"ddodoododdoddd":"ddodoodo", memory:this.proposed?"ddodoododdddod":"ddodoodo"};
     if (name === "ap") {this.wasm.radio(1); this.send("URL http://127.0.0.1");}

@@ -20,7 +20,7 @@ struct Settings {
   int home;       // legacy NVS fields, ignored by the current UI
   int axoColor;
   int sleepMin = 5;  // backlight off after this many idle minutes (0 = never)
-  int wizard = 1;    // 0 = the first-setup wizard has not been through yet (shown after the logo)
+  int wizard = 1;    // retained for older settings
   int theme = 0;     // 0 = dark, 1 = light
   int sound = 1;     // buzzer.h SOUND_OFF / SOUND_QUIET / SOUND_LOUD
   int clicks = 0;    // 1 = a soft tick on every button
@@ -30,6 +30,7 @@ struct Settings {
 };
 
 // What the UI needs from the hardware. main.cpp fills this in; the simulator fakes it.
+struct Board;
 struct UiHal {
   void (*send)(const char* line);          // one line to the Raspberry Pi
   void (*spin)(bool on, float rpm);        // motor on/off + target speed
@@ -49,6 +50,7 @@ struct UiHal {
   void (*joinWifi)(const char* ssid, int mode, const char* password) = nullptr;
   bool (*shareWifi)(const char* ssid, int mode, char* key) = nullptr;
   bool (*pressed)() = nullptr;  // physical press or click awaiting double-click
+  const Board* board = nullptr;  // GPIO mapping selected at boot
 };
 
 // Local radio events must never count as a Raspberry Pi heartbeat.
@@ -67,4 +69,4 @@ void ui_line(const char* line, uint32_t nowMs);  // a text line received from th
 // draw one frame; returns the frame rate it wants next (60 or 30). subMs: fraction of a millisecond,
 // for even motion. The screen is 320x240 (config.h).
 int ui_frame(Canvas& c, uint32_t nowMs, float subMs = 0, int stripRows = 0, void (*flush)(int) = nullptr);
-void ui_stats(float frameMs, float kbPerFrame, float drawMs = -1, int capFps = 0);  // for System: speed, the board's 60/30 cap
+void ui_stats(float frameMs, float kbPerFrame, float drawMs = -1, int capFps = 0);  // STATS over USB

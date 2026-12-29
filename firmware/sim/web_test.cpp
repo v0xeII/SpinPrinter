@@ -1,5 +1,6 @@
 // Run the actual board transport against a loopback client and the Python service.
 #include "web_link.h"
+#include "board.h"
 #include "setup_portal.h"
 #include <chrono>
 #include <cstdlib>
@@ -22,6 +23,7 @@ bool portal_join(const char* ssid, int mode, const char* key) {
 
 int main(int argc, char** argv) {
   if (argc < 2 || argc > 3) return 2;
+  portal_board(board_compiled(), 20);
   bool ap = argc == 3, offline = ap && !strcmp(argv[2], "offline");
   bool announced = false;
   fcntl(0, F_SETFL, O_NONBLOCK);

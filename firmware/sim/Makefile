@@ -40,7 +40,7 @@ pin_test: pin_test.cpp ../board/board.h ../board/config.h
 	  $(CXX) $(CXXFLAGS) $$flags pin_test.cpp -o "$$out"; "$$out"; \
 	done
 
-web_test: web_test.cpp ../board/web_link.h ../board/setup_portal.cpp ../board/setup_portal.h ../board/web_page.h
+web_test: web_test.cpp ../board/board.h ../board/config.h ../board/web_link.h ../board/setup_portal.cpp ../board/setup_portal.h ../board/web_page.h
 	$(CXX) $(CXXFLAGS) web_test.cpp ../board/setup_portal.cpp -o $@
 
 dial_test: dial_test.cpp ../board/dial.h

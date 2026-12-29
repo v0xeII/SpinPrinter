@@ -15,7 +15,7 @@ enum Str {
   // screen
   S_BRIGHT, S_LANG, S_REVERSE_DIAL, S_DOUBLE,
   // pi
-  S_REBOOT, S_POWEROFF, S_SURE, S_REBOOT_SHORT, S_POWEROFF_SHORT,
+  S_REBOOT, S_POWEROFF, S_REBOOT_SHORT, S_POWEROFF_SHORT,
   // files + setup
   S_FILES, S_LOADING, S_NO_FILES1, S_NO_FILES2, S_USB,
   S_SU_TURNS, S_SU_FACTOR, S_SU_DELAY, S_PRINT_BTN, S_SETUP_HINT, S_SEC,
@@ -48,11 +48,6 @@ enum Str {
   S_NET, S_SPACE, S_PRINTS, S_BOARD, S_GB, S_HOURS, S_FWUP, S_FW_FLASHING, S_FW_DONT,
   // screen sleep
   S_SLEEP, S_MIN,
-  // first-setup wizard
-  S_G_WIZARD, S_WIZ_STEP, S_WIZ_HELLO, S_WIZ_HELLO1, S_WIZ_LINK, S_WIZ_LINK_OK, S_WIZ_LINK_NO, S_WIZ_HDMI,
-  S_WIZ_FOCUS, S_WIZ_FOCUS1, S_WIZ_CENTER1, S_WIZ_VIAL1, S_WIZ_VIAL2, S_WIZ_DIR, S_WIZ_DIR1, S_WIZ_DIR2,
-  S_WIZ_TURN1, S_WIZ_TURN2, S_WIZ_SPEED1, S_WIZ_SPEED2, S_WIZ_SCREEN1, S_WIZ_DONE1, S_WIZ_NEED_PI,
-  S_WIZ_HINT, S_WIZ_HINT0, S_WIZ_HINT_NEXT, S_WIZ_HINT_PIC, S_WIZ_HINT_TURN, S_WIZ_HINT_DIR, S_WIZ_HINT_END,
   S_NOT_CONNECTED_M, S_RASP_OLD, S_UPD_ASK, S_UPD_FOUND,
   // the main page's readiness line
   S_READY, S_NO_RASP, S_NO_PROJ, S_OLD_CONTROLLER, S_UPD_HAVE,
@@ -71,10 +66,12 @@ enum Str {
   S_WF_ON, S_NO_ADDRESS, S_WF_UPDATE, S_SHARE, S_SHARE_ASK, S_NEED_WIFI, S_AP, S_WEB,
   S_RECENT, S_NEXT, S_PREV, S_AGAIN, S_NO_RECENT, S_NO_JOB, S_REVISION, S_ARCHIVE, S_CONFIG_CHANGED, S_CANNOT_RPM,
   S_FIT_WIDTH, S_FIT_SHIFT, S_FIT_UNDO, S_FIT_MEMORY, S_FIT_OPENING, S_FIT_RESET, S_FIT_STORE,
+  S_PINS, S_SEND, S_INSTALL, S_REBOOT_NOTE, S_SHUT_NOTE,
+  S_VIEWS, S_PROJECTIONS, S_FRAME, S_NO_FRAME, S_FRAME_WAIT,
   S_COUNT
 };
 
-static const char* const STR[2][S_COUNT] = {
+static constexpr const char* STR[2][S_COUNT] = {
     {
         "Печать", "Подключение", "Настройки",
         "Проектор", "Мотор", "Назад",
@@ -84,7 +81,7 @@ static const char* const STR[2][S_COUNT] = {
         "Вращение", "Скорость", "Направление", "Разгон", "Микрошаг", "Шагов/оборот", "Передача", "Ровно 1 оборот",
         "Обнулить угол",
         "Яркость", "Язык", "Реверс ручки", "Двойное нажатие",
-        "Перезагрузить Raspberry", "Выключить Raspberry", "Точно?", "Перезагрузить", "Выключить",
+        "Перезагрузить Raspberry Pi", "Выключить Raspberry Pi", "Перезагрузить", "Выключить",
         "Файлы", "Загружаю список…", "Файлов нет", "Вставь флешку или загрузи файл.", "USB",
         "Обороты", "Экспозиция", "Пауза до света", "ПЕЧАТЬ", "Нажать: OK · держать: назад", "с",
         "вкл", "выкл", "об/мин", "Русский", "по час.", "против", "об/мин за с", "пикс",
@@ -104,20 +101,9 @@ static const char* const STR[2][S_COUNT] = {
         "Ещё удержание для стопа", "из SpinSlicer", "Запускаю…", "Печать отменена",
         "Нажать: ответ · держать: пропуск",
         "Экран и ввод", "Подогнать под колбу", "Мотор", "Система",
-        "Сеть", "Место", "Напечатано", "Плата", "ГБ", "ч", "Обновить прошивку", "Обновляю прошивку…",
+        "Сеть", "Свободно", "Печатей", "Плата", "ГБ", "ч", "Обновить прошивку", "Обновляю прошивку…",
         "Не выключай принтер",
         "Засыпать", "мин",
-        "Мастер настройки", "Настройка", "Привет! Настроим принтер", "Связь, проектор, мотор: пара минут.",
-        "Связь", "Всё на месте: дальше проектор.", "Соедини плату с Raspberry USB-кабелем.", "Проектор (HDMI)",
-        "Резкость", "Крути объектив, пока картинка не станет резкой.", "Совмести линию с осью колбы.",
-        "Подгони полосы к краям колбы.", "Это число нужно в SpinSlicer.", "Направление",
-        "Колба крутится медленно.", "Сверху — как задано в SpinSlicer?",
-        "Отметь колбу: она сделает ровно 1 оборот.", "Метка вернулась на место? Нет — «Передача».",
-        "Крутится на скорости печати.", "Ровно, без биения и рывков?", "Яркость экрана",
-        "Принтер настроен. Повторить: Настройки.", "Нет Pi · нажми для пропуска",
-        "Нажать: далее · держать: назад", "Крути: язык · держи: пропуск", "Нажать: далее · держать: назад",
-        "Крути: тест · нажми: далее", "Вправо: повтор · нажми: далее", "Крути: смена · нажми: далее",
-        "Нажать: в меню · держать: назад",
         "не подключён", "старое ПО", "Проверяю…", "Доступно %s",
         "Готов к печати", "Raspberry не подключена", "Проектор не подключён", "Обнови ПО на Raspberry Pi",
         "Есть обновление %s",
@@ -139,6 +125,8 @@ static const char* const STR[2][S_COUNT] = {
         "Журнал печати", "Дальше", "Предыдущие файлы", "Взять настройки", "Печатей пока нет",
         "Файл не найден", "Файл изменился", "Старая запись", "Настройки изменились", "Скорость недоступна",
         "Ширина", "Сдвиг", "Вернуть", "История калибровки", "При открытии", "Сброс", "Сохранить не удалось",
+        "Пины платы", "Передать", "Обновить", "Связь прервётся на время", "Включать Pi придётся вручную",
+        "Кадры", "Проекции", "Кадр", "Нет кадра", "Загружаю кадр…",
     },
     {
         "Print", "Connect", "Settings",
@@ -149,7 +137,7 @@ static const char* const STR[2][S_COUNT] = {
         "Rotation", "Speed", "Direction", "Ramp", "Microsteps", "Steps/rev", "Gear ratio", "Exactly 1 turn",
         "Zero angle",
         "Brightness", "Language", "Reverse dial", "Double-click",
-        "Reboot Raspberry", "Shut down Raspberry", "Sure?", "Reboot", "Shut down",
+        "Reboot Raspberry Pi", "Shut down Raspberry Pi", "Reboot", "Shut down",
         "Files", "Loading list…", "No files", "Insert a USB drive or upload a file.", "USB",
         "Turns", "Exposure", "Dark spin-up", "PRINT", "Click: OK · hold: back", "s",
         "on", "off", "rpm", "English", "CW", "CCW", "rpm per s", "px",
@@ -169,21 +157,9 @@ static const char* const STR[2][S_COUNT] = {
         "Hold again to stop", "from SpinSlicer", "Starting…", "Print cancelled",
         "Click: answer · hold: skip",
         "Display & input", "Fit to vial", "Motor", "System",
-        "Network", "Storage", "Prints", "Board", "GB", "h", "Update firmware", "Updating firmware…",
+        "Network", "Free space", "Prints", "Board", "GB", "h", "Update firmware", "Updating firmware…",
         "Do not switch the printer off",
         "Sleep after", "min",
-        "Setup wizard", "Setup", "Hi! Let's set up the printer", "Link, projector, motor: two minutes.",
-        "Connection", "All there: the projector is next.", "Plug the board into the Raspberry (USB).",
-        "Projector (HDMI)",
-        "Focus", "Turn the lens until the picture is sharp.", "Line up the stripe with the vial axis.",
-        "Fit the bars to the vial's edges.", "SpinSlicer needs this number.", "Direction",
-        "The vial turns slowly.", "From the top: as set in SpinSlicer?",
-        "Mark the vial: it makes exactly 1 turn.", "Mark back in place? No: check \"Gear ratio\".",
-        "Spinning at print speed.", "Smooth, no wobble or jerks?", "Screen brightness",
-        "The printer is set up. Again: Settings.", "No Pi · click to skip",
-        "Click: next · hold: back", "Turn: language · hold: skip", "Click: next · hold: back",
-        "Turn: pattern · click: next", "Clockwise: repeat · click: next", "Turn: switch · click: next",
-        "Click: print menu · hold: back",
         "not connected", "outdated", "Checking…", "%s available",
         "Ready to print", "Raspberry not connected", "Projector not connected", "Update the Raspberry Pi software",
         "Update %s available",
@@ -205,5 +181,9 @@ static const char* const STR[2][S_COUNT] = {
         "Print history", "Next files", "Previous files", "Use settings", "No prints yet",
         "File unavailable", "File changed", "Older record", "Setup changed", "Speed unavailable",
         "Width", "Shift", "Recall", "Previous fits", "On entry", "Reset", "Could not save",
+        "Board pins", "Send", "Update", "Briefly disconnects the printer", "Power cycle to start it again",
+        "Frames", "Projections", "Frame", "Frame unavailable", "Loading frame…",
     },
 };
+
+static_assert(STR[0][S_COUNT - 1] && STR[1][S_COUNT - 1], "Missing UI translation");

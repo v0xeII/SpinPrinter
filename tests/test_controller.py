@@ -574,6 +574,11 @@ class Api(Tmp):
                     self.assertEqual(status["web"], mode != "offline")
                     self.assertEqual(status["state"], "idle")
                     self.assertEqual(self.req("GET", "/api/wifi")[1], {"ap": False})
+                    c.request("GET", "/api/pins")
+                    board = json.loads(c.getresponse().read())
+                    self.assertEqual(board["pins"][:5], [5, 6, 7, 8, 9])
+                    self.assertEqual(board["pins"][-3:], [4, 10, 21])
+                    self.assertEqual(board["buzzer"], 20)
                     if mode == "offline":
                         c.request("GET", "/api/printer")
                         self.assertEqual(c.getresponse().status, 503)
@@ -778,6 +783,16 @@ class Api(Tmp):
         code, plan, _ = self.req("POST", "/api/plan", {"id": f["id"], "factor": 1.0})
         self.assertEqual(plan["revs"], 5)
         self.assertEqual(plan["warnings"], ["thin wall"])
+
+    def test_pins_are_the_active_board_only(self):
+        esp = self.pr.esp
+        self.assertEqual(self.req("GET", "/api/pins")[1], {"pins": []})
+        esp.pins = "9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21"
+        esp.buzzer = 20
+        self.assertEqual(self.req("GET", "/api/pins")[1],
+                         {"pins": [9, 8, 6, 7, 5, -1, 1, 40, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 10, 21], "buzzer": 20})
+        esp.connected = False
+        self.assertEqual(self.req("GET", "/api/pins")[1], {"pins": []})
 
     def test_frame_is_on_demand_and_revision_bound(self):
         path = "/api/frame?id=lib%2Fjob.spin&rev=abc&sample="
@@ -2669,6 +2684,17 @@ class SystemPage(Tmp):
         self.assertEqual((esp.pins, esp.nvs), (PINS, False))
         esp.on_line("PONG SpinScreen 0.8.6")  # another firmware: ask again
         self.assertIsNone(esp.pins)
+
+    def test_reboot_same_version_invalidates_pin_mapping(self):
+        esp = server.Esp.__new__(server.Esp)
+        esp.greeting, esp.web, esp.events, esp.version = [], None, queue.Queue(), "0.8.14"
+        esp.on_line("SPINPINS " + MINE + " nvs")
+        esp.on_line("CFG RPM 4.00 BUZZ 20")
+        self.assertEqual((esp.pins, esp.nvs, esp.buzzer), (MINE, True, 20))
+        esp.on_line("READY SpinPrinter 0.8.14")
+        self.assertIsNone(esp.pins)
+        self.assertIsNone(esp.buzzer)
+        self.assertFalse(esp.nvs)
 
     def test_cut_lines_change_nothing(self):
         # boards up to 0.8.5 lose the end of a line now and then; the next line ("OK") sticks to it.

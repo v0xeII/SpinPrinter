@@ -86,6 +86,7 @@
         if(options.method!=="DELETE") return json(files.map(f=>({...f,suggested:plan(f,{factor:status.settings.factor})})));
         { const i=files.findIndex(f=>f.id===searchParams.get("id")); if(i>=0) files.splice(i,1); }
         break;
+      case "/api/pins": return json({pins:[9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21],buzzer:20});
       case "/api/history": return json({prints:history});
       case "/api/printer":
         if(!options.body) return json(profile);

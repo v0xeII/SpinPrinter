@@ -181,7 +181,12 @@ static void handleLine(const char* buf) {
   }
   if (!haveScreen) {  // no UI to hand the rest to: say why
     if (!strcmp(buf, "PING")) sendLine(USB_PONG FW_VERSION);  // (the controller reads the version as the last word)
-    else sendLine("ERR no screen: check the screen's wires (config.h)");
+    else if (!strcmp(buf, "PINS")) {
+      char line[120];
+      snprintf(line, sizeof line, "SPINPINS %s nvs", boardSig);
+      sendLine(line);
+      sendLine("SPINBUILD " SPIN_BUILD);
+    } else sendLine("ERR no screen: check the screen's wires (config.h)");
     return;
   }
   if (!strcmp(buf, "POS")) {  // time-critical: answer right here
@@ -297,6 +302,7 @@ void setup() {
   // a tone on the motor driver's pins)
   uint32_t freePins = buzzerPins(board);
   s.buzzPin = (buzz < 32 && (freePins & (1u << buzz))) ? buzz : -1;
+  portal_board(board, s.buzzPin);
   buzzer_init();
   buzzer_pin(s.buzzPin);
   motor_init(toMotor(s), board.step, board.dir, board.en == 255 ? -1 : board.en);
@@ -311,6 +317,7 @@ void setup() {
     hal.joinWifi = station_join;
     hal.shareWifi = station_share;
     hal.pressed = input_pressed;
+    hal.board = &board;
     ui_init(hal, s, millis());
   }
   // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.

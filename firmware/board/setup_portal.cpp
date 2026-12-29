@@ -1,6 +1,7 @@
 // Same home page as the Pi. Keep Wi-Fi requests local and hand the other API
 // sockets to the normal serial transport, including the live status stream.
 #include "setup_portal.h"
+#include "board.h"
 #include "web_page.h"
 #ifdef ARDUINO
 #include <Arduino.h>
@@ -21,6 +22,8 @@ namespace {
 int listener = -1, client = -1;
 uint32_t opened, retry;
 char host[24], address[16];
+char pinList[96];
+int buzzerPin = -1;
 char buf[2048 + 32];  // reserve room for Connection: close
 size_t used, body, length;
 const unsigned char* content;
@@ -70,7 +73,9 @@ void reply(const char* status, const char* result, const char* token = nullptr, 
     content = webPage;
     contentLeft = sizeof webPage;
   } else {
-    if (token) {
+    if (!strcmp(result, "pins")) {
+      snprintf(json, 256, "{\"pins\":[%s],\"buzzer\":%d}", pinList, buzzerPin);
+    } else if (token) {
       snprintf(json, 256, "{\"ap\":true,\"token\":\"%s\",\"web\":%s,\"busy\":%s,\"state\":\"%s\"}",
                token, web ? "true" : "false", busy ? "true" : "false", result);
     } else snprintf(json, 256, "{\"state\":\"%s\"}", result);
@@ -223,8 +228,9 @@ void receive(bool idle, const char* token, bool web, const char* state) {
     if (!path || path >= strstr(buf, "\r\n")) return done();
     ++path;
     bool wifi = !strncmp(path, "/api/wifi ", 10);
+    bool pins = !strncmp(path, "/api/pins ", 10);
     bool index = !strncmp(path, "/ ", 2) || !strncmp(path, "/index.html ", 12) || !strncmp(path, "/?", 2);
-    if (!wifi && !index) {
+    if (!wifi && !index && !pins) {
       if (!strncmp(path, "/api/", 5) && strncmp(path, "/api/wifi", 9)) return forward(web);
       return reply("404 Not Found", "missing");
     }
@@ -232,6 +238,7 @@ void receive(bool idle, const char* token, bool web, const char* state) {
     if ((post ? !wifi : strncmp(buf, "GET ", 4) != 0) || !headers())
       return reply("400 Bad Request", "invalid");
     if (index) return reply("200 OK", nullptr);
+    if (pins) return reply("200 OK", "pins");
   }
   if (used < body + length) return;
   if (used > body + length || memchr(buf + body, 0, length)) return done();
@@ -255,6 +262,11 @@ void flushResponse() {
   if (!contentLeft) done();
 }
 }  // namespace
+
+void portal_board(const Board& board, int buzzer) {
+  board_sig(board, pinList, sizeof pinList);
+  buzzerPin = buzzer;
+}
 
 void portal_tick(bool enabled, bool idle, const char* ip, const char* token, bool web,
                  const char* state, unsigned port) {

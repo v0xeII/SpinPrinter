@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "fonts.h"
 #include "vial_fit.h"
 #include "qrcodegen.h"
 
@@ -246,7 +247,7 @@ static void backButton() {
   for (bool update : {false, true}) {
     ui_line(update ? "FW 0.8.15 usb" : "FW -", nowMs);
     keys({K_OK});  // the first selectable row is Check updates, below the facts
-    for (int i = 0; i < (update ? 5 : 4); ++i) keys({K_DOWN});
+    for (int i = 0; i < (update ? 6 : 5); ++i) keys({K_DOWN});
     frames(800);
     assert(visibleBackRow());
     ui_line(update ? "FW -" : "FW 0.8.15 usb", nowMs);  // the optional row moves mid-selection
@@ -665,12 +666,24 @@ static void shareSetup() {
   EXPECT("EV UPDCHECK");
   ui_line("UPD AVAIL 0.8.15", nowMs);
   keys({K_OK});
-  assert(ui_back_hit(100, 149) && !ui_back_hit(210, 149) && !ui_back_hit(32, 13));
+  assert(!ui_back_hit(100, 149) && ui_back_hit(240, 149) && !ui_back_hit(32, 13));
   keys({K_UP, K_OK});  // Back dismisses confirmation without sending the command
   EXPECT(nullptr);
   keys({K_OK, K_OK});
   EXPECT("EV UPDATE");
   ui_line("UPD IDLE", nowMs);
+  keys({K_DOWN, K_DOWN, K_OK});
+  auto pins = steadyFrame("GPIO map");
+  keys({K_OK});
+  assert(pins != steadyFrame("System menu"));
+  keys({K_DOWN, K_OK, K_OK});  // reboot defaults to Back
+  EXPECT(nullptr);
+  keys({K_OK, K_UP, K_OK});
+  EXPECT("EV REBOOT");
+  keys({K_DOWN, K_OK, K_OK});  // shutdown also defaults to Back
+  EXPECT(nullptr);
+  keys({K_OK, K_UP, K_OK});
+  EXPECT("EV POWEROFF");
   keys({K_BACK, K_BACK, K_UP, K_UP});
   ui_station("", "", false);
 }
@@ -838,6 +851,9 @@ static void reversibleSettings() {
 }
 
 int main() {
+  // A character missing from the flash font still draws a question mark.
+  assert(Canvas::textWidth(F_MD, "中") == Canvas::textWidth(F_MD, "?"));
+  assert(canvas.text(F_MD, 0, 60, "Тест中.spin", 0xFFFF) == Canvas::textWidth(F_MD, "Тест中.spin"));
   for (const char* start : {"\x80", "\xc2", "\xe2\x80", "\xf0\x9f\x94"}) {
     const char* p = start;
     assert(Canvas::nextCp(p) == '?' && p == start + strlen(start));
