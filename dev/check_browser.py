@@ -243,6 +243,46 @@ def verify_web(page, url, pr):
     viewport(page)
 
 
+def verify_optics(page):
+    loc = page.locator
+    with tempfile.TemporaryDirectory() as tmp:
+        for mode in ("fit", "focus", "center", "collimation", "runout"):
+            if mode == "fit":
+                loc('#choices [data-value="fit"]').click()
+            else:
+                loc("#more").select_option(mode)
+            assert page.evaluate("s=>boards.every(b=>b.projector.mode===s)", mode)
+            for left, right in ((440, 840), (395, 885), (0, 129), (505, 1280)):
+                path = (server.fit_pattern(tmp, 1280, 800, left, right) if mode == "fit" else
+                        server.optics_pattern(tmp, mode, 1280, 800, left, right))
+                blocks = page.evaluate("""([mode,l,r])=>{
+                    let blocks=[];opticalMask(mode,l,r,(...rect)=>blocks.push(rect));return blocks;
+                }""", [mode, left, right])
+                pixels = bytearray(1280*800)
+                for x, y, w, h, value in blocks:
+                    assert 0 <= x < x+w <= 1280 and 0 <= y < y+h <= 800
+                    for row in range(y, y+h):
+                        start = row*1280+x
+                        pixels[start:start+w] = bytes([value])*w
+                assert pixels == Path(path).read_bytes().split(b"\n", 1)[1], (mode, left, right)
+    loc("#more").select_option("memory")
+    expect(loc(".future .projector-output strong")).to_have_text("Метки совпали")
+    assert page.evaluate("boards[1].left===440 && boards[1].projector.left===395")
+    for w in (320, 375, 721, 850, 1024, 1440):
+        viewport(page, w)
+        no_scroll(page, "virtual vial")
+    viewport(page)
+    loc("#link button[data-value=one]").click()
+    loc(".future .back").click()
+    expect(loc(".future .projector-output strong")).to_have_text("Поле уже колбы")
+    assert page.evaluate("boards[1].projector.left===440 && boards[1].projector.right===840")
+    loc(".future .back").click()
+    expect(loc(".future .projector-output")).to_be_hidden()
+    expect(loc(".base .projector-output")).to_be_visible()
+    loc("#link button[data-value=both]").click()
+    print("Optics: 20 controller masks match offline masks. Draft preview, Back and blackout OK")
+
+
 def verify_comparison(page, path):
     page.goto(path.resolve().as_uri())
     loc = page.locator
@@ -274,6 +314,7 @@ def verify_comparison(page, path):
       theme='dark'; english=false;sceneName='home';refresh();
       return Object.keys(screens).length;
     }""")
+    verify_optics(page)
     loc('#choices [data-value="frames"]').click()
     assert page.evaluate("boards[1].outputs.at(-1).startsWith('VIEW ')")
     before = page.evaluate("boards[1].canvas.toDataURL()")

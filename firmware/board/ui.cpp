@@ -1341,9 +1341,11 @@ void ui_key(Key k, uint32_t nowMs) {
   if (screen == SC_FIT) {
     if (fit.saving) return;
     if (fit.recalling) {
-      if (k == K_UP || k == K_DOWN) fit.pick = cycleWithBack(fit.pick, fit.choices, k);
-      else {
-        if (k == K_OK) fit.set(fit.items[fit.pick].bounds);
+      if (k == K_UP || k == K_DOWN) {
+        fit.pick = cycleWithBack(fit.pick, fit.choices, k);
+        fit.set(backFocused ? fit.before : fit.items[fit.pick].bounds);
+      } else {
+        fit.set(k == K_OK ? fit.items[fit.pick].bounds : fit.before);
         fit.recalling = false;
       }
     } else if (editing) {
@@ -1361,7 +1363,7 @@ void ui_key(Key k, uint32_t nowMs) {
       go(SC_MENU);
     } else if (fit.sel == VialFit::RECALL) {
       if (fit.choices == 1) fit.set(fit.items[0].bounds);
-      else { fit.pick = 0; fit.recalling = true; }
+      else { fit.before = {fit.left, fit.right}; fit.pick = 0; fit.recalling = true; }
     } else if (fit.sel == VialFit::SAVE) {
       fit.saving = true;
       fit.dirty = false;

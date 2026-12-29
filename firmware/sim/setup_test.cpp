@@ -429,6 +429,10 @@ static void fitVial() {
   EXPECT("EV FIT PREVIEW 439 840");
   keys({K_DOWN, K_OK, K_UP, K_OK});  // Back from memory leaves the fit active
   EXPECT(nullptr);
+  keys({K_OK, K_DOWN});  // preview each recalled pair before choosing it
+  EXPECT("EV FIT PREVIEW 12 400");
+  keys({K_BACK});
+  EXPECT("EV FIT PREVIEW 439 840");  // restore the unsaved draft, not the initial bounds
   keys({K_OK, K_DOWN, K_OK});
   EXPECT("EV FIT PREVIEW 12 400");
   keys({K_OK, K_OK});  // initial bounds, still a draft

@@ -67,6 +67,7 @@ def main():
     template = (ASSETS / "index.html").read_text(encoding="utf-8")
     page = template.replace("/*BOARD_JS*/", (ASSETS / "board.js").read_text(encoding="utf-8"))
     page = page.replace("/*SPIN_JS*/", (ASSETS / "spin.js").read_text(encoding="utf-8"))
+    page = page.replace("/*OPTICS_JS*/", (ASSETS / "optics.js").read_text(encoding="utf-8"))
     data = {
         "SAMPLE": contents(args.sample) if args.sample else "",
         "BASE_ID": html.escape(base[:7]), "PREVIEW_ID": html.escape(preview[:7]),
