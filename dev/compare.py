@@ -68,13 +68,17 @@ def main():
     page = template.replace("/*BOARD_JS*/", (ASSETS / "board.js").read_text(encoding="utf-8"))
     page = page.replace("/*SPIN_JS*/", (ASSETS / "spin.js").read_text(encoding="utf-8"))
     page = page.replace("/*OPTICS_JS*/", (ASSETS / "optics.js").read_text(encoding="utf-8"))
+    panel = ROOT / "controller" / "web" / "index.html"
+    # Keep one copy of the exact offline SVG in the source tree.
+    brand = panel.read_text(encoding="utf-8").split('id="brandIcon"', 1)[1].split('href="', 1)[1].split('"', 1)[0]
     data = {
+        "BRAND_ICON": html.escape(brand, quote=True),
         "SAMPLE": contents(args.sample) if args.sample else "",
         "BASE_ID": html.escape(base[:7]), "PREVIEW_ID": html.escape(preview[:7]),
         "BASE_WASM": contents(modules[0]), "PREVIEW_WASM": contents(modules[1]),
         "WEB_DEMO": contents(ASSETS / "web.js"),
         "BASE_WEB": contents(before / "controller" / "web" / "index.html"),
-        "PREVIEW_WEB": contents(ROOT / "controller" / "web" / "index.html"),
+        "PREVIEW_WEB": contents(panel),
     }
     for key, value in data.items():
         page = page.replace("@@" + key + "@@", value)
