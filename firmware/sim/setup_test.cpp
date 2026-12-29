@@ -524,9 +524,20 @@ static void shareSetup() {
   // Start at Print. The controller's offline URL must not suppress the AP QR.
   ui_line("URL http://127.0.0.1", nowMs);
   assert(!ui_pi_address());
+  ui_line("SYS ip=- wifi=- ver=0.8.12", nowMs);
   auto home = steadyFrame("home");
   ui_access_point("Spin-AB0123", "ABCDEF234567", false);
-  assert(home == steadyFrame("home with AP"));
+  auto checkLinkLabel = [&](const char* title) {
+    // Only the connection row can change. QR and credentials stay off Home.
+    auto updated = steadyFrame(title);
+    assert(home != updated);
+    for (size_t i = 0; i < home.size(); ++i)
+      if (home[i] != updated[i] && (i % 320 < 166 || i / 320 < 132 || i / 320 >= 178)) {
+        fprintf(stderr, "%s changed outside the network label at %zu,%zu\n", title, i % 320, i / 320);
+        exit(1);
+      }
+  };
+  checkLinkLabel("home with AP");
   keys({K_DOWN, K_OK});
   auto join = steadyFrame("join AP");
   checkConnectCode("WIFI:T:WPA;S:Spin-AB0123;P:ABCDEF234567;;");
@@ -542,7 +553,7 @@ static void shareSetup() {
   checkConnectCode("http://192.0.2.6");
   ui_access_point("", "", false);
   keys({K_BACK, K_UP});
-  assert(home == steadyFrame("home with station"));
+  checkLinkLabel("home with station");
   ui_line("SYS ip=192.0.2.99 wifi=- ver=0.8.12", nowMs);
   keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_DOWN, K_DOWN, K_DOWN, K_OK});
   keys({K_DOWN, K_OK, K_BACK});  // cancelled sharing
@@ -619,13 +630,13 @@ static void reversibleSettings() {
   keys({K_DOWN, K_DOWN, K_OK, K_OK, K_OK});  // Motor, manual spin
   EXPECT("EV SPIN 1");
   keys({K_DOWN, K_OK, K_DOWN});
-  assert(motorRpm == 4.5f);
+  assert(motorRpm == 4.1f);
   keys({K_BACK});
   assert(motorRpm == 4.f && saves == savedBefore);
   EXPECT(nullptr);
   keys({K_OK, K_DOWN, K_OK});
-  EXPECT("EV RPM 4.50");
-  assert(saves == savedBefore + 1 && saved.rpm == 4.5f);
+  EXPECT("EV RPM 4.10");
+  assert(saves == savedBefore + 1 && saved.rpm == 4.1f);
   keys({K_OK, K_UP, K_OK});
   EXPECT("EV RPM 4.00");
   keys({K_DOWN, K_DOWN, K_OK, K_DOWN, K_BACK});  // ramp
