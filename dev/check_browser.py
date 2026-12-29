@@ -170,7 +170,7 @@ def verify_web(page, url, pr):
     loc("#query").fill("пусто")
     expect(loc("[data-clear]")).to_be_visible()
     loc("[data-clear]").click()
-    loc("#source").select_option("lib")
+    loc('#source [data-src="lib"]').click()
     expect(loc("#files .go")).to_have_count(1)
     loc("#files .go").click()
     expect(loc("#shName")).to_have_text("О_Брайен.spin")  # local upload normalizes the apostrophe
@@ -178,7 +178,7 @@ def verify_web(page, url, pr):
     page.keyboard.press("Escape")
     expect(loc("#sheet")).to_be_hidden()
     assert page.evaluate("document.activeElement.classList.contains('go')")
-    loc("#source").select_option("")
+    loc('#source [data-src=""]').click()
     loc("#files .go").filter(has_text="Решётка").click()
     expect(loc("#shGo")).to_be_enabled()
     # Invalid demo MP4, then a controlled decoder. Closing either way keeps
@@ -496,7 +496,8 @@ def verify_comparison(page, path):
                 verify_logo(frame)
                 expect(frame.locator("#vial,#knot,.brand svg")).to_have_count(0)
                 recent = frame.locator("#heroBtns .recent button")
-                expect(recent).to_have_text("Решётка.spin")
+                expect(recent.locator("b")).to_have_text("Решётка.spin")
+                expect(recent.locator("small")).to_contain_text("OpenCAL")
                 assert recent.locator("span").evaluate("e => e.scrollWidth <= e.clientWidth")
                 recent.click()
                 expect(frame.locator("#shName")).to_have_text("Решётка.spin")
@@ -597,9 +598,145 @@ def verify_local_file(page):
     print("Local .spin: sample, PNG, changed angles, guides, rapid seek, failed load, web and close OK")
 
 
+def verify_type(frame):
+    fonts = frame.evaluate("""async() => {
+      await document.fonts.ready;
+      return [...document.fonts].filter(f=>f.status==="loaded").map(f=>f.family);
+    }""")
+    assert set(fonts) == {"Onest", "Syne"}, fonts
+    assert frame.locator(".brand").evaluate("b=>getComputedStyle(b).fontFamily").startswith("Syne")
+    assert frame.locator("#state").evaluate("h=>getComputedStyle(h).fontFamily").startswith("Onest")
+
+
+def verify_controls(page):
+    # Exercise the actual copy sent by the ESP. Only the optional text face should
+    # be obtained from the Pi after the two initial API requests.
+    import gzip
+    import re
+    header = (ROOT / "firmware/board/web_page.h").read_text(encoding="ascii")
+    embedded = gzip.decompress(bytes.fromhex(" ".join(re.findall(r"0x([0-9a-f]{2})", header))))
+    assert b'<style id="onest">' not in embedded
+    with local_printer() as (url, pr):
+        loc = page.locator
+        viewport(page)
+        page.route(url, lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=embedded))
+        page.goto(url)
+        expect(loc("#printer")).to_be_visible()
+        expect(loc("#onest")).to_have_attribute("href", "/api/type.css")
+        page.wait_for_function("() => Array.from(document.fonts).filter(f=>f.status==='loaded').length===2")
+        verify_type(page)
+        page.unroute(url)
+        loc("#theme").click()
+        expect(loc("#theme")).to_have_attribute("aria-checked","false")
+        expect(loc("html")).to_have_attribute("data-theme","light")
+        loc("#theme").click()
+        loc("#files .go").first.click()
+        expect(loc("#shGo")).to_be_enabled()
+        value = float(loc("#shRpm").input_value())
+        loc('[aria-controls="shRpm"][data-jog="-1"]').click()
+        expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "false")
+        assert abs(float(loc("#shRpm").input_value()) - (value - .1)) < .000001
+        expect(loc("#shGo")).to_be_enabled()
+        loc("#shRpm").press("ArrowUp")
+        assert abs(float(loc("#shRpm").input_value()) - value) < .000001
+        loc("#autoRpm").click()
+        expect(loc("#autoRpm")).to_have_attribute("aria-pressed", "true")
+        loc("#shTurns").fill("1")
+        loc('[aria-controls="shTurns"][data-jog="-1"]').click()
+        expect(loc("#shTurns")).to_have_value("1")
+        loc('[aria-controls="shTurns"][data-jog="1"]').click()
+        expect(loc("#shTurns")).to_have_value("2")
+        loc("#shBack").click()
+        loc('[data-tab="projector"]').click()
+        loc('[aria-controls="expN"][data-jog="1"]').click()
+        page.wait_for_function("() => !savingExposure && S.settings.factor===1.01")
+        assert pr.settings["factor"] == 1.01
+        loc('[data-tab="settings"]').click()
+        expect(loc("#pSave")).to_be_disabled()
+        expect(loc("#pGear")).to_have_count(1)
+        assert loc("#pGear").evaluate("e=>e.tagName==='OUTPUT'")
+        loc("#pName").fill("Из браузера")
+        # A profile change independent of the draft should merge without any dialog.
+        assert pr.set_profile({"vial_diameter_mm":24}) is None
+        expect(loc("#pDiam")).to_have_value("24")
+        expect(loc("#pName")).to_have_value("Из браузера")
+        expect(loc("#conflict")).to_be_hidden()
+        assert pr.set_profile({"name":"Со слайсера"}) is None
+        expect(loc("#conflict")).to_be_visible()
+        expect(loc("#conflictValues")).to_contain_text("Со слайсера")
+        expect(loc("#pSave")).to_be_disabled()
+        loc("#pKeep").click()
+        expect(loc("#pSave")).to_be_enabled()
+        loc("#pSave").click()
+        expect(loc("#context")).to_have_text("Из браузера")
+        assert pr.profile()["vial"]["diameter_mm"] == 24
+        loc("#pName").fill("Второе имя")
+        assert pr.set_profile({"name":"Новое имя"}) is None
+        expect(loc("#conflict")).to_be_visible()
+        loc("#pReset").click()
+        expect(loc("#pName")).to_have_value("Новое имя")
+        expect(loc("#pSave")).to_be_disabled()
+        assert not pr.history
+    print("Web: exact ESP page, both fonts, theme, jog controls and concurrent profile edits OK")
+
+
+def verify_slicer_handoff(page, source, sample):
+    """Use the actual desktop HTTP client on loopback with an isolated fake printer."""
+    sys.path.insert(0, str(source.resolve()))
+    from spinslicer import printer_link as slicer
+
+    with local_printer() as (url, pr):
+        loc = page.locator
+        target = slicer.PrinterAddress("127.0.0.1", urlparse(url).port)
+        viewport(page, 390, 710)
+        page.goto(url)
+        expect(loc("#files .go")).to_have_count(2)
+        expect(loc("#context")).to_have_text("Workshop")
+        verify_type(page)
+        assert slicer.get_printer_profile(target)["id"] == pr.settings["printer_id"]
+        with tempfile.TemporaryDirectory() as tmp:
+            if not sample:
+                sample = Path(tmp) / "Деталь 4.spin"
+                make_spin(sample)
+            loc("#query").fill("фильтр")
+            expect(loc("[data-clear]")).to_be_visible()
+            slicer.upload(target, str(sample))
+            expect(loc("#heroBtns .recent b")).to_have_text(sample.name)
+            expect(loc("#heroBtns .recent>span")).to_have_text("Получен файл")
+            expect(loc("#query")).to_have_value("фильтр")
+            loc("#heroBtns button").click()
+            expect(loc("#shName")).to_have_text(sample.name)
+            expect(loc("#shGo")).to_be_enabled()
+            with mock.patch.object(pr, "send_shape"):
+                req = slicer.start_print(target, sample.name)
+            assert req["state"] == "waiting_confirm"
+            expect(loc("#sheet")).to_be_hidden()
+            expect(loc('[data-act="decline"]')).to_be_in_viewport()
+            expect(loc("#state")).to_have_text(sample.name)
+            assert not pr.history and not pr.job
+            loc('[data-act="decline"]').click()
+            expect(loc('[data-act="decline"]')).to_have_count(0)
+            assert slicer.get_state(target)["request"]["state"] == "cancelled"
+            assert not pr.history and not pr.job
+            loc("[data-clear]").click()
+            expect(loc("#files .go")).to_have_count(3)
+            slicer.write_profile(target, {"vial_diameter_mm": 32, "vial_wall_mm": 2})
+            loc('[data-tab="settings"]').click()
+            expect(loc("#pDiam")).to_have_value("32")
+            expect(loc("#pWall")).to_have_value("2")
+            loc("#pDiam").fill("36")
+            loc("#pSave").click()
+            expect(loc("#pSave")).to_be_disabled()
+            page.wait_for_function("() => !savingProfile && PROF.vial.diameter_mm===36")
+            assert slicer.get_printer_profile(target)["vial"]["diameter_mm"] == 36
+    print("SpinSlicer: upload, live library, physical confirmation, decline and two-way profile OK")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", type=Path, help="Also test an offline Compare.html file")
+    parser.add_argument("--slicer", type=Path, help="Local SpinSlicer checkout for end-to-end handoff tests")
+    parser.add_argument("--sample", type=Path, help="Optional test .spin to pass through the real desktop client")
     args = parser.parse_args()
     errors = []
     with sync_playwright() as pw, local_printer() as (url, pr):
@@ -608,8 +745,11 @@ def main():
             page = browser.new_page(locale="ru-RU", color_scheme="dark", viewport={"width":1260,"height":840})
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("request", lambda r: errors.append(r.url[:100]) if urlparse(r.url).scheme in
-                    ("http", "https") and not r.url.startswith(url) else None)
+                    ("http", "https") and urlparse(r.url).hostname!="127.0.0.1" else None)
             page.set_default_timeout(6500)
+            verify_controls(page)
+            if args.slicer:
+                verify_slicer_handoff(page, args.slicer, args.sample)
             verify_interruption(page, url, pr)
             verify_web(page, url, pr)
             if args.compare:

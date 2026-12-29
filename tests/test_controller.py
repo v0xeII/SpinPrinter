@@ -714,12 +714,17 @@ class Api(Tmp):
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=12)) as c:
                 if mode:
                     import gzip
+                    import re
                     import urllib.parse
-                    # The exact same controller page is served by the board without Pi or Internet.
+                    # The AP serves the same controls offline. The optional Onest text
+                    # font is the only resource omitted from the 4 MB ESP32 image.
                     c.request("GET", "/")
                     page = c.getresponse()
                     self.assertEqual(page.getheader("Content-Encoding"), "gzip")
-                    self.assertEqual(gzip.decompress(page.read()), self.req("GET", "/", raw=True)[1].replace(b"\r\n", b"\n"))
+                    html = self.req("GET", "/", raw=True)[1].replace(b"\r\n", b"\n")
+                    html, removed = re.subn(rb'<style id="onest">.*?</style>\n', b"", html, flags=re.S)
+                    self.assertEqual(removed, 1)
+                    self.assertEqual(gzip.decompress(page.read()), html)
                     c.request("GET", "/api/wifi")
                     status = json.loads(c.getresponse().read())
                     self.assertTrue(status["ap"])
@@ -1009,6 +1014,18 @@ class Api(Tmp):
                 if compressed:
                     self.assertLess(len(body), len(page)//2)
                 self.assertEqual(gzip.decompress(body) if compressed else body, page)
+
+    def test_optional_webfont_matches_the_standalone_page(self):
+        import base64
+
+        page = self.req("GET", "/", raw=True)[1]
+        code, css, mime = self.req("GET", "/api/type.css", raw=True)
+        self.assertEqual(code, 200)
+        self.assertIn("text/css", mime)
+        self.assertIn(b'<style id="onest">' + css + b"</style>", page)
+        data = css.split(b"data:font/woff2;base64,", 1)[1].split(b'"', 1)[0]
+        self.assertTrue(base64.b64decode(data, validate=True).startswith(b"wOF2"))
+        self.assertLess(len(data), 65536)
 
     def test_preview_video_turns_matches_saved_override_without_writing(self):
         wb(os.path.join(self.usb, "tagged.mp4"), VIDEO)
@@ -2500,9 +2517,14 @@ class PageSafety(Tmp):
         self.assertEqual(pr.state, "idle")
 
     def test_the_page_needs_no_internet(self):
-        html = open(os.path.join(os.path.dirname(server.__file__), "web", "index.html"), encoding="utf-8").read()
+        import re
+
+        with open(os.path.join(os.path.dirname(server.__file__), "web", "index.html"), encoding="utf-8") as src:
+            html = src.read()
         self.assertNotIn("googleapis", html)
-        self.assertNotIn("https://", html.split("<body", 1)[0])
+        # License comments include author URLs. They must never initiate network requests.
+        head = re.sub(r"/\*.*?\*/", "", html.split("<body", 1)[0], flags=re.S)
+        self.assertNotRegex(head, r"https?://")
 
 
 class ResinCorrection(Tmp):

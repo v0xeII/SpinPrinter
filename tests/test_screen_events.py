@@ -27,8 +27,11 @@ class ScreenEvents(Tmp):
         self.p.send_list(0)
         return f"RUN {self.p.list_generation} 0 1 100 0 auto end"
 
+    @mock.patch.object(server.time, "monotonic", new=lambda: 60.)
     def test_expired_screen_commands_cannot_start(self):
         p = self.p
+        # A freshly started VM can have less than 15 s uptime. The click is
+        # old, but must still be newer than the zero stop/reset timestamps.
         stamp = time.monotonic() - 15
         p.esp.on_print_event(self.page(), stamp)
         p.send_list()
