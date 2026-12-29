@@ -738,6 +738,37 @@ static void pagedLibrary() {
   }
   keys({K_OK});
   EXPECT("EV LIST 0");
+  // A partial terminator or malformed speed must retry the page, never
+  // open a job with data retained from the preceding response.
+  for (int pass = 0; pass < 2; ++pass) {
+    ui_line("FL BEGIN 1 0 3 5 1 1 0 101 0", nowMs);
+    ui_line(autoPlan[0], nowMs);
+    ui_line(pass ? "FL SPEED 0 3.0000x" : "FL SPEED 0 3.0000", nowMs);
+    ui_line("FL EXPOSURE 100", nowMs);
+    ui_line(pass ? "FL END 101" : "FL END 101x", nowMs);
+    EXPECT("EV LIST 0");
+  }
+  ui_line("FL BEGIN 1 0 3 5 1 1 0 101 0", nowMs);
+  ui_line("FL 0 4 1 1200 4 15 1 many.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 101", nowMs);
+  keys({K_OK, K_DOWN, K_DOWN, K_DOWN, K_OK, K_UP, K_OK, K_DOWN, K_DOWN, K_DOWN, K_OK});
+  EXPECT("EV RUN 101 0 1199 100.00 3.0 auto end");
+  returnHome();
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 3 5 1 1 0 101 0", nowMs);
+  ui_line("FL 0 4 1 80000 4 15 1 limit.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 200", nowMs);
+  ui_line("FL END 101", nowMs);
+  keys({K_OK, K_OK});
+  EXPECT(nullptr);
+  returnHome();
+
+  keys({K_OK});
+  EXPECT("EV LIST 0");
   ui_line("FL BEGIN 1 0 3 5 1 33 0 101 0", nowMs);
   ui_line("FL 0 4.00 1 6.00 4.0 15.000 1 тест.spin", nowMs);
   ui_line("FL SPEED 0 10.0000", nowMs);

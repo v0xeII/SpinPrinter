@@ -262,7 +262,7 @@ async function openLocalPrint(file,revision) {
     v.width<=16384 && v.height<=16384 && v.width*v.height<=36000000);
   const turn=v.frames_per_rev??v.frames, need=p.revolutions;
   requireSpin(Number.isInteger(turn) && turn>0 && turn<=Math.min(v.frames,100000) &&
-    (need==null || (Number.isFinite(need) && need>0 && need<=100000)));
+    (need==null || (Number.isFinite(need) && need>=.00001 && need<=100000)));
   const video=await get(v.file||"video.mp4","video/mp4",file.size);
   requireSpin(video, "В файле нет видео с проекциями.");
   // Avoid allocating a second copy of large videos just for a local preview.

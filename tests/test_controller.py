@@ -121,6 +121,26 @@ class SpinFormat(Tmp):
         self.assertEqual(plan["resin"]["gel_dose_mj_cm3"], 12.0)
         self.assertEqual(plan["format"], "spin")
 
+    def test_extreme_numbers_do_not_reach_playback_or_overflow_the_dial(self):
+        for speed in (1e-305, 1e306):
+            self.bad("fps", meta=spin_meta(video_fps=speed))
+        self.bad("frames_per_rev", meta=spin_meta(video_frames_per_rev=2**31))
+        for turns in (1e-300, 1e306):
+            self.bad("revolutions", meta=spin_meta(plan={"revolutions": turns}))
+
+    def test_damaged_deflate_stream(self):
+        path = self.path("broken.spin")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("spin.json", json.dumps(spin_meta()))
+            z.writestr("video.mp4", VIDEO)
+        data = bytearray(rb(path))
+        data[30 + len("spin.json")] = 7  # reserved DEFLATE block type
+        wb(path, data)
+        with self.assertRaises(server.SpinError):
+            server.read_spin(path)
+        with self.assertRaises(server.SpinError):
+            server.extract_spin(path, self.path("out"))
+
     def test_spin_json_first_and_stored(self):
         with zipfile.ZipFile(make_spin(self.path("a.spin"))) as z:
             self.assertEqual(z.namelist()[0], "spin.json")
@@ -191,6 +211,22 @@ class LibraryTest(Tmp):
         self.usb = self.path("usb", "STICK")
         os.makedirs(self.usb)
         self.lib = server.Library(self.path("data"), lambda: [self.usb])
+
+    def test_zero_rpm_and_unusable_sidecars_do_not_hide_another_file(self):
+        for name in ("err_0rpm.mp4", "bad.mp4", "bad2.mp4", "correct_6rpm.mp4"):
+            wb(os.path.join(self.usb, name), VIDEO)
+        wb(os.path.join(self.usb, "bad.spin.json"), b'{"revolutions": 1e305}')
+        wb(os.path.join(self.usb, "bad2.spin.json"), b'{"frames_per_rev": 1e305}')
+        with mock.patch.object(server, "probe", return_value={"frames": 600, "fps": 60}), \
+                mock.patch.object(self.lib, "_thumb_from_video"):
+            files = {f["name"]: f for f in self.lib.list()}
+            self.assertEqual(len(files), 4)
+            self.assertEqual(files["correct_6rpm.mp4"]["rpm"], 6)
+            for name in ("err_0rpm.mp4", "bad.mp4", "bad2.mp4"):
+                f = files[name]
+                self.assertIn("error", f)
+                self.assertNotIn("rpm", f)
+                self.assertIn("error", self.lib.resolve(f["id"])[0])
 
     def test_usb_mount_preserves_fat_unicode(self):
         opts = server.UsbWatcher._mount_options
@@ -1273,6 +1309,17 @@ class WholeTurns(Tmp):
     def plan(self, pr, plan_revs, rpm=4.0, **kw):
         f = {"plan_revs": plan_revs, "rpm": rpm, "rev_s": 60.0 / rpm, "fps": 24, "tolerance_pct": 6.0}
         return pr.plan_for(f, **kw)
+
+    def test_automatic_count_obeys_the_same_limit_as_a_manual_print(self):
+        pr, usb = make_printer(self.tmp, factor=2)
+        make_spin(os.path.join(usb, "long.spin"), meta=spin_meta(plan={"revolutions": 80000}))
+        f = pr.panel_files()[0]
+        self.assertNotIn("suggested", f)
+        self.assertIn("100 000", pr.start(f["id"]))
+        self.assertFalse(pr.proj.sent)
+        pr.send_list(0)
+        self.assertTrue(any(line.startswith("FL END ") for line in pr.esp.sent))
+        self.assertEqual(pr.plan_for(pr.lib.resolve(f["id"])[0], factor=1)["revs"], 80000)
 
     def test_the_fraction_goes_into_the_speed(self):
         pr, _ = make_printer(self.tmp)
