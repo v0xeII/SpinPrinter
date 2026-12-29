@@ -10,12 +10,16 @@
 
 #include "ui.h"
 #include "fonts.h"
+#include "board.h"
+#include "spinny.h"
 #include "vial_fit.h"
 #include "qrcodegen.h"
 
 static uint16_t pixels[320 * 240];
 static Canvas canvas(320, 240, pixels);
 static uint32_t nowMs = 0;
+static Board wiring = board_compiled();
+static int brightness;
 static float motorRpm = 0;
 static bool moving = false;
 static int moves = 0;
@@ -158,6 +162,12 @@ static void printTelemetry() {
     exit(1);
   }
   ui_line("SPIN 0", nowMs);
+  keys({K_BACK, K_BACK, K_BACK});
+  EXPECT("EV STOP");
+  frames(4200);  // STOP lost but telemetry and the connection survived
+  EXPECT(nullptr);
+  keys({K_BACK, K_BACK});
+  EXPECT("EV STOP");
   ui_line("STATE IDLE", nowMs);
   frames(320);
   EXPECT(nullptr);
@@ -191,6 +201,12 @@ static void completionFeedback() {
   finish("STATE DONE 20");
   keys({K_OK});
   EXPECT("EV RESULT ok 20");  // new controller with a legacy player
+  ui_line("STATE PRINT", nowMs);
+  ui_line("STATE DONE 21", nowMs);
+  ui_key(K_OK, nowMs);  // a click on details queued before the print ended
+  EXPECT(nullptr);
+  frames(600);
+  keys({K_BACK});
 }
 
 static bool visibleBackRow() {
@@ -295,12 +311,45 @@ static void backButton() {
 
 static void printSetup() {
   ui_line("ASK 5 80 sample.spin", nowMs);
+  ui_frame(canvas, nowMs - 12);  // scheduled frame time before the command
+  assert(!ui_radio_idle());
   ui_key(K_OK, nowMs);  // a click already queued before the prompt appeared
   EXPECT(nullptr);
   frames(600);
   assert(ui_back_hit(280, 186));
   keys({K_DOWN, K_OK});
   EXPECT("EV NO");
+  ui_line("ASK 5 80 old.spin", nowMs);
+  frames(640);
+  ui_line("ASK 7 110 new.spin", nowMs);  // previous ASK END was lost
+  ui_key(K_OK, nowMs);
+  EXPECT(nullptr);
+  frames(640);
+  moving = true;
+  keys({K_OK});
+  EXPECT(nullptr);
+  moving = false;
+  keys({K_OK, K_OK});
+  EXPECT("EV GO");
+  nowMs += 4000;  // Pi unplugged after GO, before any print telemetry
+  ui_frame(canvas, nowMs);
+  assert(ui_radio_idle());
+  ui_line("PING", nowMs);
+  frames(640);
+  ui_line("ASK 5 80 expired.spin", nowMs);
+  nowMs += 600000;
+  ui_line("PING", nowMs);  // foreground key can precede the next LCD refresh
+  ui_key(K_OK, nowMs);
+  EXPECT(nullptr);
+  ui_frame(canvas, nowMs);
+  assert(ui_radio_idle());
+  ui_line("ASK 5 80 no-reply.spin", nowMs);
+  frames(640);
+  keys({K_OK});
+  EXPECT("EV GO");
+  frames(10400);  // no job status despite a working serial link
+  assert(ui_radio_idle());
+  frames(320);
   openSetup(true, true);
   keys({K_OK});
   EXPECT("EV PRINT_JOB 0 6 1.25 3");
@@ -372,6 +421,8 @@ static void projectorSettings() {
   EXPECT("EV EXPOSURE SET 102.25");
   ui_line("EXPOSURE SAVED 102.25", nowMs);
   ui_line("EXPOSURE 450", nowMs);   // older software allowed a wider range
+  keys({K_OK, K_OK});              // viewing it cannot change the printer profile
+  EXPECT(nullptr);
   keys({K_OK, K_DOWN, K_OK});
   EXPECT("EV EXPOSURE SET 300.00");
   ui_line("EXPOSURE SAVED 300", nowMs);
@@ -379,6 +430,10 @@ static void projectorSettings() {
   keys({K_OK, K_UP, K_UP, K_OK});
   EXPECT("EV EXPOSURE SET 30.00");
   ui_line("EXPOSURE SAVED 30", nowMs);
+  keys({K_OK, K_DOWN});
+  ui_line("EXPOSURE 90", nowMs);  // another client changed the profile
+  keys({K_OK});
+  EXPECT(nullptr);
   frames(320);
 }
 
@@ -704,6 +759,12 @@ static void shareSetup() {
   assert(!ui_back_hit(100, 149) && ui_back_hit(240, 149) && !ui_back_hit(32, 13));
   keys({K_UP, K_OK});  // Back dismisses confirmation without sending the command
   EXPECT(nullptr);
+  keys({K_OK});
+  ui_line("UPD IDLE", nowMs);
+  ui_key(K_OK, nowMs);  // the offered update vanished
+  EXPECT(nullptr);
+  frames(640);
+  ui_line("UPD AVAIL 0.8.15", nowMs);
   keys({K_OK, K_OK});
   EXPECT("EV UPDATE");
   ui_line("UPD IDLE", nowMs);
@@ -711,6 +772,13 @@ static void shareSetup() {
   auto pins = steadyFrame("GPIO map");
   keys({K_OK});
   assert(pins != steadyFrame("System menu"));
+  ui_line("FW 0.8.15 usb", nowMs);
+  keys({K_DOWN, K_OK});
+  ui_line("FW -", nowMs);
+  ui_key(K_OK, nowMs);
+  EXPECT(nullptr);
+  frames(640);
+  keys({K_DOWN, K_DOWN, K_DOWN});  // Back -> updates -> share -> GPIO
   keys({K_DOWN, K_OK, K_OK});  // reboot defaults to Back
   EXPECT(nullptr);
   keys({K_OK, K_UP, K_OK});
@@ -748,8 +816,49 @@ static void radioSetup() {
   ui_station("", "", false);
 }
 
+// Compare the rendered right column using the firmware's own glyphs.
+static void exposureRow(const char* value, bool views = false) {
+  int y = views ? 124 : 139;
+  uint16_t expected[320 * 24];
+  Canvas c(320, 24, expected);
+  c.clear(pal::BG);
+  assert(Canvas::textWidth(F_MD, value) <= 180);
+  c.textRight(F_MD, 303, 17, value, pal::LIGHT);
+  for (int dy = 0; dy < 22; ++dy)
+    if (memcmp(expected + dy * 320 + 121, pixels + (y - 17 + dy) * 320 + 121, 183 * sizeof(uint16_t))) {
+      fprintf(stderr, "Exposure row does not read %s\n", value);
+      exit(1);
+    }
+}
+
 static void pagedLibrary() {
   ui_line("SYS ip=- wifi=- hdmi=1 ver=0.8.14 ui=2", nowMs);
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 75.5 5 1 1 0 99 0", nowMs);
+  ui_line("FL 0 4 0 5 4 15 1 пауза.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 99", nowMs);
+  keys({K_OK});
+  exposureRow("100%");
+  keys({K_UP, K_OK, K_DOWN, K_OK, K_DOWN, K_OK});
+  EXPECT("EV RUN 99 0 5 100.00 76.5 auto end");
+  returnHome();
+  // Four turns for a 5.0005-turn plan need more than the controller's
+  // 20% trim. It keeps 4 rpm, so 60 s of light misses the 75 s target.
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 0 3.5 5 1 1 0 105 0", nowMs);
+  ui_line("FL 0 4 0 5.0005 4 15 1 trim.spin", nowMs);
+  ui_line("FL SPEED 0 10.0000", nowMs);
+  ui_line("FL EXPOSURE 100", nowMs);
+  ui_line("FL END 105", nowMs);
+  keys({K_OK, K_DOWN, K_DOWN, K_DOWN, K_OK, K_UP, K_OK});
+  exposureRow("100% · цель 75.0 с");
+  keys({K_DOWN, K_DOWN, K_DOWN, K_OK});
+  EXPECT("EV RUN 105 0 4 100.00 3.5 auto end");
+  returnHome();
   const char* autoPlan[] = {
     "FL 0 3.00000 1 5.55000 4.0 20.000 1 near.spin",
     "FL 0 3.30000 1 32.40000 4.0 18.182 1 many.spin",
@@ -836,6 +945,7 @@ static void pagedLibrary() {
   assert(missing == steadyFrame("Back from missing record"));
   keys({K_UP, K_OK, K_OK});
   EXPECT(nullptr);  // restoring values cannot send a print
+  exposureRow("104.25% · цель 93.8 с");
   keys({K_BACK, K_BACK, K_OK, K_OK});
   EXPECT(nullptr);
   keys({K_OK});
@@ -861,6 +971,7 @@ static void viewProjection() {
   ui_line("FL EXPOSURE 100", nowMs);
   ui_line("FL END 105", nowMs);
   keys({K_OK, K_UP});
+  exposureRow("100%", true);
   auto selected = steadyFrame("Frames button");
   keys({K_OK});
   EXPECT("EV VIEW 105 0 1 0");
@@ -939,6 +1050,57 @@ static void reversibleSettings() {
   EXPECT(nullptr);
 }
 
+static void motorInterlocks() {
+  int previous = moves;
+  ui_line("RPM 4", nowMs);
+  keys({K_DOWN, K_DOWN, K_OK, K_OK, K_UP, K_UP, K_UP});  // exactly one turn
+  keys({K_OK, K_OK});
+  MOTION(previous + 1, true);
+  motorSpin(false, 0);
+  frames(320);
+  MOTION(previous + 1, false);  // no second turn queued during the first
+  motorRpm = 1;                 // still slowing down
+  keys({K_OK});
+  ui_line("SPIN 0", nowMs);
+  frames(320);
+  MOTION(previous + 1, false);  // a remote Stop cancels a deferred test too
+  keys({K_BACK, K_BACK, K_UP, K_UP});
+  ui_line("SYS ui=1", nowMs);
+  openSetup(true);
+  moving = true;
+  keys({K_OK});
+  EXPECT(nullptr);
+  moving = false;
+  keys({K_BACK, K_BACK});
+  ui_line("FILE interrupted.spin", nowMs);
+  ui_line("RPM 5", nowMs);
+  ui_line("SPIN 1", nowMs);
+  assert(motorRpm == 5);
+  nowMs += 4000;  // interrupted before STATE PRINT
+  ui_frame(canvas, nowMs);
+  assert(motorRpm == 0);
+  EXPECT(nullptr);
+}
+
+static void backlightSleep() {
+  for (int pin : {255, 1}) {
+    wiring.tftBlk = pin;
+    nowMs += 301000;
+    ui_line("PING", nowMs);
+    ui_frame(canvas, nowMs);
+    assert(brightness == (pin == 255 ? 80 : 0));
+    if (pin != 255) {
+      keys({K_OK});  // only an actually dark panel needs waking
+      EXPECT(nullptr);
+      assert(brightness == 80);
+    }
+    keys({K_OK});
+    EXPECT("EV LIST");
+    keys({K_BACK});
+  }
+  wiring = board_compiled();
+}
+
 int main() {
   // A character missing from the flash font still draws a question mark.
   assert(Canvas::textWidth(F_MD, "中") == Canvas::textWidth(F_MD, "?"));
@@ -947,10 +1109,11 @@ int main() {
     const char* p = start;
     assert(Canvas::nextCp(p) == '?' && p == start + strlen(start));
   }
-  UiHal hal{sent, motorSpin, [](int) {}, [](const Settings& v) { saved = v; ++saves; },
+  UiHal hal{sent, motorSpin, [](int pct) { brightness = pct; }, [](const Settings& v) { saved = v; ++saves; },
             [] { return motorRpm; }, [] { return nowMs * motorRpm * 0.006; },
             [](const Settings&) { ++configurations; }, [] {}, motorMove};
   hal.motorMoving = [] { return moving; };
+  hal.board = &wiring;
   hal.scanWifi = [] {
     ++localScans;
     ui_radio_reply("BEGIN");
@@ -974,6 +1137,7 @@ int main() {
   radioSetup();
   shareSetup();
   backButton();
+  backlightSleep();
   reversibleSettings();
   printSetup();
   projectorSettings();
@@ -983,6 +1147,7 @@ int main() {
   wifiSetup();
   pagedLibrary();
   viewProjection();
+  motorInterlocks();
   puts("Back navigation, print setup, telemetry, projector settings, optical calibration, runout and Wi-Fi OK");
   return 0;
 }
