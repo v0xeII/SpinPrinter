@@ -844,6 +844,11 @@ static void setMotor(bool on) {
   H.spin(on, S.rpm);
   sendf("EV SPIN %d", on ? 1 : 0);
 }
+static void stopJobMotor() {
+  motorOn = turnPending = false;
+  printRpm = 0;
+  H.spin(false, 0);
+}
 static void loadPage(int offset) {
   if (!listing) listRetries = 0;
   // Back and reopen can put two pages in flight. Each request owns one
@@ -1932,12 +1937,17 @@ void ui_line(const char* line, uint32_t nowMs) {
     return;  // Controller diagnostics stay in the job log.
   } else if (!strncmp(line, "STATE ", 6)) {
     const char* st = line + 6;
+    const bool done = !strncmp(st, "DONE", 4) && (!st[4] || st[4] == ' ');
+    const bool idle = !strcmp(st, "IDLE");
+    const bool error = !strncmp(st, "ERROR", 5) && (!st[5] || st[5] == ' ');
+    // A terminal job message can survive a dropped SPIN 0. Leave manual rotation alone.
+    if ((done || idle || error) && (printRpm > 0 || (motorOn && screen == SC_PRINT))) stopJobMotor();
     if (!strncmp(st, "PRINT", 5)) {
       if (screen != SC_PRINT) { go(SC_PRINT); progress = 0; secLeft = -1; }
       strcpy(waitKind, "spin");
       waitSec = 0;
     }
-    else if (!strncmp(st, "DONE", 4) && (!st[4] || st[4] == ' ')) {
+    else if (done) {
       int number, shown, total, used = 0;
       char extra;
       doneNumber = 0;
@@ -1956,12 +1966,15 @@ void ui_line(const char* line, uint32_t nowMs) {
       if (screen != SC_DONE) beep(SND_DONE);
       go(SC_DONE);
     }
-    else if (!strcmp(st, "IDLE")) {
+    else if (idle) {
       if (screen == SC_PRINT || pendingStart()) { go(SC_MENU); say(T(S_STOPPED)); }
     }
-    else if (!strncmp(st, "ERROR", 5)) {
+    else if (error) {
       // its own screen until a button: a toast for 4 s was missed by whoever looked at the vial
-      copyArg(errText, sizeof errText, st[5] ? st + 6 : T(S_ERROR));
+      const char* reason = st[5] ? st + 6 : T(S_ERROR);
+      if (S.lang && !strcmp(reason, "ESP32 не передаёт угол колбы")) reason = "No vial angle data from ESP32";
+      if (screen == SC_ERR && !strcmp(reason, errText)) return;
+      copyArg(errText, sizeof errText, reason);
       go(SC_ERR);
       mood(MOOD_SAD, 4);
       beep(SND_ERR);
@@ -3569,9 +3582,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   }
   // FILE and SPIN can arrive just before a disconnect drops STATE PRINT.
   if ((screen == SC_PRINT || (motorOn && printRpm > 0)) && everRx && !piOk()) {
-    motorOn = false;
-    printRpm = 0;
-    H.spin(false, 0);
+    stopJobMotor();
     go(SC_MENU);
     say(T(S_PI_LOST), 5);
     mood(MOOD_SAD, 5);

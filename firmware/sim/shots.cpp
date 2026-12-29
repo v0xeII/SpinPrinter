@@ -439,5 +439,8 @@ int main(int argc, char** argv) {
   line("WAIT 0 frames 390");
   frames(900);
   shot("preparing");
+  line("STATE ERROR ESP32 не передаёт угол колбы");
+  frames(900);
+  shot("angle_loss");
   return 0;
 }

@@ -190,8 +190,10 @@ def main():
               f"за 3 оборота от {lo} до {hi} обновлений экрана, среднее {h.get('dose_mean')}")
 
         print("\n3. ESP32 завис посреди печати")
-        b.api("/api/print", {"id": fid, "revs": 4, "delay_s": 0.5})
-        b.wait(lambda s: s["state"] == "print", 30)
+        r = b.api("/api/print", {"id": fid, "revs": 4, "delay_s": 0.5})
+        s = b.wait(lambda s: s["state"] in ("print", "error"), 30)
+        check("до обрыва мотор вращается", r["ok"] and s["state"] == "print" and s["motor_rpm"] > 0,
+              r.get("error") or s["msg"])
         time.sleep(1.5)
         t_f = time.monotonic()
         b.keys("FAULT freeze", gap=0)
@@ -199,15 +201,21 @@ def main():
         check("печать остановлена с ошибкой", s["state"] == "error", f"«{s['msg']}» через {time.monotonic() - t_f:.1f} с")
         log = open(b.log.name).read()
         check("Проектор погас, когда перестали поступать данные об угле", "угол от ESP не приходит" in log)
-        b.keys("FAULT ok", gap=1.5)
+        b.keys("FAULT ok", gap=0.15)  # recover before the independent board timeout
+        s = b.wait(lambda s: s["esp"] and s["motor_rpm"] == 0 and not s.get("motor_stopping"), 8, step=0.1)
+        check("после восстановления связи мотор остановился без нажатия кнопки",
+              s["esp"] and s["state"] == "error" and s["motor_rpm"] == 0 and not s.get("motor_stopping"),
+              f"{s['motor_rpm']} об/мин")
 
         print("\n4. Стоп со страницы")
-        b.api("/api/print", {"id": fid, "revs": 4, "delay_s": 0.5})
-        b.wait(lambda s: s["state"] == "print", 30)
+        r = b.api("/api/print", {"id": fid, "revs": 4, "delay_s": 0.5})
+        s = b.wait(lambda s: s["state"] in ("print", "error"), 30)
+        check("после сбоя запустилась новая печать", r["ok"] and s["state"] == "print", r.get("error") or s["msg"])
         time.sleep(1.0)
         b.api("/api/stop", {})
-        s = b.wait(lambda s: s["state"] != "print", 5, step=0.05)
-        check("«Стоп» остановил печать", s["state"] == "idle", s["state"])
+        s = b.wait(lambda s: s["state"] != "print" and s["motor_rpm"] == 0, 7, step=0.05)
+        check("«Стоп» остановил печать и мотор", s["state"] == "idle" and s["motor_rpm"] == 0,
+              f"{s['state']}, {s['motor_rpm']} об/мин")
 
         print("\n5. Тестовые картинки проектора")
         for pat in ("grid", "center", "black"):
@@ -220,7 +228,8 @@ def main():
         r = b.api("/api/print", {"id": fid, "revs": 3, "delay_s": 0.5, "confirm": True})
         check("задание принято и ждёт экрана", r["ok"] and r["request"]["state"] == "waiting_confirm", r.get("error") or "")
         time.sleep(1.5)
-        check("пока нет «да», ничего не крутится", b.state()["state"] == "idle")
+        s = b.state()
+        check("пока нет «да», ничего не крутится", s["state"] == "idle" and s["motor_rpm"] == 0)
         check("экран спросил «Печатать?»", "PI > ASK 3 " in open(b.log.name).read())
         b.keys("KEY OK", gap=0.2)  # → да
         s = b.wait(lambda s: s["state"] in ("print", "error"), 30)
@@ -229,8 +238,9 @@ def main():
         b.keys("KEY BACK", gap=1.0)  # one ← only asks
         check("одно «←» не остановило печать", b.state()["state"] == "print", b.state()["state"])
         b.keys("KEY BACK", gap=0)  # the second one within 3 s stops
-        s = b.wait(lambda s: s["state"] != "print", 5, step=0.05)
-        check("второе «←» остановило, и сказано кто", s["state"] == "idle" and "экрана" in s["msg"], s["msg"])
+        s = b.wait(lambda s: s["state"] != "print" and s["motor_rpm"] == 0, 7, step=0.05)
+        check("второе «←» остановило печать и мотор, и сказано кто",
+              s["state"] == "idle" and s["motor_rpm"] == 0 and "экрана" in s["msg"], s["msg"])
         b.api("/api/print", {"id": fid, "confirm": True})
         time.sleep(1.0)
         b.keys("KEY BACK", gap=1.0)  # ← нет

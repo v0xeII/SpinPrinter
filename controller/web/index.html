@@ -1135,6 +1135,8 @@ const I18N = {
     "darkMode": "Тёмная тема",
     "idle": "В ожидании",
     "motorRunning": "Мотор включён",
+    "motorStopping": "Ждём остановки мотора",
+    "angleLost": "ESP32 не передаёт угол колбы",
     "speedStop": "Остановить мотор",
     "readOnly": "Без оценки",
     "auto": "Авто",
@@ -1387,6 +1389,8 @@ const I18N = {
     "darkMode": "Dark theme",
     "idle": "Idle",
     "motorRunning": "Motor running",
+    "motorStopping": "Waiting for motor to stop",
+    "angleLost": "No vial angle data from ESP32",
     "speedStop": "Stop motor",
     "readOnly": "No rating",
     "auto": "Auto",
@@ -1710,6 +1714,7 @@ function render(){
   const active=!!(running && j);
   const waiting=request?.state==="waiting_confirm";
   const issue=!S.esp?t("noEsp"):S.hdmi===false?t("hdmi"):!S.projector?t("fitUnavailable"):"";
+  const reason=S.msg===I18N.ru.angleLost?t("angleLost"):S.msg;
   let context=PROF?.name||"SpinPrinter", title=issue?t("notReady"):t("sIdle"), meta="", btns="",notice="";
   const stop=`<button class="danger" data-act="stop">${t("stopPrint")}</button>`;
   hero.classList.toggle("active",active);
@@ -1739,6 +1744,11 @@ function render(){
   } else if(S.firmware?.state==="flashing" || S.update?.state==="updating"){
     title=t("fwUpdate");
     context=S.firmware?.state==="flashing"?"ESP32":"Raspberry Pi";
+  } else if(awaitingStop()){
+    if(st==="error") context=t("sErr");
+    title=t("motorStopping");
+    notice=st==="error" && reason || issue;
+    btns=stop;
   } else if(manualSpin() && !S.optics){
     title=t("motorRunning");
     notice=issue;
@@ -1758,7 +1768,7 @@ function render(){
     const incoming=received && FILES.find(f=>f.id===received.id && f.revision===received.revision && !f.error && f.rpm);
     const last=incoming || (filesReady && settings.last_id && FILES.find(f=>f.id===settings.last_id && f.rpm && !f.error));
     if(st==="error"){
-      title=t("sErr");notice=S.msg||issue;
+      title=t("sErr");notice=reason||issue;
     } else if(st==="done"){
       title=t("sDone");
       if(h && coverage(h) && h.presented_frames<h.frames_per_rev) notice=coverage(h);
@@ -1789,7 +1799,7 @@ function render(){
   }
   setText($("mOn"),t(manualSpin()?"setSpeed":"spin"));
   $("mOn").disabled=locked||!S.esp||!$("rpmSet").validity.valid;
-  $("mOff").disabled=locked||!S.esp||!manualSpin();
+  $("mOff").disabled=!awaitingStop() && (locked || !S.esp || (!manualSpin() && !(S.motor_rpm>0)));
   for(const c of document.querySelectorAll("#rpmSet,.prof input,.prof select,#pSave")){
     c.disabled=locked || (c.closest(".prof") && (!PROF || savingProfile || manualSpin()));
   }
@@ -2582,7 +2592,8 @@ $("pSave").onclick=async()=>{
   finally{savingProfile=false;render();}
 };
 const expN=$("expN"), expRange=$("expRange");
-const projectorBusy=()=>!S || S.state==="print" || S.state==="wait" || S.request?.state==="waiting_confirm" ||
+const awaitingStop=()=>S?.motor_stopping || (S?.state==="error" && !S.manual_motor && S.motor_rpm>0);
+const projectorBusy=()=>!S || awaitingStop() || S.state==="print" || S.state==="wait" || S.request?.state==="waiting_confirm" ||
   S.firmware?.state==="flashing" || S.update?.state==="updating";
 const manualSpin=()=>S?.manual_motor ?? (S?.motor_rpm>.01 && !["wait","print"].includes(S?.state));
 const editorBusy=()=>projectorBusy() || calibrating() || manualSpin();

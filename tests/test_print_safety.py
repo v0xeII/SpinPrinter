@@ -186,6 +186,97 @@ class PrintSafety(Tmp):
         self.assertTrue(p.stop())
         self.assertTrue(p.motor_requested)
 
+    def test_lost_stop_is_retried_after_angle_timeout_until_zero(self):
+        p = self.pr
+        p.state, p.motor_rpm = "print", 12
+        p._abort_job(server.PrintError("потерян угол"))
+        self.assertTrue(p.panel_status()["motor_stopping"])
+        self.assertFalse(p.status()["manual_motor"])
+        self.assertEqual(p.start(self.fid), "busy")
+        self.assertEqual(p.motor(True), "busy")
+        p.esp.sent.clear()
+        p.esp.query_pos = mock.Mock(side_effect=[None, (123, 12, True), (130, 9, False), (135, 0, False)])
+        p._poll_motor()
+        self.assertIn("SPIN 0", p.esp.sent)
+        p.esp.sent.clear()
+        p.on_esp_event("CFG SPIN 1")  # GET after reconnect still reflects the old job
+        p._poll_motor()
+        self.assertFalse(p.status()["manual_motor"])
+        self.assertEqual(p.esp.sent, ["SPIN 0", "STATE ERROR потерян угол"])
+        p._poll_motor()
+        self.assertTrue(p.status()["motor_stopping"])
+        self.assertEqual(p.motor_rpm, 9)
+        p._poll_motor()
+        self.assertFalse(p.panel_status().get("motor_stopping"))
+        self.assertEqual(p.motor_rpm, 0)
+        self.assertEqual(p.state, "error")
+        self.assertEqual(p.esp.sent.count("STATE ERROR потерян угол"), 1)
+        self.assertIsNone(p.ask(self.fid))
+
+    def test_stop_recovers_when_the_port_opens_after_a_failed_write(self):
+        p = self.pr
+        p.motor_requested = True
+        with mock.patch.object(p.esp, "send", return_value=False):
+            self.assertTrue(p.stop())
+        self.assertTrue(p.controls_busy())
+        self.assertTrue(p.motor_requested)
+        p.esp.query_pos = mock.Mock(side_effect=[(88, 2, True), (92, 0, False)])
+        p._poll_motor()
+        self.assertEqual(p.esp.sent, ["SPIN 0"])
+        self.assertTrue(p.status()["motor_stopping"])
+        p._poll_motor()
+        self.assertFalse(p.controls_busy())
+        self.assertFalse(p.motor_requested)
+
+    def test_unexpected_continuous_rotation_after_stop_is_not_a_manual_start(self):
+        p = self.pr
+        p.motor(True)
+        p.stop()
+        p.esp.sent.clear()
+        p.esp.query_pos = mock.Mock(side_effect=[(88, 2, True), (92, 0, False), (96, 3, True)])
+        p._poll_motor()
+        self.assertEqual(p.esp.sent, ["SPIN 0"])
+        self.assertTrue(p.status()["motor_stopping"])
+        p._poll_motor()
+        p.on_esp_event("SPIN 1")
+        p._poll_motor()
+        self.assertTrue(p.motor_requested)
+        self.assertEqual(p.esp.sent, ["SPIN 0"])
+
+    def test_old_idle_sample_cannot_stop_a_new_command_or_clear_a_later_stop(self):
+        p = self.pr
+        p.motor(False)
+
+        def start_during_pos():
+            self.assertIsNone(p.motor(True))
+            return (88, 5, True)
+
+        p.esp.query_pos = start_during_pos
+        p._poll_motor()
+        self.assertEqual(p.esp.sent[-1], "SPIN 1")
+        self.assertTrue(p.motor_requested)
+
+        def stop_during_pos():
+            with mock.patch.object(p.esp, "send", return_value=False):
+                self.assertTrue(p.motor(False))
+            return (92, 0, False)
+
+        p.esp.query_pos = stop_during_pos
+        p._poll_motor()
+        self.assertTrue(p.status()["motor_stopping"])
+
+    def test_ramp_down_is_not_another_manual_spin(self):
+        p = self.pr
+        p.motor_rpm = 12
+        p.stop()
+        p.esp.sent.clear()
+        p.esp.query_pos = mock.Mock(side_effect=[(88, 11, False), (92, 0, False)])
+        p._poll_motor()
+        self.assertFalse(p.status()["manual_motor"])
+        self.assertFalse(p.status().get("motor_stopping"))
+        p._poll_motor()
+        self.assertFalse(p.esp.sent)
+
     def test_delayed_click_cannot_start_a_replacement_or_survive_reset(self):
         p = self.pr
         self.assertIsNone(p.ask(self.fid, revs=1))
@@ -204,6 +295,33 @@ class PrintSafety(Tmp):
             p.stop()
             p.esp.on_print_event(f"RUN {p.list_generation} 0 1 100 0 auto end", p.last_stop - .01)
             self.assertIsNone(p.job)
+
+    def test_interrupted_angle_feedback_is_readable_on_the_dial(self):
+        p = self.pr
+        p.proj.events.put(("ERR", "угол от ESP не приходит 1007 мс: свет выключен"))
+        with self.assertRaises(server.PrintError) as fault:
+            p._watch_light(dict(revs=1, rpm=3), threading.Event())
+        p._abort_job(fault.exception)
+        self.assertEqual(p.msg, "ESP32 не передаёт угол колбы")
+        self.assertEqual(p.esp.sent[-1], "STATE ERROR " + p.msg)
+        reason = "Ошибка\n" + "длинный текст " * 22
+        line = server.screen_error(reason)
+        self.assertNotIn("\n", line)
+        self.assertTrue(line.endswith("…"))
+        self.assertLess(len(line.encode()), 159)
+
+    def test_lost_stop_before_the_first_job_position_still_waits_for_the_board(self):
+        p = self.pr
+        self.prepare()
+        p._announce_job(p.job)
+        self.assertEqual(p.motor_rpm, 0)
+        p._abort_job()
+        self.assertEqual(p.start(self.fid), "busy")
+        p.esp.query_pos = mock.Mock(side_effect=[(88, 2, False), (92, 0, False)])
+        p._poll_motor()
+        self.assertEqual(p.esp.sent[-2:], ["SPIN 0", "STATE IDLE"])
+        p._poll_motor()
+        self.assertFalse(p.controls_busy())
 
     def test_reset_during_projection_cannot_report_success(self):
         p = self.pr

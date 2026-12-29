@@ -151,7 +151,31 @@ def verify_interruption(page, url, pr):
     expect(loc('[data-act="motorOff"]')).to_have_count(0)
     assert not pr.motor_requested and "SPIN 0" in pr.esp.sent
     with pr.lock:
-        pr.state, pr.motor_rpm, pr.warm.connected = "idle", 0, True
+        pr.state, pr.msg, pr.motor_rpm = "error", pr.ANGLE_LOST, 12
+        pr.esp.sent.clear()
+    expect(loc("#notice")).to_contain_text("ESP32 не передаёт угол колбы")
+    loc("#lang").click()
+    expect(loc("#notice")).to_contain_text("No vial angle data from ESP32")
+    loc("#lang").click()
+    expect(loc("#mOn")).to_be_disabled()
+    expect(loc("#mOff")).to_be_enabled()
+    expect(loc("#files .go").first).to_be_disabled()
+    expect(loc('[data-act="stop"]')).to_be_in_viewport()
+    with page.expect_response("**/api/stop"):
+        loc('[data-act="stop"]').click()
+    assert "SPIN 0" in pr.esp.sent
+    with mock.patch.object(pr.esp, "query_pos", return_value=None):
+        pr._poll_motor()
+    with pr.lock:
+        pr.motor_rpm = 0  # an old value does not acknowledge the stop
+    page.wait_for_function("() => S.motor_stopping && S.motor_rpm===0")
+    expect(loc("#mOff")).to_be_enabled()
+    expect(loc("#mOn")).to_be_disabled()
+    with mock.patch.object(pr.esp, "query_pos", return_value=(12, 0, False)):
+        pr._poll_motor()
+    expect(loc('[data-act="stop"]')).to_have_count(0)
+    with pr.lock:
+        pr.state, pr.msg, pr.motor_rpm, pr.warm.connected = "idle", "", 0, True
     viewport(page)
     print("Web: remote start, stop from viewer, remote confirmation and manual rotation OK")
 
