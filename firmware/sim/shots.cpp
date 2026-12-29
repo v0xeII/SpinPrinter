@@ -34,9 +34,11 @@ static void hSend(const char* l) {
     pending.push_back("FL END 102");
   } else if (!strncmp(l, "EV VIEW ", 8)) {
     int page, row, id, n;
-    if (sscanf(l + 8, "%d %d %d %d", &page, &row, &id, &n) != 4) return;
+    bool peak = strstr(l, " peak") != nullptr;
+    if (sscanf(l + 8, "%d %d %d %d", &page, &row, &id, &n) != (peak ? 3 : 4)) return;
+    if (peak) n = 1;
     std::string prefix = "VIEW " + std::to_string(id) + " ";
-    pending.push_back(prefix + "BEGIN 63 129");
+    pending.push_back(prefix + (peak ? "BEGIN 79 129 1" : "BEGIN 63 129"));
     for (int chunk = 0; chunk < 45; chunk++) {
       std::string line = prefix + std::to_string(chunk) + " ";
       for (int i = 0; i < 128; i++) {
@@ -400,6 +402,9 @@ int main(int argc, char** argv) {
   shot("frames");
   key(K_DOWN, 600);
   shot("frames_2");
+  key(K_UP, 600);
+  key(K_UP, 600);
+  shot("sweep");
   key(K_BACK);
   key(K_BACK);
   key(K_BACK);

@@ -859,6 +859,8 @@ class Api(Tmp):
         path = "/api/frame?id=lib%2Fjob.spin&rev=abc&sample="
         self.assertEqual(self.req("GET", path + "0")[0], 409)
         self.assertEqual(self.req("GET", path + "-1")[0], 400)
+        self.assertEqual(self.req("GET", path + "peak")[0], 409)
+        self.assertEqual(self.req("GET", path + "peaks")[0], 400)
         output = {"left": 65, "right": 120, "gray": b"\x00\x7f\xff", "number": 23, "views": 36, "total": 792}
         with mock.patch.object(self.pr, "frame", return_value=output) as get:
             status, data, kind = self.req("GET", path + "1")
@@ -1674,6 +1676,11 @@ class FrameReview(Tmp):
             self.assertEqual(len(frame["gray"]), 192 * 120)
             self.assertEqual(frame["gray"][:6], bytes(6))
             self.assertAlmostEqual(frame["gray"][80], 20 + 4 * index, delta=3)
+        peak = get("peak")
+        self.assertEqual((peak["outside"], peak["number"]), (3, 0))
+        self.assertAlmostEqual(peak["gray"][80], 160, delta=3)
+        self.assertEqual(first["outside"], 0)  # quiet dark background
+        self.assertTrue(next(server.FramePreview.lines(7, peak)).endswith("BEGIN 72 132 3"))
         p.settings["offset_px"] = -40
         self.assertEqual(get(0)["gray"][-6:], bytes(6))
         self.assertFalse(p.proj.sent or p.esp.sent)
@@ -1681,6 +1688,28 @@ class FrameReview(Tmp):
         with open(self.archive, "ab") as out:
             out.write(b"more")
         self.assertIsNone(get(0))
+
+    def test_sweep_requires_a_complete_set_and_suppresses_edge_noise(self):
+        film = server.FramePreview
+        with mock.patch.object(film, "_decode", lambda _: None):
+            preview = film("test", None, 3)
+        preview.finished = True
+        preview.frames = [bytes((48, 0, 7)), bytes((16, 200, 3))]
+        self.assertIsNone(preview.read("peak"))
+        preview.frames.append(bytes((0, 90, 250)))
+        self.assertEqual(preview.read("peak"), bytes((48, 200, 250)))
+        preview.cancel()
+        self.assertIsNone(preview.read("peak"))
+        line = bytearray(film.W)
+        line[39:101] = bytes([255]) * 62
+        line[104] = 60
+        self.assertEqual(film.outside(line, 40, 100), 0)
+        line[9:12] = bytes((70, 50, 80))
+        self.assertEqual(film.outside(line, 40, 100), 1)
+        line[133:135] = bytes((70, 200))
+        self.assertEqual(film.outside(line, 40, 100), 3)
+        self.assertEqual(film.outside(line, 1, 100), 2)
+        self.assertEqual(film.outside(line, -1, -1), 0)
 
     def test_bad_mp4_and_short_clips(self):
         p = self.pr

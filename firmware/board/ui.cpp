@@ -2052,7 +2052,7 @@ static const char* topTitle() {
   } else if (screen == SC_PRINT) {
     snprintf(t, sizeof t, "%s", printDetail ? (S.lang ? "Job details" : "Задание") : T(S_PRINTING));
   } else if (screen == SC_FRAMES) {
-    snprintf(t, sizeof t, "%s", T(S_PROJECTIONS));
+    snprintf(t, sizeof t, "%s", T(film.warning() ? S_SPILL : S_PROJECTIONS));
   } else if (screen == SC_PINS) {
     snprintf(t, sizeof t, "ESP32-C3   ·   GPIO");
   } else if (screen == SC_RECORD) {
@@ -2162,7 +2162,7 @@ static void drawTopBar(Canvas& c) {
       if (home) drawLogo(c, 19, 14, 18, 1, 0);
       const Font& font = Canvas::textWidth(F_MD, title) <= headerRight - x ? F_MD : F_SM;
       fitText(font, title, tt, sizeof tt, headerRight - x);
-      c.text(font, x, &font == &F_MD ? 20 : 19, tt, LIGHT);
+      c.text(font, x, &font == &F_MD ? 20 : 19, tt, screen == SC_FRAMES && film.warning() ? WARN : LIGHT);
     }
   }
 }
@@ -2501,15 +2501,18 @@ static void drawFrames(Canvas& c, float dx, float a) {
       for (int i = 0; i < film.W; ++i) {
         uint8_t pair = src[(j * film.W + i) >> 1];
         uint8_t g = ((i & 1) ? pair & 15 : pair >> 4) * 17;
-        if (g) c.fillRect(ox + i * 5 / 2, y, 2 + (i & 1), h, rgb(g, g, g), a);
+        bool spill = ((film.outside & 1) && i * 2 + 1 < film.left) ||
+                     ((film.outside & 2) && i * 2 >= film.right);
+        if (g) c.fillRect(ox + i * 5 / 2, y, 2 + (i & 1), h, spill ? rgb(g, g*2/3, g/4) : rgb(g, g, g), a);
       }
     }
     if (film.left >= 0) {
       for (int side = 0; side < 2; side++) {
         int u = ox + (side ? film.right : film.left) * 5 / 4;
-        for (int y = oy + 2; y < oy + 148; y += 7) c.fillRect(u, y, 1, 4, hex(0xFFA0C2), 0.8f * a);
-        c.fillRect(u - 4, oy + 2, 9, 2, hex(0xFFA0C2), a);
-        c.fillRect(u - 4, oy + 146, 9, 2, hex(0xFFA0C2), a);
+        uint16_t color = film.outside & (1 << side) ? hex(0xFFC060) : hex(0xFFA0C2);
+        for (int y = oy + 2; y < oy + 148; y += 7) c.fillRect(u, y, 1, 4, color, 0.8f * a);
+        c.fillRect(u - 4, oy + 2, 9, 2, color, a);
+        c.fillRect(u - 4, oy + 146, 9, 2, color, a);
       }
     }
   } else {
@@ -2517,13 +2520,22 @@ static void drawFrames(Canvas& c, float dx, float a) {
                    hex(0xE2DFE6), a);
   }
   int span = w - 98;
+  int inset = film.count > 1 ? 21 : 0;
+  if (inset) {
+    const uint16_t col = film.peak() ? ACT : DIM;
+    c.strokeRoundRect(x + 5, 194, 11, 8, 1, 1, col, a);
+    c.fillRect(x + 8, 191, 11, 1, col, a);
+    c.fillRect(x + 18, 192, 1, 7, col, a);
+  }
   for (int i = 0; i < film.count; i++) {
-    int u = x + 5 + (film.count > 1 ? i * (span - 12) / (film.count - 1) : 0);
+    int u = x + 5 + inset + (film.count > 1 ? i * (span - inset - 12) / (film.count - 1) : 0);
     int ht = i == film.sample ? 12 : (i % 3 == 0 ? 8 : 5);
-    c.fillRect(u, 202 - ht, i == film.sample ? 3 : 2, ht, i == film.sample ? ACT : FAINT, a);
+    c.fillRect(u, 202 - ht, i == film.sample ? 3 : 2, ht, i == film.sample || film.peak() ? ACT : FAINT, a);
   }
   char b[64];
-  if (film.state == ProjectionView::READY)
+  if (film.peak())
+    snprintf(b, sizeof b, "%s · %d%s", T(S_SWEEP), film.count, film.state == ProjectionView::LOADING ? "…" : "");
+  else if (film.state == ProjectionView::READY)
     snprintf(b, sizeof b, "%s  %d / %d", T(S_FRAME),
              film.sample * film.total / film.count + 1, film.total);
   else snprintf(b, sizeof b, "%d / %d   %s", film.sample + 1, film.count, film.state == ProjectionView::FAILED ? "" : "…");
@@ -3344,8 +3356,10 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     listing = false;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);
   }
-  if (screen == SC_FRAMES && film.request(now))
-    sendf("EV VIEW %d %d %d %d", generation, suFile, film.ticket, film.sample);
+  if (screen == SC_FRAMES && film.request(now)) {
+    if (film.peak()) sendf("EV VIEW %d %d %d peak", generation, suFile, film.ticket);
+    else sendf("EV VIEW %d %d %d %d", generation, suFile, film.ticket, film.sample);
+  }
   if (startingAt >= 0 && (!piOk() || now - startingAt > 10)) {
     startingAt = -1;
     say(T(piOk() ? S_UPD_NOANSWER : S_NEED_PI), 4);

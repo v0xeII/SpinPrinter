@@ -96,8 +96,19 @@ def verify_web(page, url, pr):
         loc("#retryFrame").click()
         expect(loc("#counter")).to_have_text("Кадр 1 / 1200")
         expect(loc("#guide")).to_be_hidden()
+        pr.settings["calibrated"] = True
+        loc("#sweep").click()
+        expect(loc("#counter")).to_have_text("В выборке · 36")
+        expect(loc("#spill")).to_have_text("Свет за обоими краями")
+        assert page.evaluate("""() => {
+            const [r,g,b]=$("frameCanvas").getContext("2d").getImageData(0,0,1,1).data;
+            return r===85 && r>g && g>b;
+        }""")
+        pr.settings["calibrated"] = False
         loc("#seek").press("End")
+        expect(loc("#sweep")).to_have_attribute("aria-pressed", "false")
         expect(loc("#counter")).to_have_text("Кадр 1167 / 1200")
+        expect(loc("#spill")).to_be_hidden()
         assert page.evaluate("document.querySelector('#frameCanvas').getContext('2d').getImageData(0,0,1,1).data[0]") == 85
         page.keyboard.press("Escape")
         expect(loc("#shFrames")).to_be_focused()
@@ -352,6 +363,10 @@ def verify_local_file(page):
     f.locator("#seek").press("End")
     expect(f.locator("#counter")).to_have_text("Кадр 351 / 360")
     assert page.evaluate("openedFilm.frames.has(350)")
+    f.locator("#sweep").click()
+    expect(f.locator("#counter")).to_have_text("В выборке · 36")
+    assert page.evaluate("openedFilm.frames.size===36")
+    expect(f.locator("#spill")).to_be_hidden()
     loc("#closeFilm").click()
     expect(loc("#sourceLine")).to_be_hidden()
     expect(page.frames[-1].locator("#files .go").first).to_contain_text("Решётка.spin")
