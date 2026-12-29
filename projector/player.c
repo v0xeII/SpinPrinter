@@ -38,7 +38,7 @@
 
 #include "out.h"
 
-#define VERSION "0.1.0"
+#define VERSION "0.8.15"
 #define ANGLE_STALE_NS 300000000LL  // a gap this long: the next angle is taken as it is (no smoothing)
 // No angle at all for this long while the light is on: black, the print is over. The motor turns at a
 // steady speed and the angle is predicted from it, so one or two answers lost on the USB (0.15 s

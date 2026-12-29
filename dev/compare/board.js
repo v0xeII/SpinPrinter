@@ -118,7 +118,7 @@ class VirtualBoard {
     this.send("URL http://192.168.1.42");
     this.send("NET Workshop");
     this.send("HOST spinprinter.local");
-    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.14 ui=2 wscan=1");
+    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.15 ui=2 wscan=1");
     this.advance(3600);
   }
   send(line) {

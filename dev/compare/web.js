@@ -61,7 +61,7 @@
       parent.postMessage({...key,action:"frame",sample,left:fit.left,right:fit.right},"*");
     });
   }
-  const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.14",esp_version:"0.8.14",
+  const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.15",esp_version:"0.8.15",
     library_rev:0,profile_rev:1,
     settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,default_revs:5,prints:14},
     manual_motor:false,motor_rpm:0,motor_angle:0,history,drops:0};

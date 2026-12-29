@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One version for the whole printer: the firmware, controller and flasher.
+"""One version for the whole printer: the firmware, controller, offline updater, player and flasher.
 
     python3 dev/version.py              # print the version; exit 1 if the places disagree
     python3 dev/version.py 0.8.2        # set it everywhere (then commit, then tag v0.8.2)
@@ -19,6 +19,10 @@ VERSION_RE = r"\d+\.\d+\.\d+"
 PLACES = {
     "firmware/board/config.h": rf'#define FW_VERSION "({VERSION_RE})"',
     "controller/server.py": rf'^VERSION = "({VERSION_RE})"',
+    "controller/offline_update.py": rf'^RELEASE_VERSION = "({VERSION_RE})"',
+    "projector/player.c": rf'^#define VERSION "({VERSION_RE})"',
+    "dev/compare/board.js": rf'\bver=({VERSION_RE}) ui=2',
+    "dev/compare/web.js": rf'\b(?:esp_)?version:"({VERSION_RE})"',
     "flasher/manifest.json": rf'"version": "({VERSION_RE})"',
     "firmware/README.md": rf"^Firmware: ({VERSION_RE})",
     "firmware/README.en.md": rf"^Firmware: ({VERSION_RE})",
@@ -34,7 +38,7 @@ def found():
     """{file: [versions found]}"""
     out = {}
     for rel, pat in PLACES.items():
-        out[rel] = re.findall(pat, read(rel), flags=re.M)
+        out[rel] = re.findall(pat, read(rel), flags=re.MULTILINE)
     return out
 
 
@@ -58,7 +62,7 @@ def check(want=None):
 def set_version(new):
     for rel, pat in PLACES.items():
         text = read(rel)
-        out, n = re.subn(pat, lambda m: m.group(0).replace(m.group(1), new), text, flags=re.M)
+        out, n = re.subn(pat, lambda m: m.group(0).replace(m.group(1), new), text, flags=re.MULTILINE)
         if not n:
             sys.exit(f"{rel}: no version found")
         with open(os.path.join(ROOT, rel), "w", encoding="utf-8", newline="") as f:
