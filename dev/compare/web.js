@@ -61,7 +61,7 @@
       parent.postMessage({...key,action:"frame",sample,left:fit.left,right:fit.right},"*");
     });
   }
-  const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.8.15",esp_version:"0.8.15",
+  const status = {state:"idle",esp:true,projector:true,hdmi:true,engine:"angle",warmup_left_s:0,version:"0.9.0",esp_version:"0.9.0",
     library_rev:0,profile_rev:1,
     settings:{last_id:files[0].id,delay_s:3,warmup_min:5,factor:1,default_revs:5,prints:14},
     manual_motor:false,motor_rpm:0,motor_angle:0,history,drops:0};
@@ -79,10 +79,11 @@
   function plan(f,b) {
     f=videoRevs(f,b.video_revs);
     const {factor,need,cap,revs,rpm}=trialPlan(f,b);
-    return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,factor,
+    return {rpm,revs,rev_s:60/rpm,time_s:60*revs/rpm,plan_revs:f.plan_revs,reference_revs:f.reference_revs??f.plan_revs,factor,
+      effective_pct:need?100*factor*(f.resin_factor??1):null,
       resin_factor:f.resin_factor??1, tolerance_pct:f.tolerance_pct, dose_dev_pct:need?100*(revs*f.rpm/rpm/need-1):null,
       reversed:f.format==="spin" && Boolean(f.reversed)!==(setup[4]==="ccw_from_top"),
-      vial_mismatch:!!f.vial && f.vial!==setup[2],warnings:f.warnings,
+      vial_mismatch:false,vial_fit:{known:!!f.vial,scaled:!!f.vial && f.vial!==setup[2]},warnings:f.warnings,
       cadence_ok:true, other_printer:f.other_printer, max_rpm:cap, revision:f.revision,plan_id:"preview",setup:setup.slice(),frames_per_rev:f.frames_per_rev||360,display_hz:60};
   }
   function begin(f,b,progress=0) {
@@ -193,12 +194,17 @@
         const sign={ok:0,under:1,over:-1}[b.result];
         if(sign==null) return json({ok:false,code:"invalid"});
         h.result=b.result;
+        if(h.effective_pct===null) {
+          emit();return json({ok:true,factor_pct:null,base_pct:null,effective_pct:null});
+        }
         const k=1+sign*Math.min(.15,Math.max(.02,(h.tolerance_pct||5)/100));
         if(h.resin?.name){
           for(const f of files) if(f.resin?.name===h.resin.name)
             h.factor_after=f.resin_factor=Math.min(3,Math.max(.3,(f.resin_factor??1)*k));
         }else h.factor_after=status.settings.factor=Math.min(3,Math.max(.3,status.settings.factor*k));
-        emit();return json({ok:true,factor_pct:100*((h.factor_after??1)-1)});
+        const base=100*status.settings.factor;
+        emit();return json({ok:true,factor_pct:100*((h.factor_after??1)-1),base_pct:base,
+          effective_pct:base*(h.resin?.name?(h.factor_after??1):1)});
       }
       case "/api/motor": status.manual_motor=!!b.on;status.motor_rpm=b.on?b.rpm:0;break;
       case "/api/settings": Object.assign(status.settings,b);break;

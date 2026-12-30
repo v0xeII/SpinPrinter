@@ -69,7 +69,7 @@ static void expect_dark(int failure) {
 
 int main(void) {
   char err[100];
-  assert(!decode("unused", 1, 2, 1, 0, NULL, err, sizeof err));
+  assert(!decode("unused", 1, 2, 1, 0, NULL, err, sizeof err, NULL));
   assert(strstr(err, "ffmpeg"));
   uint8_t sample[] = {99, 200}, back[2];
   proj_w = 2; proj_h = 1;
@@ -101,6 +101,7 @@ int main(void) {
   S.fr = calloc(1, sizeof *S.fr);
   S.fr->w = 2; S.fr->h = 1;
   assert(!frame_add(S.fr, sample));
+  S.load_ready = 1;
   S.m = (Model){.have=1, .dir=1, .rate=0, .rx=now_ns(), .t=now_ns()};
   char arm[] = "ARM 1";
   command(arm);

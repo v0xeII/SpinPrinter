@@ -12,6 +12,7 @@
 //
 // Talks to the controller over stdin/stdout, one line per command (see README.md):
 //   LOAD <frames per turn> <path> | IMAGE <file.pgm> | BLACK | OFFSET <px> | PHASE <deg> | REVERSE <0|1>
+//   LOADFIT <frames> <w> <h> <sw> <sh> <source_x> <source_width> <x> <width> <path>
 //   A <angle deg> <rpm> <t ns> [round trip ns] | ARM <turns> | STOP | PING | QUIT
 // and answers READY / LOADING / LOADED / LIGHT / STAT / DONE / STOPPED / ERR / INFO lines.
 //
@@ -37,8 +38,9 @@
 #include <unistd.h>
 
 #include "out.h"
+#include "fit.h"
 
-#define VERSION "0.8.15"
+#define VERSION "0.9.0"
 #define ANGLE_STALE_NS 300000000LL  // a gap this long: the next angle is taken as it is (no smoothing)
 // No angle at all for this long while the light is on: black, the print is over. The motor turns at a
 // steady speed and the angle is predicted from it, so one or two answers lost on the USB (0.15 s
@@ -62,6 +64,7 @@ static void emit(const char* fmt, ...) {
 // ============================================================================ frames in RAM
 typedef struct {
   int n, w, h;
+  int fitted;  // already positioned in the physical projector coordinates
   uint8_t** data;
   int* len;  // compressed size; == w*h means stored as is
   size_t raw, comp;
@@ -131,7 +134,11 @@ static atomic_int cancel_decode;
 // Decode with ffmpeg straight to w x h 8-bit grey (scaled to fit and centred if the video has
 // another size). progress(i) is called after each frame. Returns NULL + message on failure.
 static Frames* decode(const char* path, int want, int w, int h, size_t budget, void (*progress)(int, int),
-                      char* err, size_t errn) {
+                      char* err, size_t errn, const VialFit* fit) {
+  if (fit && !fit_valid(fit, w, h)) {
+    snprintf(err, errn, "Проверь края колбы и разрешение проектора");
+    return 0;
+  }
   char vf[256];
   snprintf(vf, sizeof vf,
            "scale=%d:%d:force_original_aspect_ratio=decrease:out_range=full:flags=area,"
@@ -156,17 +163,28 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
     if (dup2(pfd[1], 1) < 0) _exit(127);
     close(pfd[0]);
     close(pfd[1]);
-    execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-frames:v", nfr, "-vf", vf, "-f", "rawvideo",
-           "-pix_fmt", "gray", "-", (char*)0);
+    // PGM has a size header on every frame. Check the actual decoded canvas
+    // before applying a fit, even when spin.json supplied all metadata.
+    if (fit)
+      execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path,
+             "-map", "0:v:0", "-an", "-sn", "-frames:v", nfr, "-vsync", "0",
+             "-vf", "scale=iw:ih:out_range=full,format=gray", "-c:v", "pgm", "-f", "image2pipe", "-", (char*)0);
+    else
+      execlp("ffmpeg", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-frames:v", nfr,
+             "-vf", vf, "-f", "rawvideo", "-pix_fmt", "gray", "-", (char*)0);
     _exit(127);
   }
   close(pfd[1]);
   Frames* f = calloc(1, sizeof *f);
-  int sz = w * h;
-  uint8_t* buf = malloc(sz);
+  char header[64];
+  int prefix = fit ? snprintf(header, sizeof header, "P5\n%d %d\n255\n", fit->sw, fit->sh) : 0;
+  int sz = fit ? prefix + fit->sw * fit->sh : w * h;
+  uint8_t *buf = malloc(sz), *placed = fit ? malloc((size_t)w * h) : NULL;
+  FitMap map = {0};
   err[0] = 0;
-  if (!f || !buf) snprintf(err, errn, "не хватает памяти для кадров");
-  else { f->w = w; f->h = h; }
+  if (!f || !buf || (fit && (!placed || fit_init(&map, fit))))
+    snprintf(err, errn, "не хватает памяти для кадров");
+  else { f->w = w; f->h = h; f->fitted = fit != NULL; }
   struct pollfd input = {.fd = pfd[0], .events = POLLIN};
   while (!err[0] && !atomic_load(&cancel_decode)) {
     int got = 0;
@@ -179,9 +197,17 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
       if (r < 0) snprintf(err, errn, "ffmpeg: %s", strerror(errno));
       if (r <= 0) break;
       got += (int)r;
+      if (fit && got - r < prefix && got >= prefix && memcmp(buf, header, prefix)) {
+        snprintf(err, errn, "Размер видео не совпадает с файлом. Пересчитай свет в SpinSlicer");
+        break;
+      }
     }
-    if (got < sz) break;
-    if (frame_add(f, buf)) {
+    if (got < sz || err[0] || atomic_load(&cancel_decode)) break;
+    if (fit) {
+      const char* reason = fit_frame(&map, buf + prefix, placed);
+      if (reason) { snprintf(err, errn, "%s", reason); break; }
+    }
+    if (frame_add(f, fit ? placed : buf)) {
       snprintf(err, errn, "не хватает памяти для кадра %d", f->n + 1);
       break;
     }
@@ -193,6 +219,8 @@ static Frames* decode(const char* path, int want, int w, int h, size_t budget, v
     if (f->n >= want) break;
   }
   free(buf);
+  free(placed);
+  fit_free(&map);
   close(pfd[0]);
   // -frames:v terminates a successful conversion. A full buffer alone does
   // not establish success: the decoder can still return a read error.
@@ -298,7 +326,7 @@ static struct {
   int reverse;   // 1: the video was made for the other turning direction, frames go backwards
   Model m;
   double turns;  // ARM
-  int loading;
+  int loading, load_ready;
   int quit;
 } S = {.mu = PTHREAD_MUTEX_INITIALIZER, .m = {.dir = 1}};
 static pthread_mutex_t fill_mu;  // held while a frame is unpacked from S.fr (frames are swapped under it)
@@ -348,7 +376,7 @@ static void load_progress(int i, int n) {
   pthread_mutex_unlock(&S.mu);
 }
 
-typedef struct { int n; char path[1024]; } LoadJob;
+typedef struct { int n; VialFit fit; char path[1024]; } LoadJob;
 static LoadJob* queued_load;  // protected by S.mu
 
 static void cancel_load(void) {
@@ -373,7 +401,7 @@ static LoadJob* load_one(LoadJob* j) {
   frames_free(prev);
   size_t budget = mem_budget ? mem_budget : mem_available() * 3 / 4;
   Frames* f = atomic_load(&cancel_decode) ? 0 :
-      decode(j->path, j->n, proj_w, proj_h, budget, load_progress, err, sizeof err);
+      decode(j->path, j->n, proj_w, proj_h, budget, load_progress, err, sizeof err, j->fit.width ? &j->fit : NULL);
   // Make LOADED an actual readiness barrier. ARM can arrive as soon as the
   // controller sees it, even before this thread would otherwise run again.
   if (f && f->n != j->n) {
@@ -391,8 +419,10 @@ static LoadJob* load_one(LoadJob* j) {
     // No LOADED or ERR from that job may reach the next print.
   } else if (f) {
     S.fr = f;
+    S.load_ready = 1;
     S.fr_id++;
-    emit("LOADED %d %d %d %.1f %.1f %.2f", f->n, f->w, f->h, f->raw / 1e6, f->comp / 1e6, (now_ns() - t0) / 1e9);
+    emit("LOADED %d %d %d %.1f %.1f %.2f%s", f->n, f->w, f->h, f->raw / 1e6, f->comp / 1e6,
+         (now_ns() - t0) / 1e9, f->fitted ? " FIT" : "");
     f = 0;
   } else emit("ERR %s", err);
   pthread_mutex_unlock(&S.mu);
@@ -454,7 +484,7 @@ static void command(char* line) {
   } else if (!strncmp(line, "ARM ", 4)) {
     double t = atof(line + 4);
     if (busy) emit("ERR идёт печать");
-    else if (!S.fr) emit("ERR нет кадров (сначала LOAD)");
+    else if (!S.fr || !S.load_ready) emit("ERR нет кадров (сначала LOAD)");
     else if (S.loading) emit("ERR кадры ещё грузятся");
     else if (!isfinite(t) || t <= 0) emit("ERR ARM: число оборотов");
     else if (!S.m.have || rx - S.m.rx > ANGLE_LOST_NS) emit("ERR нет угла от ESP (A …)");
@@ -463,21 +493,36 @@ static void command(char* line) {
       S.turns = t;
       S.mode = M_ARMED;
     }
-  } else if (!strncmp(line, "LOAD ", 5)) {
+  } else if (!strncmp(line, "LOAD ", 5) || !strncmp(line, "LOADFIT ", 8)) {
     int n = 0, used = 0;
+    int fitted = line[4] == 'F';
+    const char* args = line + (fitted ? 8 : 5);
+    VialFit fit = {0};
+    // Even a rejected geometry or a failed loader launch invalidates the
+    // previous job. Its storage is reclaimed by load_one under fill_mu.
+    if (!busy && !S.loading) {
+      S.mode = M_BLACK;
+      S.load_ready = 0;
+    }
     if (busy) emit("ERR идёт печать");
     else if (S.loading && (!atomic_load(&cancel_decode) || queued_load)) emit("ERR уже гружу");
-    else if (sscanf(line + 5, "%d %n", &n, &used) < 1 || n <= 0 || !line[5 + used]) emit("ERR LOAD <кадров> <файл>");
+    else if (fitted && (sscanf(args, "%d %d %d %d %d %d %d %d %d %n", &n, &fit.w, &fit.h,
+             &fit.sw, &fit.sh, &fit.source_x, &fit.source, &fit.x, &fit.width, &used) != 9 ||
+             n <= 0 || !args[used] || !fit_valid(&fit, proj_w, proj_h)))
+      emit("ERR Проверь края колбы и разрешение проектора");
+    else if (!fitted && (sscanf(args, "%d %n", &n, &used) < 1 || n <= 0 || !args[used]))
+      emit("ERR LOAD <кадров> <файл>");
     else {
       S.mode = M_BLACK;
       LoadJob* j = calloc(1, sizeof *j);
       if (!j) emit("ERR не хватает памяти для загрузки");
-      else if (strlen(line + 5 + used) >= sizeof j->path) {
+      else if (strlen(args + used) >= sizeof j->path) {
         free(j);
         emit("ERR слишком длинный путь к файлу");
       } else {
         j->n = n;
-        strcpy(j->path, line + 5 + used);
+        j->fit = fit;
+        strcpy(j->path, args + used);
         if (S.loading) queued_load = j;  // prior job cancelled, reaping its process
         else {
           pthread_t th;
@@ -631,7 +676,7 @@ static int run(Out* o) {
         ended = 1;
       } else {
         int idx = frame_index(f, nfr, S.reverse, S.phase);
-        want = (Content){C_FRAME, S.fr_id, idx, S.offset};
+        want = (Content){C_FRAME, S.fr_id, idx, S.fr->fitted ? 0 : S.offset};
       }
       if (now - last_stat > STAT_EVERY_NS) {
         last_stat = now;
@@ -764,7 +809,7 @@ static int bench(Out* o, const char* video, int n, double seconds) {
   int64_t t0 = now_ns();
   if (video) {
     char err[200];
-    f = decode(video, n, w, h, 0, 0, err, sizeof err);
+    f = decode(video, n, w, h, 0, 0, err, sizeof err, NULL);
     if (!f) {
       printf("ошибка: %s\n", err);
       free(g);
@@ -928,7 +973,7 @@ int main(int argc, char** argv) {
   }
   pthread_detach(th);
   if (rt) realtime(cpu);
-  emit("READY %s %d %d %.3f", o->name, o->w, o->h, o->hz);
+  emit("READY %s %d %d %.3f fit=1", o->name, o->w, o->h, o->hz);
   run(o);
   o->close(o);
   return 0;

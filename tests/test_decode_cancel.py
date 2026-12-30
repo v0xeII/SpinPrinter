@@ -21,7 +21,15 @@ with open(name + ".pid", "w") as f:
 for i in range(count):
     if name == "slow" and i == 30:
         time.sleep(3)  # no bytes forthcoming, even for an incomplete frame
-    sys.stdout.buffer.write(bytes([i % 253]) * (64 * 64))
+    if "pgm" in sys.argv:
+        width = 63 if name == "wrong size" and i == count - 1 else 64
+        sys.stdout.buffer.write(f"P5\\n{width} 64\\n255\\n".encode())
+        frame = bytearray((bytes(16) + bytes([200]) * 32 + bytes(16)) * 64)
+        if name == "spill" and i == count - 1:
+            frame[-1] = 9
+        sys.stdout.buffer.write(frame)
+    else:
+        sys.stdout.buffer.write(bytes([i % 253]) * (64 * 64))
     sys.stdout.buffer.flush()
 if name == "error":
     sys.exit(1)
@@ -45,7 +53,7 @@ class CancelDecode(unittest.TestCase):
         self.events = queue.Queue()
         self.reader = threading.Thread(target=self.lines, daemon=True)
         self.reader.start()
-        self.expect("READY")
+        self.assertIn("fit=1", self.expect("READY"))
 
     def lines(self):
         for line in self.proc.stdout:
@@ -121,3 +129,29 @@ class CancelDecode(unittest.TestCase):
             self.expect("ERR")
         self.send("LOAD 6 good")
         self.expect("LOADED 6 ")
+
+    def test_fit_checks_even_the_last_frame_before_allowing_arm(self):
+        load = "LOADFIT 6 64 64 64 64 16 32 41 23 "
+        for name in ("wrong size", "spill", "short", "error"):
+            with self.subTest(name=name):
+                self.send(load + name)
+                self.expect("ERR")
+                self.send("ARM 1")
+                self.expect("ERR нет кадров")
+        self.send(load + "new file")
+        self.assertTrue(self.expect("LOADED 6 64 64 ").endswith(" FIT"))
+        # A bad placement cannot leave the previous frames armed.
+        self.send(load.replace("41 23", "42 23") + "invalid", "ARM 1")
+        self.expect("ERR Проверь края")
+        self.expect("ERR нет кадров")
+        self.assertFalse((self.root / "invalid.pid").exists())
+        self.send(load.replace("41 23", "0 64") + "tall")
+        self.expect("ERR Не хватает высоты")
+
+    def test_cancelled_fit_does_not_leak_into_ordinary_loading(self):
+        self.send("LOADFIT 60 64 64 64 64 16 32 0 32 slow")
+        self.expect("LOADING 30 60")
+        pid = int((self.root / "slow.pid").read_text())
+        self.send("STOP", "LOAD 6 ordinary")
+        self.assertFalse(self.expect("LOADED 6 ").endswith(" FIT"))
+        self.assert_reaped(pid)

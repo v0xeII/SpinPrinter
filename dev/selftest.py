@@ -278,6 +278,43 @@ def main():
               f"от {lo} до {hi}")
         check("журнал для SpinSlicer", b.api("/api/history")["prints"][-1]["file"] == "reverse.spin")
         check("профиль принтера для SpinSlicer", b.api("/api/printer")["projector"]["width"] == 640)
+
+        print("\n8. Старый .spin без расчёта, подгонка кадра и оценка засветки")
+        # Exercise the real LOADFIT pipeline, not just the control messages.
+        # The whole 640 px test image represents the old vial. Use narrower,
+        # off-centre edges so an offset applied twice would change the result.
+        meta.update(name="legacy", plan={"revolutions": None, "tolerance_pct": 10},
+                    printer={"projector": {"vial_width_px": 640}}, resin={"id": "test-clear"})
+        with zipfile.ZipFile(spin, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("spin.json", json.dumps(meta))
+            z.writestr("video.mp4", video)
+        c.request("PUT", "/api/files/legacy.spin", body=open(spin, "rb").read())
+        r = json.loads(c.getresponse().read())
+        c.close()
+        check("старый файл принят", r.get("ok"), r.get("error") or "")
+        b.api("/api/fit", {"action": "start"})
+        r = b.api("/api/fit", {"action": "save", "left": 210, "right": 450})
+        check("границы колбы сохранены", r.get("ok"), r.get("error") or "")
+        b.api("/api/settings", {"factor": 1.5})
+        legacy = {"id": "lib/legacy.spin"}
+        plan = b.api("/api/plan", legacy)
+        fit = plan.get("vial_fit") or {}
+        check("640 пикселей вписаны в 240 со сдвигом",
+              (fit.get("source_width"), fit.get("left"), fit.get("vial_width")) == (640, 210, 240))
+        check("при 150 % время выросло с 25 до 37,5 с",
+              plan["reference_revs"] == 5 and abs(plan["time_s"] - 37.5) < 0.001)
+        r = b.api("/api/print", dict(legacy, plan_id=plan["plan_id"], revision=plan["revision"]))
+        check("печать с подгонкой запущена", r.get("ok"), r.get("error") or "")
+        s = b.wait(lambda s: s["state"] in ("done", "error", "idle"), 65)
+        h = s["history"][-1]
+        check("плеер подтвердил подгонку и завершил печать",
+              s["state"] == "done" and h.get("vial_fit") == fit and h.get("effective_pct") == 150 and
+              h.get("presented_frames") == 120, s["msg"])
+        feedback = b.api("/api/result", {"n": h["n"], "result": "under"})
+        after = b.api("/api/plan", legacy)
+        check("после недосвета цель 165 %, общая экспозиция 150 %",
+              feedback.get("base_pct") == 150 and feedback.get("effective_pct") == 165 and
+              abs(after["time_s"] - 41.25) < 0.001)
     finally:
         b.close()
     bad = [n for n, ok in results if not ok]

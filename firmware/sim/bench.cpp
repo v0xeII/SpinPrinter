@@ -76,7 +76,8 @@ int main(int argc, char** argv) {
   ui_station("Workshop", "192.168.1.54", true);
   ui_line("SYS ip=192.168.1.42 wifi=72 temp=48 hdmi=1 ver=0.8.14 ui=2", 0);
   Window windows[] = {{"home idle", 6000, 16000}, {"dial moving", 16000, 19200},
-                      {"connection", 21200, 25200}, {"printing", 32500, 39000}};
+                      {"connection", 21200, 25200}, {"printing", 32500, 39000},
+                      {"open menu", 28500, 28800}, {"back home", 29200, 29500}};
   int rate = 60;
   long nextUs = 0;
   for (int ms = 0; ms < 45500; ++ms) {
@@ -91,7 +92,10 @@ int main(int argc, char** argv) {
     if (ms == 26700) ui_access_point("Spin-1234", "123456789012", true);
     if (ms == 27400) ui_access_point("", "", false);
     if (ms == 28000) press(K_BACK);
+    if (ms == 28220) press(K_DOWN);  // Connection -> Settings
     if (ms == 28400) ui_station("Workshop", "192.168.1.54", true);
+    if (ms == 28500) press(K_OK);
+    if (ms == 29200) press(K_BACK);
     if (ms == 30000) {
       ui_line("FILE lattice_cube.spin", ms);
       ui_line("RPM 4", ms);

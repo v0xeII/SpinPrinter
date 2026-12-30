@@ -36,7 +36,7 @@ idle_test: bench
 	  cmp "$$dir"/full "$$dir"/cached; echo "Retained and redrawn panel traces match."
 
 clean:
-	rm -f virtual_esp web_test station_test usb_test sim bench dial_test dirty_test step_clock_test setup_test spinny_stress shots qr.o
+	rm -f virtual_esp web_test station_test usb_test sim bench dial_test dirty_test step_clock_test sync_test setup_test spinny_stress shots qr.o
 
 .PHONY: all clean pin_test idle_test link_test
 
@@ -65,6 +65,9 @@ dial_test: dial_test.cpp ../board/dial.h
 
 step_clock_test: step_clock_test.cpp ../board/step_clock.h
 	$(CXX) $(CXXFLAGS) step_clock_test.cpp -o $@
+
+sync_test: sync_test.cpp ../board/menu_motion.h ../board/panel_sync.h
+	$(CXX) $(CXXFLAGS) sync_test.cpp -o $@
 
 setup_test: setup_test.cpp $(FW) qr.o
 	$(CXX) $(CXXFLAGS) setup_test.cpp ../board/ui.cpp qr.o -o $@

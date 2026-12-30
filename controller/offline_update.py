@@ -21,8 +21,8 @@ SERVICE = Path("/opt/spinprinter/server.py")
 # Preserve the existing systemd unit, installation directory and executable names.
 LEGACY_SERVICE = Path("/opt/spinpi/spinpi.py")
 WEB = Path("web/index.html")
-PLAYER_SOURCES = ("player.c", "out_drm.c", "out_null.c", "out_sdl.c", "out.h")
-RELEASE_VERSION = "0.8.15"
+PLAYER_SOURCES = ("player.c", "out_drm.c", "out_null.c", "out_sdl.c", "out.h", "fit.h")
+RELEASE_VERSION = "0.9.0"
 RELEASE = tuple(map(int, RELEASE_VERSION.split(".")))
 # systemd-run-generator executes the commands in order. Even a late mount must
 # succeed before Python runs. Do not retry on a broken or read-only card.

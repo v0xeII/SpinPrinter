@@ -85,8 +85,8 @@
 | Поле файла | Поле профиля | Что делать при расхождении |
 |---|---|---|
 | `printer.profile_id` | `id` | Уже есть предупреждение о другом принтере. |
-| `video.width`, `video.height` | `projector.width`, `projector.height` | Уже есть предупреждение о масштабировании. |
-| `printer.projector.vial_width_px` | `calibration.vial_width_px` | После подгонки принтер уже предлагает нарезать заново. |
+| `video.width`, `video.height` | `projector.width`, `projector.height` | После подгонки контроллер проверяет, можно ли перенести кадр на HDMI без потери освещённых участков. |
+| `printer.projector.vial_width_px` | `calibration.vial_width_px` | В режиме `angle` плеер подгоняет кадры под сохранённые края с одинаковым масштабом по обеим осям. Для старых экспортов исходную ширину уточняет `slicer.json`. |
 | `printer.vial_diameter_mm`, `printer.vial_wall_mm` | `vial.diameter_mm`, `vial.wall_mm` | Предлагается показать оба значения и предложить пересчёт проекций. |
 | `printer.projector.irradiance_mw_cm2` | `projector.irradiance_mw_cm2` | Предлагается проверить условия замера до пересчёта времени. |
 

@@ -23,19 +23,22 @@ endif
 
 SRC = player.c out_null.c out_sdl.c out_drm.c
 
-player: $(SRC) out.h Makefile
+player: $(SRC) out.h fit.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $(SRC) $(SP_LIBS) $(LDLIBS)
 
 install: player
 	install -D -m 755 player $(DESTDIR)/usr/lib/spinprinter/player
 
-angle_test: ../tests/angle_test.c player.c out.h Makefile
+angle_test: ../tests/angle_test.c player.c out.h fit.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(SP_LIBS) $(LDLIBS)
 
-failure_test: ../tests/player_failures.c player.c out.h Makefile
+fit_test: ../tests/fit_test.c fit.h Makefile
+	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
+
+failure_test: ../tests/player_failures.c player.c out.h fit.h Makefile
 	$(CC) $(CFLAGS) $(SP_CFLAGS) $(LDFLAGS) -o $@ $< $(SP_LIBS) $(LDLIBS)
 
 clean:
-	rm -f player angle_test failure_test
+	rm -f player angle_test fit_test failure_test
 
 .PHONY: install clean

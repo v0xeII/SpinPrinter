@@ -404,6 +404,7 @@ class FakeEsp:
 class FakePlayer:
     """Answers like the player: LOAD -> LOADED, ARM -> LIGHT and, a moment later, DONE."""
     engine = "angle"
+    can_fit = True
     finished = "600 0 5 5 5.0 1.0"  # also exercise older projector binaries
 
     def __init__(self):
@@ -412,9 +413,10 @@ class FakePlayer:
 
     def send(self, line):
         self.sent.append(line)
-        if line.startswith("LOAD "):
+        if line.startswith(("LOAD ", "LOADFIT ")):
             frames = line.split()[1]
-            self.events.put(("LOADED", f"{frames} 1280 800 1.0 0.5 0.1"))
+            mark = " FIT" if line.startswith("LOADFIT ") else ""
+            self.events.put(("LOADED", f"{frames} 1280 800 1.0 0.5 0.1{mark}"))
         elif line.startswith("ARM "):
             self.events.put(("LIGHT", "123.5000"))
             threading.Timer(0.2, lambda: self.events.put(("DONE", self.finished))).start()
@@ -1330,7 +1332,7 @@ class SlicerSeams(Tmp):
         job_over(pr)
         self.assertIn("OFFSET 0", pr.proj.sent)
 
-    def test_new_calibration_flags_old_width_but_not_an_offset_change(self):
+    def test_new_calibration_fits_old_width_without_requesting_a_new_slice(self):
         pr, usb = make_printer(self.tmp)
         meta = spin_meta(printer={"projector": {"vial_width_px": 401, "offset_px": [20, 0]}})
         make_spin(os.path.join(usb, "old.spin"), meta=meta)
@@ -1341,10 +1343,13 @@ class SlicerSeams(Tmp):
         self.assertEqual(pr.offset_for(f), -8)
         pr.calibrate(12, 400)
         plan = pr.plan_for(f)
-        self.assertTrue(plan["vial_mismatch"])
-        self.assertIn("нарезка", pr.ask_warnings(f, plan)[0])
+        self.assertFalse(plan["vial_mismatch"])
+        self.assertTrue(plan["vial_fit"]["scaled"])
+        self.assertEqual((plan["vial_fit"]["source_left"], plan["vial_fit"]["left"]), (459, 452))
+        self.assertIn("колбу", pr.ask_warnings(f, plan)[0])
         pr.send_list()
-        self.assertIn("FL RESLICE 0", pr.esp.sent)
+        self.assertIn("FL FIT 0 1", pr.esp.sent)
+        self.assertNotIn("FL RESLICE 0", pr.esp.sent)
 
     def test_mp4_tag_offset(self):
         self.assertEqual(server.baked_offset_x({"offset_px": [9, 0]}), 9)
@@ -3122,6 +3127,10 @@ class OverTheAir(Tmp):
 
     def setUp(self):
         super().setUp()
+        # These fixtures exercise upgrades from the last 0.8 controller.
+        installed = mock.patch.object(server, "VERSION", "0.8.15")
+        installed.start()
+        self.addCleanup(installed.stop)
         self.pr, _ = make_printer(self.tmp)
         self.esp = self.pr.esp
         self.esp.version, self.esp.pins, self.esp.nvs = "0.8.4", MINE, True
@@ -3152,7 +3161,8 @@ class OverTheAir(Tmp):
         self.assertEqual(self.esp.sent[-3:], ["UPD CHECKING", "UPD STEP Спрашиваю GitHub…", "UPD ERR Нет связи с GitHub"])
         self.assertEqual(self.pr.status()["update"]["state"], "error")
 
-    def test_both_are_updated(self):
+    def test_upgrade_both_from_0815_to_090(self):
+        self.esp.version = "0.8.15"
         self.pr.check_updates(latest=lambda: "v0.9.0", fetch=self.fetch())
         self.assertEqual(self.esp.sent[-1], "UPD AVAIL 0.9.0")
         self.assertEqual(self.downloads, [server.release_firmware_url("v0.9.0")])

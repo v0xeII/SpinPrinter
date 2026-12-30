@@ -1,6 +1,6 @@
 # Display and motor firmware
 
-Firmware: 0.8.15
+Firmware: 0.9.0
 
 [Русский](README.md) · **English**
 
@@ -26,9 +26,9 @@ Older controllers send up to 32 files. A SpinSlicer start request expires after 
 - **Frames** previews up to 36 projections from the first turn of a `.spin` file. The combined
   view takes the brightest sample at each pixel. Guides use the saved vial bounds. Preview
   leaves the motor and projector off and does not measure dose.
-- **Exposure** appears for files with an exposure plan. 100% is the planned exposure adjusted
-  for the resin. The value in seconds is the target light time. Changes on this screen apply
-  only to the current job.
+- **Exposure** sets the percentage for one job. For a `.spin` without a calculated dose,
+  the display shows the reference time at 100%. It uses the default turns (initially five)
+  at the file's nominal speed. A separate target includes any resin adjustment.
 - **Turns** sets the number of full vial rotations. Changing exposure recalculates the turn
   count. **Dark spin-up** is separate from exposure.
 - **Speed** is available when the projector selects frames by angle. In Auto mode, the
@@ -77,8 +77,10 @@ warm-up, irradiance, contrast and vial properties. **Save profile** applies only
 optics and the vial. The printer name and rotation direction are saved separately in **Settings**.
 
 Under **Settings → Projector → Exposure**, use the rotary encoder to set 30–300% of the planned
-exposure. The Raspberry Pi stores this default for future jobs. For example, a 40-second plan
-at 110% gives a target light time of 44 seconds.
+exposure. The Pi stores this default. With a 20 s reference and a 150% setting, the target
+is 30 s. If an underexposure rating sets the resin multiplier to 1.10, the next target
+is 165% (33 s). The global setting stays at 150%. Without a resin ID the rating changes
+the global setting.
 
 ## Updates
 
@@ -131,7 +133,21 @@ With the ribbon profile the USB command `TFT` reports `SCL=9 SDA=8 RES=6 DC=7 CS
 | CLK | GPIO0 | GPIO2 |
 | Driver STEP | GPIO4 | GPIO0 |
 
-In the ribbon profile the encoder connector runs down the right side from GND in the order **GND, 3V3, SW, DT, CLK**. Leave GPIO1 free. STEP is at the bottom right. Before switching profiles, disconnect USB and motor power and unplug the encoder. Reconnect it with power off after flashing.
+In the ribbon profile the encoder connector runs down the right side from GND in the order **GND, 3V3, SW, DT, CLK**. STEP is at the bottom right. Before switching profiles, disconnect USB and motor power and unplug the encoder. Reconnect it with power off after flashing.
+
+### Display synchronization
+
+With the ribbon profile and STEP on GPIO0, you can add one wire. Disconnect USB and
+printer power first. Connect **SDO (MISO)** on the display to **GPIO1**, second from
+the bottom on the right with USB-C at the top. **T_DO** belongs to the touch controller.
+Modules with an exposed **TE** pad can use it in place of SDO. Use only one signal.
+Standard wiring uses GPIO1 for the encoder. Leave the extra wire out if a buzzer or
+another device uses the pin.
+
+Under **Settings → System → Board pins**, **SDO** or **TE** next to GPIO1 indicates
+a detected signal. The USB command `TFT` reports the boot mode. With no signal the
+timer takes over (`sync=timer`). The display reports the current scan line over SDO
+using [ILI9341 command 45h](https://robu-prod-media.s3.ap-south-1.amazonaws.com/uploads/2018/02/ILI9341_v1.11.pdf#page=140). Large updates can still span multiple refreshes.
 
 Power the encoder from 3V3 and GND. Connect TMC2209 DIR to GPIO10, EN to GPIO21, VIO to 3V3 and GND to the shared ground. VM needs a separate 12–24 V supply.
 
@@ -172,8 +188,10 @@ predicts the angle at the next refresh and selects the corresponding projection.
 the difference between the prediction and board samples in milliseconds. It does not measure
 the projector's optical latency.
 
-The ESP32 display refreshes independently of the projector. The UI targets 60 fps and drops
-to 30 fps when the image is still or the board is busy. DMA transfers only the modified areas.
+The ESP32 display refreshes independently of the projector. The first changed area waits
+for the panel's frame boundary. Three missed signals switch the driver to a 60 Hz timer.
+The UI uses half rate when still or under sustained load. DMA sends changed areas and an
+occasional repair band.
 
 ## Protocol with the Raspberry Pi (USB, 115200, text lines)
 
@@ -198,7 +216,10 @@ line, `PWM=ok` confirms PWM setup on the board. With LED wired to 3V3 the backli
 | Pi → ESP | `FL BEGIN n delta delay turns angle total` | File count in this batch, rounded exposure change, default delay and turns, angle mode (1/0) and total file count. |
 | Pi → ESP | `FL i rpm usb plan tolerance rev_s cadence_ok name` | Zero-based index, source rpm, USB flag, planned turns adjusted for resin, tolerance in %, seconds per turn, even cadence (1/0) and name. |
 | Pi → ESP | `FL SPEED i max_rpm` | Speed limit sent after the file row in angle mode. |
-| Pi → ESP | `FL RESLICE i` | The projection width in the file differs from the saved calibration. |
+| Pi → ESP | `FL FIT i 1` · `FL FIT i 2` | Scaled to the vial or verified at 1:1 with unknown source width. |
+| Pi → ESP | `FL BASE i turns` | Reference turns at 100% for a `.spin` without a dose calculation. |
+| Pi → ESP | `FL RESIN i factor` | Display multiplier. The `FL` turn count already includes it. |
+| Pi → ESP | `FL RESLICE i` | Warning from older services. |
 | Pi → ESP | `FL EXPOSURE pct` | Precise exposure default before `FL END`. This line also signals support for `EV PRINT_JOB`. |
 | Pi → ESP | `FL END` | End of list. |
 | ESP → Pi | `EV PRINT_JOB i turns delta delay` | Automatic speed. Exposure applies only to this job. |
@@ -326,7 +347,7 @@ The ESP32 checks the selected network on the Pi via USB.
 | ESP → Pi | `EV CFG DIR 0 GEAR 1.0000` | Direction inversion and gear ratio. |
 | Pi → ESP | `STATE PRINT` · `STATE DONE` · `STATE IDLE` · `STATE ERROR text` | Print state or error message. |
 | Pi → ESP | `STATE DONE number [shown total]` | Job number. Where available, `shown` counts distinct frames seen at least once over the entire print. |
-| Pi → ESP | `TURNS turns seconds pct delay frames rpm`, `WAIT 0 frames decoded` | Job settings and progress while preparing the first turn. |
+| Pi → ESP | `TURNS turns seconds pct delay frames rpm`, `WAIT 0 frames decoded` | Job settings and progress while preparing the first turn. `pct` includes the resin multiplier and is zero for unplanned movies. |
 | Pi → ESP | `PROG percent left turn`, `DROPS count HDMI` | Current turn and missed display refreshes. |
 | Pi → ESP | `FILE name` · `TURNS 6` · `WAIT 30 warm` | Name, turns, seconds until light and phase (`spin`, `warm`, `dark`). |
 | Pi → ESP | `PROG 42 80` | 42% complete, 80 seconds left. |

@@ -1030,6 +1030,23 @@ static void pagedLibrary() {
   keys({K_UP, K_OK, K_DOWN, K_OK, K_DOWN, K_OK});
   EXPECT("EV RUN 99 0 5 100.00 76.5 auto end");
   returnHome();
+  // An old .spin without a dose calculation uses five nominal turns.
+  // FL already contains the resin correction. The board sends the base
+  // percentage back once, even though it also shows the combined target.
+  keys({K_OK});
+  EXPECT("EV LIST 0");
+  ui_line("FL BEGIN 1 50 0 5 1 1 0 109 0", nowMs);
+  ui_line("FL 0 15 1 5.50000 10 4 1 cylinder.spin", nowMs);
+  ui_line("FL SPEED 0 30.0000", nowMs);
+  ui_line("FL BASE 0 5", nowMs);
+  ui_line("FL RESIN 0 1.1000", nowMs);
+  ui_line("FL EXPOSURE 150", nowMs);
+  ui_line("FL END 109", nowMs);
+  keys({K_OK});
+  exposureRow("150%   цель 165%");
+  keys({K_OK});
+  EXPECT("EV RUN 109 0 8 150.00 0.0 auto end");
+  returnHome();
   // Four turns for a 5.0005-turn plan need more than the controller's
   // 20% trim. It keeps 4 rpm, so 60 s of light misses the 75 s target.
   keys({K_OK});

@@ -106,12 +106,8 @@ static inline int dirtyTiles(const uint16_t* b, int W, int H, uint32_t* tileHash
         // edges, found by sim/dirty_test.cpp). Folding the top half down after each word fixes it;
         // every step is still a bijection, so a change in a single word is always seen.
         for (; i < e; i++) {
-#ifdef ARDUINO
-          v = ((v << 5) + v) ^ q[i];
-#else
           v = (v ^ q[i]) * 16777619u;
           v ^= v >> 16;
-#endif
         }
         h[t] = v;
       }

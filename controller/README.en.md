@@ -121,9 +121,11 @@ exposure. The Raspberry Pi stores the value as `factor` in `settings.json`. For 
 is stored as `1.05`. Exposure changes made when starting a file under **Print** or on the
 web page apply only to that job.
 
-For a file with a SpinSlicer plan, 100% exposure means the planned dose adjusted for the resin.
-Light time in seconds is `60 × turns / rpm`. Projector warm-up and the delay before exposure
-are separate. For a file without a plan, set the number of turns manually.
+The target light time is `60 × reference_revs / nominal_rpm × factor × resin_factor`.
+A slicer plan supplies `reference_revs`. For a `.spin` without a dose calculation it comes
+from `default_revs` (initially 5). A 15 rpm job then takes 20 s at 100%, 30 s at 150%
+and 33 s if the resin also has a 1.10 multiplier. Only light time counts. Untagged video
+files use manual turns and speed. Rating one leaves the exposure settings unchanged.
 
 In angle mode, **Auto** picks a whole number of turns and can adjust the file's nominal speed
 by up to 20% to match the target light time. Under **Print** on the printer screen you can
@@ -236,9 +238,15 @@ returns HTTP 409. These checks are optional for older clients.
 The response includes `revs`, `rpm`, `time_s`, `cadence_ok`, `warnings` and, for files with
 an exposure plan, `dose_dev_pct`. In angle mode `max_rpm` sets the speed limit for the file.
 In `mpv` mode it is `null`. When `cadence_ok` is `false`, individual frames may stay on screen
-for different durations. A `vial_mismatch:true` warning means the file specifies a different
-vial width from the saved one and needs a new slice. This check cannot flag a file with
-no width metadata.
+for different durations. For calibrated jobs, `vial_fit` reports the source and output
+rectangles, whether the source width is known and whether scaling is needed. The player
+checks every frame before exposure. A missing width permits only native HDMI size and
+1:1 playback within the calibrated bounds. The legacy `vial_mismatch` flag stays false
+for resolved plans. The controller rejects an incompatible plan before starting the job.
+
+`effective_pct` is the target relative to the reference time. On feedback, `POST /api/result`
+returns the new `effective_pct` and the global `base_pct`. Legacy clients still receive
+`factor_pct`, the signed adjustment relative to 100% for the factor that changed.
 
 ### Fitting with `POST /api/fit`
 

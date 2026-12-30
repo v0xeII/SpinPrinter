@@ -12,7 +12,8 @@ function decode64(s) {
 }
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 function trialPlan(f,b={}) {
-  const factor=b.factor??1, need=f.plan_revs>0?f.plan_revs*factor*(f.resin_factor??1):0, cap=f.limit??10;
+  const reference=f.reference_revs??f.plan_revs;
+  const factor=b.factor??1, need=reference>0?reference*factor*(f.resin_factor??1):0, cap=f.limit??10;
   const exact=n=>{
     const r=f.rpm*n/need;
     return need && Math.abs(r/f.rpm-1)<=.200000001 && r>=1 && r<=30 ? r : 0;
@@ -95,11 +96,13 @@ class VirtualBoard {
     this.wasm = new WebAssembly.Instance(module, imports).exports;
     this.wasm._initialize();
     this.proposed = proposed;
+    this.historyMenu = proposed || baseHistory;  // 0.8.15 already has the flat projector menu
     this.film = openedFilm;
     this.library = demoFiles.slice();
+    this.factors = new Map();
     if (this.film) {
       const r = this.film.row;
-      this.own = this.library.push([shortName(r.name),r.rpm,r.plan_revs||-1,1]) - 1;
+      this.own = this.library.push([shortName(r.name),r.rpm,(proposed?r.reference_revs:r.plan_revs)||-1,1]) - 1;
     }
     this.english = english;
     this.time = this.ping = this.page = 0;
@@ -118,7 +121,7 @@ class VirtualBoard {
     this.send("URL http://192.168.1.42");
     this.send("NET Workshop");
     this.send("HOST spinprinter.local");
-    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.8.15 ui=2 wscan=1");
+    this.send("SYS ip=192.168.1.42 wifi=72 temp=48.3 sd=12.4 usb=7.1 prints=14 proj=3.2 hdmi=1 ver=0.9.0 ui=2 wscan=1");
     this.advance(3600);
   }
   send(line) {
@@ -155,16 +158,24 @@ class VirtualBoard {
     this.rows.forEach((id, i) => {
       const [name, rpm, plan, usb] = this.library[id];
       const f = id===this.own ? this.film.row : null;
+      const rf=this.factors.get(id)??1;
       if (recent) {
         const h = this.records[i];
-        const reason=h.reason || ((h.left??440)!==this.left || (h.right??840)!==this.right ? 4 : 0);
+        const reason=h.reason || ((h.left??440)!==this.left || (h.right??840)!==this.right || (h.rf??1)!==rf ? 4 : 0);
         this.send(["FL REC", i, h.n, h.date, h.verdict, h.turns, h.rpm, h.pct, h.delay,
           (60 * h.turns / h.rpm).toFixed(1), reason, ...(h.total ? [h.shown,h.total] : [])].join(" "));
-        if (reason) { this.send("FL " + i + " 0 0 -1 -1 0 0 " + name); return; }
+        if (reason) {
+          this.send("FL " + i + " 0 0 -1 -1 0 0 " + name);
+          if(h.rf && h.rf!==1) this.send("FL RESIN "+i+" "+h.rf.toFixed(4));
+          return;
+        }
       }
-      this.send(["FL", i, rpm.toFixed(5), usb, plan.toFixed(5), Math.min(f?.tolerance_pct??4,1e30), (60 / rpm).toFixed(3), 1, name].join(" "));
+      this.send(["FL", i, rpm.toFixed(5), usb, (plan*rf).toFixed(5), Math.min(f?.tolerance_pct??5,1e30), (60 / rpm).toFixed(3), 1, name].join(" "));
+      if(rf!==1) this.send("FL RESIN "+i+" "+rf.toFixed(4));
+      if(f && !f.plan_revs && plan>0) this.send("FL BASE "+i+" "+plan);
       this.send("FL SPEED " + i + " " + (f?.limit??10).toFixed(4));
-      if (f?.vial && f.vial!==this.right-this.left) this.send("FL RESLICE " + i);
+      if (f?.vial && f.vial!==this.right-this.left) this.send("FL FIT " + i + " 1");
+      else if (f && !f.vial) this.send("FL FIT " + i + " 2");
       if (paged && /\.spin$/i.test(name)) this.send("FL VIEWS " + i + " " + (f?.frames_per_rev||360));
     });
     this.send("FL EXPOSURE " + this.exposure);
@@ -185,7 +196,8 @@ class VirtualBoard {
   start(id = 0, turns = 6, pct = 100, delay = 3, speed = 4, skip = 0) {
     const [name, nominal, plan] = this.library[id];
     const file = id===this.own ? this.film.row : null;
-    const {rpm}=trialPlan(file||{rpm:nominal,plan_revs:plan},{revs:turns,factor:pct/100,rpm:Number(speed)});
+    const rf=this.factors.get(id)??1;
+    const {rpm}=trialPlan({rpm:nominal,plan_revs:plan,resin_factor:rf},{revs:turns,factor:pct/100,rpm:Number(speed)});
     if (!Number.isInteger(turns) || turns < 1 || turns > 100000) {
       this.send(this.english?"STATE ERROR Check turn count":"STATE ERROR Проверь число оборотов");
       return;
@@ -195,13 +207,13 @@ class VirtualBoard {
       return;
     }
     const duration = 60 * turns / rpm;
-    this.job = {id, turns, pct, delay, rpm, duration, total:file?.frames_per_rev||360,
+    this.job = {id, turns, pct, rf, delay, rpm, duration, total:file?.frames_per_rev||360,
       left:this.left,right:this.right,at:this.time-skip*duration*1000};
     if (file) this.localShape();
     else if (name.endsWith(".spin")) this.shape();
     else this.send("SHAPE -");
     this.send("FILE " + name);
-    this.send(["TURNS", turns, duration.toFixed(2), pct, delay, file?.frames_per_rev||360, rpm.toFixed(4)].join(" "));
+    this.send(["TURNS", turns, duration.toFixed(2), plan>0?pct*rf:0, delay, file?.frames_per_rev||360, rpm.toFixed(4)].join(" "));
     this.send("RPM " + rpm.toFixed(4));
     this.send("SPIN 1");
     this.send("STATE PRINT");
@@ -240,7 +252,7 @@ class VirtualBoard {
       this.send("SPIN 0");
       const n=this.log[0].n + 1, shown=j.shown??j.total;
       this.log.unshift({...j, n, shown, date:"29.12", verdict:0});
-      this.send(this.proposed ? ["STATE DONE", n, shown, j.total].join(" ") : "STATE DONE");
+      this.send(this.historyMenu ? ["STATE DONE", n, shown, j.total].join(" ") : "STATE DONE");
       this.job = null;
     }
   }
@@ -276,7 +288,17 @@ class VirtualBoard {
       case "STOP": this.job = null; this.send("SPIN 0"); this.send("STATE IDLE"); break;
       case "RESULT": {
         const h=this.log[0];
-        if(h && !h.verdict && (!p || +p===h.n)) h.verdict={ok:2,under:1,over:3}[verb];
+        if(!h || h.verdict || (p && +p!==h.n)) break;
+        h.verdict={ok:2,under:1,over:3}[verb];
+        if(!this.proposed || !h.verdict || this.library[h.id][2]<=0) break;
+        const f=h.id===this.own?this.film.row:null;
+        const step=Math.min(.15,Math.max(.02,(f?.tolerance_pct||5)/100));
+        const k=1+({ok:0,under:1,over:-1}[verb])*step;
+        const after=v=>+Math.min(3,Math.max(.3,v*k)).toFixed(4);
+        if(f && !f.resin) this.exposure=100*after(this.exposure/100);
+        else this.factors.set(h.id,after(h.rf??1));
+        const target=+(this.exposure*(this.factors.get(h.id)??1)).toFixed(2);
+        this.send("MSG "+(this.english?"Target ":"Цель ")+target+"%");
         break;
       }
       case "EXPOSURE":
@@ -287,7 +309,7 @@ class VirtualBoard {
         if (verb === "START") {
           this.projector.show("fit", this.left, this.right);
           this.send("FIT 1280 " + this.left + " " + this.right);
-          if (this.proposed) for (const row of this.fits) this.send("VIAL 1280 " + row.join(" "));
+          if (this.historyMenu) for (const row of this.fits) this.send("VIAL 1280 " + row.join(" "));
         }
         if (verb === "PREVIEW") this.projector.show("fit", +p, +args[2]);
         if (verb === "CANCEL") {this.projector.off(); this.send("FIT END");}
@@ -357,17 +379,17 @@ class VirtualBoard {
   }
   trialJob(skip=0) {
     const f=this.film?.row||{rpm:demoFiles[0][1],plan_revs:demoFiles[0][2]};
-    const {rpm,revs}=trialPlan(f,{factor:this.exposure/100});
+    const {rpm,revs}=trialPlan({...f,resin_factor:this.factors.get(this.film?this.own:0)??1},{factor:this.exposure/100});
     this.start(this.film?this.own:0,revs,this.exposure,3,rpm,skip);
   }
   scene(name) {
-    const paths = {files:"o", setup:"oo", frames:this.proposed?"oouo":"oo", sweep:this.proposed?"oouou":"oo",
+    const paths = {files:"o", setup:"oo", frames:this.historyMenu?"oouo":"oo", sweep:this.historyMenu?"oouou":"oo",
       speed:"ooddo", settings:"ddo", projector:"ddodo",
       focus:"ddodooo", collimation:"ddodoodddo", runout:"ddodooddddo", fit:"ddodoodo", exposure:"ddododo", motor:"ddoodo",
-      connect:"do", wifi:"doo", password:"doodo", ap:"do", system:"ddoddddo", pins:"ddoddddo", history:this.proposed?"dddo":"o",
-      record:this.proposed?"dddoo":"oo", input:"ddoddo",
+      connect:"do", wifi:"doo", password:"doodo", ap:"do", system:"ddoddddo", pins:"ddoddddo", history:this.historyMenu?"dddo":"o",
+      record:this.historyMenu?"dddoo":"oo", input:"ddoddo",
       memory:"ddodoodo"};
-    if(this.proposed) Object.assign(paths,{focus:"ddodoo",fit:"ddododo",collimation:"ddododdo",
+    if(this.historyMenu) Object.assign(paths,{focus:"ddodoo",fit:"ddododo",collimation:"ddododdo",
       runout:"ddododddo",exposure:"ddodouuo",memory:"ddodododdod",pins:"ddoddddodo"});
     if (name === "ap") {this.wasm.radio(1); this.send("URL http://127.0.0.1");}
     for (const action of paths[name] || "") {
@@ -398,7 +420,7 @@ class VirtualBoard {
       if(this.job){
         const n=Math.floor(this.job.total/3);
         this.job=null;
-        this.send(this.proposed?"WAIT 0 frames "+n:"WAIT 1 spin");
+        this.send(this.historyMenu?"WAIT 0 frames "+n:"WAIT 1 spin");
       }
     }
     if (name === "error") this.send(this.english ? "STATE ERROR Projector disconnected" : "STATE ERROR Нет сигнала HDMI. Проверь подключение проектора.");

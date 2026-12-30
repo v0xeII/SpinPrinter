@@ -69,9 +69,10 @@ Scan the next code to open the usual printer page with a **Connect to Wi-Fi** bu
    and select **Fit to vial**. Align the bright lines with the vial edges and select **Save**.
    The web panel offers fitting under **Projector**. Start the other [optical checks](firmware/README.en.md#projector)
    on the printer screen.
-2. In SpinSlicer, open **Settings → Printer** and load the printer profile. The printer warns
-   if an older `.spin` file uses a different vial width. Slice that model again with the updated
-   profile.
+2. Load the printer profile in **SpinSlicer → Settings → Printer** for new jobs. The default
+   angle player fits existing `.spin` files to the saved edges if the file records the original
+   vial width. Without it, the player checks the frames at their original size. If the light
+   would extend outside the vial, it stops before exposure. Re-slice that job with the new profile.
 3. Send the job from SpinSlicer. Install the vial with resin and confirm the print on the screen.
    To print offline, save the `.spin` to a USB stick, plug it into the Pi and choose the file
    under **Print**.

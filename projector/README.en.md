@@ -55,6 +55,7 @@ frame, how even the vsyncs are and how many were missed. The last line `RESULT �
 | command | does |
 |---|---|
 | `LOAD <frames per turn> <file>` | unpack one turn into RAM (in the background) |
+| `LOADFIT n w h sw sh sx span x width file` | Check video dimensions `sw × sh` and map `[sx, sx+span)` to `[x, x+width)` on the `w × h` output at uniform scale. The player checks and caches all frames before exposure. It skips any later `OFFSET` for this job. |
 | `A <angle°> <rpm> <time ns> [round trip ns]` | the angle from the ESP32; time on `CLOCK_MONOTONIC` (Python's `time.monotonic_ns()`); slow answers are trusted less |
 | `ARM <turns>` | from the next vsync, light for exactly that many turns |
 | `STOP` / `BLACK` | dark |
@@ -66,8 +67,8 @@ frame, how even the vsyncs are and how many were missed. The last line `RESULT �
 
 | reply (stdout) | when |
 |---|---|
-| `READY <output> <width> <height> <Hz>` | started |
-| `LOADING i n` · `LOADED n w h raw_MB lz4_MB seconds` | unpacking / ready |
+| `READY <output> <width> <height> <Hz> fit=1` | The player accepts `LOADFIT`. |
+| `LOADING i n` · `LOADED n w h raw_MB lz4_MB seconds [FIT]` | Preparation and readiness. For a fitted job the controller requires the `FIT` acknowledgement and matching dimensions. |
 | `LIGHT <angle>` | light on |
 | `STAT <degrees done> <frames> <missed vsync> <max ms per frame> <angle jitter ms>` | twice a second while lit |
 | `DONE <frames> <missed> <min> <max> <mean> <max ms> <presented>` | The first six values are unchanged. `presented` counts distinct source frames shown at least once over the entire job. |

@@ -409,6 +409,50 @@ def verify_web(page, url, pr):
     viewport(page)
 
 
+def verify_legacy_exposure(page):
+    with local_printer() as (url, pr):
+        make_spin(Path(pr.lib.lib_path("legacy.spin")), spin_meta(
+            name="legacy", video_frames=120, video_frames_per_rev=120, video_fps=30,
+            plan={"revolutions": None, "tolerance_pct": 10},
+            resin={"id": "test-clear", "name": "Clear"},
+            printer={"projector": {"vial_width_px": 720}}))
+        pr.on_esp_event("EXPOSURE SET 150")
+        pr.on_esp_event("FIT START")
+        pr.on_esp_event("FIT SAVE 520 760")
+        page.goto(url)
+        loc = page.locator
+        job = loc("#files .go").filter(has_text="legacy")
+        job.click()
+        expect(loc("#shGo")).to_be_enabled()
+        expect(loc("#shFactor")).to_be_visible()
+        expect(loc("#shFactor")).to_have_value("150")
+        expect(loc("#shTurns")).to_have_value("7")
+        expect(loc("#shPlan")).to_contain_text("100% = 20")
+        expect(loc("#shPlan")).to_contain_text("30")
+        expect(loc("#shSum")).to_contain_text("колб")
+        loc("#shGo").click()
+        expect(loc("#state")).to_have_text("Печать завершена", timeout=14000)
+        assert pr.history[-1]["effective_pct"] == 150
+        assert abs(pr.history[-1]["time_s"] - 30) < .001
+        loc('[data-result="under"]').click()
+        expect(loc("#toast")).to_contain_text("165%")
+        expect(loc("#toast")).to_contain_text("150%")
+        loc('[data-tab="library"]').click()
+        job.click()
+        expect(loc("#shGo")).to_be_enabled()
+        expect(loc("#shFactor")).to_have_value("150")
+        expect(loc("#shTurns")).to_have_value("8")
+        expect(loc("#shPlan")).to_contain_text("33")
+        expect(loc("#shSum")).to_contain_text("165%")
+        for width in (320, 375, 1024):
+            viewport(page, width, 610)
+            no_scroll(page, "legacy target")
+        viewport(page)
+        loc("#shBack").click()
+        assert len(pr.history) == 1 and pr.settings["factor"] == 1.5
+    print("Web: legacy .spin, fitted width and 150% base -> 165% after feedback OK")
+
+
 def verify_optics(page):
     loc = page.locator
     with tempfile.TemporaryDirectory() as tmp:
@@ -1025,6 +1069,7 @@ def main():
                 verify_slicer_handoff(page, args.slicer, args.sample)
             verify_interruption(page, url, pr)
             verify_web(page, url, pr)
+            verify_legacy_exposure(page)
             if args.compare:
                 verify_comparison(page, args.compare)
         finally:

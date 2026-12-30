@@ -10,7 +10,7 @@
 // ============================================================
 #pragma once
 
-#define FW_VERSION "0.8.15"
+#define FW_VERSION "0.9.0"
 
 // ---------- Экран ILI9341 2.8" 240x320 (SPI, LED -> 3V3) ----------
 #if defined(SPIN_RIBBON) && defined(SPIN_STANDARD)

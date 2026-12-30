@@ -10,7 +10,7 @@
   right frame on every vsync. Nothing can drift. (--engine mpv: the old way, video by time,
   mpv's speed nudged to follow the motor)
 * talks to the ESP32 over USB: video list, print settings, progress, the QR code
-* projector calibration: centering offset (applied to every print) and vial width
+* calibrated jobs: verify the source geometry, scale both axes and black out the area outside the vial
 
 Only needs: python3, python3-serial, ffmpeg (ffprobe), the projector player (or mpv). See install.sh.
 """
@@ -46,7 +46,7 @@ except ImportError:  # still serve the web page without the ESP
     serial = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "0.8.15"
+VERSION = "0.9.0"
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 SPIN_EXT = ".spin"  # SpinSlicer's one-file print: a stored ZIP with spin.json, video.mp4, preview.png
 PRINT_EXT = VIDEO_EXT + (SPIN_EXT,)
@@ -55,7 +55,7 @@ API_VERSION = 1
 # what this controller can do, in GET /api/printer: a slicer checks before it relies on it
 #   confirm  POST /api/print {"confirm": true} waits for a yes on the printer's screen (0.8.0)
 #   job_seq  /api/state: job.seq and request.job_seq tell which print is which (0.8.2)
-FEATURES = ["confirm", "job_seq"]
+FEATURES = ["confirm", "job_seq", "vial_fit"]
 ASK_FIRMWARE = (0, 8, 0)  # the first firmware that shows "Print?" (ASK)
 ROTATIONS = ("ccw_from_top", "cw_from_top")
 
@@ -643,6 +643,7 @@ class AngleProjector:
         self.err = ""
         self.hz = None
         self.size = None  # (w, h) of the projector, from READY
+        self.can_fit = False
         self.events = queue.Queue()  # (word, [fields]) for the print thread
         self.image_ping = threading.Event()
         self.stat = None
@@ -676,6 +677,7 @@ class AngleProjector:
                     self.events.put(("ERR", self.err))
                     ready.set()
                     continue
+                self.can_fit = "fit=1" in p[4:]
                 self.ok, self.err, self.hz, self.size = True, "", hz, size
                 log("projector:", rest)
                 ready.set()
@@ -736,7 +738,7 @@ class AngleProjector:
         self.image_ping.clear()
         return self.send("PING") and self.image_ping.wait(0.5)
 
-    def load(self, path, frames_per_turn, offset_px, reverse=False, phase_deg=0.0):
+    def load(self, path, frames_per_turn, offset_px, reverse=False, phase_deg=0.0, fit=None):
         """reverse: the video was made for the other turning direction; phase_deg: angle of frame 0."""
         # The previous job may have been cancelled in the middle of LOAD.
         # Do not let an old, still in-flight LOADED satisfy this job.
@@ -744,8 +746,17 @@ class AngleProjector:
             raise PrintError("Плеер не подтвердил готовность к загрузке")
         self.drain()
         self.stat = None
+        command = f"LOAD {int(frames_per_turn)} {path}"
+        if fit:
+            if not self.can_fit:
+                raise PrintError("Обнови проигрыватель на Raspberry Pi")
+            # LOADFIT is atomic. An older player must never accept it as an
+            # ordinary LOAD after dropping a separate geometry command.
+            params = " ".join(str(fit[key]) for key in FIT_FIELDS)
+            command = f"LOADFIT {int(frames_per_turn)} {params} {path}"
+            offset_px = 0
         for line in (f"OFFSET {int(offset_px)}", f"REVERSE {1 if reverse else 0}",
-                     f"PHASE {float(phase_deg):.4f}", f"LOAD {int(frames_per_turn)} {path}"):
+                     f"PHASE {float(phase_deg):.4f}", command):
             if not self.send(line):
                 raise PrintError("Не удалось передать настройки проекции")
 
@@ -1126,6 +1137,37 @@ def baked_offset_x(plan):
     return int(v) if _num(v) and abs(v) <= 4000 else 0
 
 
+FIT_FIELDS = ("width", "height", "video_width", "video_height", "source_left", "source_width", "left", "vial_width")
+RESLICE = "Проверь профиль и пересчитай свет в SpinSlicer"
+
+
+def sliced_width(folder, frames):
+    """Width of the actual PNG strip. Some older exporters put the current
+    panel value in spin.json even when the PNGs came from an earlier slice.
+    None = no evidence, 0 = conflicting evidence. Never use a preview bbox."""
+    try:
+        with open(os.path.join(folder, "slicer.json"), encoding="utf-8") as src:
+            manifest = json.load(src)
+    except (OSError, ValueError, RecursionError):
+        return None  # an optional, non-standard slicer attachment
+    if not isinstance(manifest, dict):
+        return None
+    params, size = manifest.get("slice_parameters"), manifest.get("frame_size")
+    if not isinstance(params, dict) or "output_res" not in params:
+        return None
+    width = params["output_res"]
+    # A panel value alone is not proof of the width that was actually sliced.
+    # Only a completed run with matching frame dimensions can override spin.json.
+    if (type(width) is not int or not 20 <= width <= 8192
+            or manifest.get("complete") is not True
+            or type(manifest.get("frame_count")) is not int or manifest["frame_count"] != frames
+            or params.get("num_frames", frames) != frames
+            or not isinstance(size, list) or len(size) != 2
+            or not all(type(v) is int and v > 0 for v in size) or size[0] != width):
+        return 0
+    return width
+
+
 # =============================================================================== library
 SAFE =re.compile(r"[^A-Za-z0-9._()\- Ѐ-ӿ]+")
 RPM_IN_NAME = re.compile(r"_(\d+(?:\.\d+)?)rpm", re.IGNORECASE)  # OpenCAL convention: part_9rpm.mp4
@@ -1201,8 +1243,9 @@ class FramePreview:
     LIMIT = 36
     TIMEOUT = 25
 
-    def __init__(self, key, path, total):
+    def __init__(self, key, path, total, fit=None):
         self.key, self.path = key, path
+        self.fit = fit
         n = min(total, self.LIMIT)
         self.indices = [i * total // n for i in range(n)]
         self.cv = threading.Condition()
@@ -1222,12 +1265,35 @@ class FramePreview:
                     pass
             self.cv.notify_all()
 
+    def _geometry(self):
+        fit = self.fit
+        if not fit:
+            return (f"scale={self.W}:{self.H}:force_original_aspect_ratio=decrease:"
+                    f"out_range=full:flags=area,pad={self.W}:{self.H}:(ow-iw)/2:(oh-ih)/2:black,format=gray")
+        # Match the player's horizontal centre and physical pixel pitch. Keep
+        # any spill visible for the outside warning. Crop before enlarging:
+        # a narrow source in a 4K movie must not create a giant intermediate.
+        scale = min(self.W / fit["width"], self.H / fit["height"])
+        zoom = scale * fit["vial_width"] / fit["source_width"]
+
+        def axis(size, origin, limit):
+            start = max(0, math.floor(-origin / zoom))
+            stop = min(size, math.ceil((limit - origin) / zoom))
+            length = max(1, stop - start)
+            return (start, length, max(1, round(length * zoom)), round(origin + start * zoom))
+
+        origin = (self.W - fit["width"] * scale) / 2 + fit["left"] * scale - fit["source_left"] * zoom
+        x, w, tw, dx = axis(fit["video_width"], origin, self.W)
+        y, h, th, dy = axis(fit["video_height"], (self.H - fit["video_height"] * zoom) / 2, self.H)
+        return (f"scale=iw:ih:out_range=full,format=gray,crop={w}:{h}:{x}:{y},"
+                f"scale={tw}:{th}:flags=area,pad={max(self.W, tw) + abs(dx)}:{max(self.H, th) + abs(dy)}:"
+                f"{max(dx, 0)}:{max(dy, 0)}:black,crop={self.W}:{self.H}:{max(-dx, 0)}:{max(-dy, 0)}")
+
     def _decode(self):
         # Decode by frame ordinal, even if timestamps are irregular. Restrict
         # input to the local MP4, with fixed-size output and one decoding thread.
         select = "+".join(f"eq(n,{n})" for n in self.indices)
-        vf = (f"select='{select}',scale={self.W}:{self.H}:force_original_aspect_ratio=decrease:"
-              f"out_range=full:flags=area,pad={self.W}:{self.H}:(ow-iw)/2:(oh-ih)/2:black,format=gray")
+        vf = f"select='{select}'," + self._geometry()
         command = ["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
                    "-protocol_whitelist", "file,pipe", "-threads", "1", "-f", "mov", "-i", self.path,
                    "-map", "0:v:0", "-an", "-sn", "-frames:v", str(len(self.indices)), "-vf", vf,
@@ -1467,7 +1533,8 @@ class Library:
             raise SpinError("Не удалось определить число кадров и частоту видео")
         if (v.get("frames_per_rev") or 0) > info["frames"]:
             raise SpinError("В видео не хватает кадров на полный оборот")
-        info.update(plan=plan, format="spin", title=meta.get("name"))
+        info.update(plan=plan, format="spin", title=meta.get("name"),
+                    sliced_width_px=sliced_width(d, info["frames"]))
         return info
 
     def _clear_thumb(self, fid):
@@ -1611,7 +1678,14 @@ class Library:
             if self._stat(path)[1] != key:
                 raise OSError("file changed while reading")
             m = self._cache(fid, info, st, key, old or {})
-        elif fid in self.resume_thumbs:
+        elif m.get("format") == "spin" and m.get("video") and "sliced_width_px" not in m:
+            # Upgrade a 0.8 library in place. Its extracted slicer.json sits
+            # beside the video, so a large USB library need not be unpacked twice.
+            m = dict(m, sliced_width_px=sliced_width(self.spin_dir(fid), m.get("frames")))
+            with self.lock:
+                self.meta[fid] = m
+                self.dirty = True
+        if fid in self.resume_thumbs:
             # A reboot may have interrupted queued JPEG generation after the
             # index was saved. Check each restored row just once.
             self.resume_thumbs.discard(fid)
@@ -1666,6 +1740,16 @@ class Library:
             revision += ":" + str(float(m["revs"]))
         return revision
 
+    def _file_plan(self, path, m):
+        # Listing, preflight and the last check before ARM must all hash the
+        # same plan, including any recovered width from the slicing run.
+        if m.get("format") != "spin":
+            return self._sidecar(path) or m.get("plan")
+        plan = m.get("plan")
+        if m.get("sliced_width_px") and isinstance(plan, dict):
+            return dict(plan, vial_width_px=m["sliced_width_px"])
+        return plan
+
     def _describe(self, fid, path, source, m):
         name = os.path.basename(path)
         # A stick mounted by another service may already have lost the Cyrillic
@@ -1678,7 +1762,7 @@ class Library:
         d = {k: v for k, v in m.items() if k not in ("key", "video", "video_stamp")}
         d.update(id=fid, name=name, source=source)
         d.setdefault("format", "video")
-        plan = m.get("plan") if d["format"] == "spin" else (self._sidecar(path) or m.get("plan"))
+        plan = self._file_plan(path, m)
         d["plan"] = plan
         # A filename can be reused by an upload or a replacement USB stick.
         # Sidecar plans and the manual turns/video setting matter as well.
@@ -1689,6 +1773,7 @@ class Library:
             raise SpinError("Проверь число оборотов в плане печати")
         if _num(plan.get("revolutions"), positive=True):
             d["plan_revs"] = float(plan["revolutions"])
+        if d["format"] == "spin" or d.get("plan_revs"):
             d["tolerance_pct"] = float(plan["tolerance_pct"]) if _num(plan.get("tolerance_pct"), True) else None
         # how the frames sit on the vial's angle (SpinSlicer writes these; old videos: one turn, unknown way)
         rot = plan.get("rotation")
@@ -1814,7 +1899,7 @@ class Library:
                 return False
             if m.get("video") and self._stamp(actual) != m.get("video_stamp"):
                 return False
-            plan = m.get("plan") if m.get("format") == "spin" else (self._sidecar(path) or m.get("plan"))
+            plan = self._file_plan(path, m)
             return self._revision(m, plan) == job["revision"]
         except OSError:
             return False
@@ -2109,6 +2194,19 @@ class Printer:
         # the vial calibration was really made (on the screen, the page or from the slicer): until
         # then offset 0 / width 400 are only defaults and the profile does not offer them as values
         self.settings.setdefault("calibrated", self.settings["vial_px"] != 400 or self.settings["offset_px"] != 0)
+        # 0.8.15 recorded the HDMI mode in the newest saved pair of edges.
+        # Older manual measurements may have no corresponding history at all.
+        history = self.settings.get("fit_history")
+        if (self.settings["calibrated"] and "fit_mode" not in self.settings
+                and isinstance(history, list) and history and isinstance(history[0], dict)):
+            last = history[0]
+            mode = last.get("mode")
+            span, offset = self.settings["vial_px"], self.settings["offset_px"]
+            if (isinstance(mode, list) and len(mode) == 2 and all(type(v) is int and v > 0 for v in mode)
+                    and type(span) is int and type(offset) is int):
+                x = (mode[0] - span) // 2 + offset
+                if 0 <= x < x + span <= mode[0] and (last.get("left"), last.get("right")) == (x, x + span):
+                    self.settings["fit_mode"] = mode
         self.settings.setdefault("prints", 0)
         self.settings.setdefault("projector_s", 0.0)  # how long the projector has been on, all in all
         self.counters_saved = time.monotonic()
@@ -2311,18 +2409,34 @@ class Printer:
         # error in the normal way. _check still enforces the measured refresh rate.
         return near
 
-    # "How did it come out?" moves a correction. For a file that names its resin it is that resin's
-    # (another resin's prints are not moved by it); the general one (the screen's "Correction" row,
-    # settings["factor"]) stays the user's. The light is plan x general x resin correction.
+    # A rating adjusts the named resin independently of the global setting.
+    # The target light time includes both factors exactly once.
     def resin_factor(self, f):
         rid = f.get("resin_id") if isinstance(f, dict) else None
         return float((self.settings.get("resin_factors") or {}).get(rid, 1.0)) if rid else 1.0
+
+    @staticmethod
+    def exposure_target(factor, resin_factor):
+        return round(100 * factor * resin_factor, 2)
+
+    def exposure_reference(self, f):
+        """Turns at the file's nominal speed corresponding to 100%.
+
+        A .spin with no dose calculation used to start with default_revs.
+        Use that same reference for each new plan, never the rounded number
+        of turns produced by a previous correction. Untagged videos stay manual.
+        """
+        if f.get("plan_revs"):
+            return f["plan_revs"]
+        if f.get("format") == "spin":
+            return int(self.settings["default_revs"])
+        return None
 
     def plan_for(self, f, revs=None, factor=None, rpm=None, *, suggest_turns=False):
         """revolutions to expose, the speed and time, and how far the dose is from the slicer's plan."""
         factor = float(self.settings["factor"] if factor is None else factor)
         rf = self.resin_factor(f)
-        plan = f.get("plan_revs")
+        plan = self.exposure_reference(f)
         need = plan * factor * rf if plan else None
         manual = rpm is not None
         if manual:
@@ -2348,13 +2462,18 @@ class Printer:
         exact = rpm is not None and not manual
         rpm = rpm or f["rpm"]
         rev_s = 60.0 / rpm
+        fit = self.projection_fit(f)
         d = {"revs": revs, "time_s": revs * rev_s, "rpm": rpm, "rev_s": rev_s, "dose_exact": exact,
-             "speed_trim_pct": 100.0 * (rpm / f["rpm"] - 1.0), "factor": factor, "plan_revs": plan,
+             "speed_trim_pct": 100.0 * (rpm / f["rpm"] - 1.0), "factor": factor, "plan_revs": f.get("plan_revs"),
+             "reference_revs": plan,
              "resin_id": f.get("resin_id"), "resin_factor": rf,
+             "effective_pct": self.exposure_target(factor, rf) if plan else None,
              "tolerance_pct": f.get("tolerance_pct"), "cadence_ok": self.cadence_ok(f, rpm),
              "reversed": self.reversed(f), "other_printer": self.other_printer(f),
-             "vial_mismatch": self.vial_mismatch(f), "max_rpm": self.max_rpm(f) if self.angle_mode else None,
-             "warnings": (f.get("warnings") or []) + ([self.size_warning(f)] if self.size_mismatch(f) else [])}
+             # Existing slicers interpret vial_mismatch as a hard request to
+             # re-slice. A resolved difference is described by vial_fit instead.
+             "vial_mismatch": False, "vial_fit": fit, "max_rpm": self.max_rpm(f) if self.angle_mode else None,
+             "warnings": (f.get("warnings") or []) + ([self.size_warning(f)] if not fit and self.size_mismatch(f) else [])}
         if plan:
             # dose ~ turns x time of a turn: 0 when the speed made up the fraction
             d["dose_dev_pct"] = 100.0 * (revs * (f["rpm"] / rpm) / need - 1.0)
@@ -2381,14 +2500,59 @@ class Printer:
         w, h = f.get("width"), f.get("height")
         return bool(w and h and self.pw and self.ph and (int(w), int(h)) != (int(self.pw), int(self.ph)))
 
-    def vial_mismatch(self, f):
-        plan = f.get("plan")
-        width = plan.get("vial_width_px") if isinstance(plan, dict) else None
-        return bool(self.settings.get("calibrated") and _num(width, positive=True) and width != self.settings["vial_px"])
+    def projection_fit(self, f):
+        """One immutable mapping for the plan, display preview and player.
+        No saved edges means the legacy canvas behaviour, never a made-up 400 px vial."""
+        s = self.settings
+        if not s.get("calibrated"):
+            return None
+        if not self.angle_mode:
+            raise PrintError("Для печати по краям колбы нужен режим angle")
+        if getattr(self.proj, "can_fit", True) is False:
+            raise PrintError("Обнови проигрыватель на Raspberry Pi")
+        if not self._fit_mode_matches(s):
+            raise PrintError("Сменился режим HDMI. Выставь края колбы заново")
+        if type(s["vial_px"]) is not int or type(s["offset_px"]) is not int:
+            raise PrintError("Выставь края колбы заново")
+        left, right = self._vial_bounds()
+        width = right - left
+        if not (20 <= width and 0 <= left < right <= self.pw <= 8192 and 0 < self.ph <= 8192):
+            raise PrintError("Выставь края колбы заново")
+        sw, sh = f.get("width"), f.get("height")
+        if not all(type(v) is int and 0 < v <= 8192 for v in (sw, sh)) or f.get("sliced_width_px") == 0:
+            raise PrintError(RESLICE)
+        plan = f.get("plan") if isinstance(f.get("plan"), dict) else {}
+        source = plan.get("vial_width_px")
+        known = source is not None
+        if not known:
+            # Unlabelled movies are accepted pixel-for-pixel only. The decoder
+            # still verifies every frame against the actual saved boundaries.
+            if (sw, sh) != (self.pw, self.ph):
+                raise PrintError("Нет ширины колбы для этого разрешения. " + RESLICE)
+            source = width
+        if not _num(source, positive=True) or not 20 <= source <= sw or int(source) != source:
+            raise PrintError(RESLICE)
+        source = int(source)
+        baked = plan.get("offset_px", 0)
+        if isinstance(baked, (list, tuple)) and baked:
+            baked = baked[0]
+        if not _num(baked) or abs(baked) > 4000 or int(baked) != baked:
+            raise PrintError(RESLICE)
+        source_left = (sw - source) // 2 + int(baked)
+        if not 0 <= source_left <= sw - source:
+            raise PrintError("Края колбы за пределами видео. " + RESLICE)
+        return {"width": self.pw, "height": self.ph, "video_width": sw, "video_height": sh,
+                "source_left": source_left, "source_width": source, "left": left, "vial_width": width,
+                "known": known, "scaled": source != width}
 
     def size_warning(self, f):
         return (f"кадры {f['width']}×{f['height']}, проектор {self.pw}×{self.ph}: картинка растянется, "
                 "размер детали и ширина колбы не совпадут. Нарежь под разрешение проектора")
+
+    def _fit_mode_matches(self, s):
+        size = getattr(self.proj, "size", None)
+        return (s.get("fit_mode", [self.pw, self.ph]) == [self.pw, self.ph]
+                and (not size or size == (self.pw, self.ph)))
 
     def offset_for(self, f):
         """The centering shift to apply: the printer's calibration minus what the frames already have."""
@@ -2407,7 +2571,7 @@ class Printer:
         with self.lock:
             s = self.settings if snapshot is None else snapshot
             values = [s["printer_id"], s.get("printer_name"), s["profile"], self.pw, self.ph,
-                      s.get("calibrated"), s["vial_px"], s["offset_px"]]
+                      s.get("calibrated"), s["vial_px"], s["offset_px"], self._fit_mode_matches(s)]
             return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
 
     def profile(self):
@@ -2426,7 +2590,7 @@ class Printer:
             # null until calibrated: a default is not a measurement, the slicer keeps its own
             "calibration": ({"offset_px": s["offset_px"], "offset_x_px": s["offset_px"],
                              "center_offset_px": [s["offset_px"], 0], "vial_width_px": s["vial_px"]}
-                            if s.get("calibrated") else
+                            if s.get("calibrated") and self._fit_mode_matches(s) else
                             {"offset_px": None, "offset_x_px": None, "center_offset_px": None, "vial_width_px": None}),
             "motor": {"gear": p.get("motor_gear"), "direction": direction},
             "exposure": {"factor": s["factor"]},
@@ -2531,7 +2695,7 @@ class Printer:
             d["motor_stopping"] = True
         if j:
             d["job"] = {k: j.get(k) for k in ("seq", "id", "file", "rpm", "revs", "time_s", "factor", "plan_revs",
-                                              "reversed")}
+                                              "reversed", "effective_pct", "resin_factor")}
             d["job"].update(turn=j.get("turn", 0), left_s=j.get("left_s", j["time_s"]),
                             progress=j.get("progress", 0.0))
             if state == "wait" and d["wait"] and d["wait"][1] == "frames":
@@ -2575,12 +2739,15 @@ class Printer:
             if f.get("resin"):
                 item["resin"] = self._fields(f["resin"], ("name",))
             if f.get("rpm") and not f.get("error"):
+                item["reference_revs"] = self.exposure_reference(f)
                 try:
                     plan = self.plan_for(f)
                 except PrintError:
                     pass  # the file still opens for a manual adjustment
                 else:
                     item["suggested"] = self._fields(plan, ("rpm", "time_s"))
+                    if plan["resin_factor"] != 1:
+                        item["suggested"]["resin_factor"] = plan["resin_factor"]
                 if self.frame_count(f):
                     item["views"] = min(self.frame_count(f), FramePreview.LIMIT)
             files.append(item)
@@ -2590,7 +2757,8 @@ class Printer:
         records = []
         for entry in self.history:
             record = self._fields(entry, ("n", "t", "id", "file", "revision", "setup", "rpm", "revs", "time_s",
-                                          "delay_s", "factor", "resin_factor", "manual_rpm", "result",
+                                          "delay_s", "factor", "resin_factor", "effective_pct", "reference_revs",
+                                          "manual_rpm", "result",
                                           "frames_per_rev", "presented_frames", "missed_vsync"))
             if isinstance(entry.get("resin"), dict):
                 record["resin"] = self._fields(entry["resin"], ("name",))
@@ -2606,7 +2774,8 @@ class Printer:
     def plan_id(self, f, plan):
         """Detect changed inputs between a preview and the final start under the printer lock."""
         values = [f["id"], f.get("revision"), self.job_setup(), self.angle_mode, self.display_hz(),
-                  plan["revs"], float(plan["rpm"]), float(plan["factor"]), plan["resin_factor"]]
+                  plan["revs"], float(plan["rpm"]), float(plan["factor"]), plan["resin_factor"],
+                  plan.get("reference_revs"), self.settings["factor"]]
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()[:24]
 
     def _check(self, fid, revs=None, factor=None, rpm=None, revision=None, plan_id=None):
@@ -2740,9 +2909,14 @@ class Printer:
     def ask_warnings(self, f, p):
         """What the screen should say next to "Print?": only the controller knows these."""
         out = []
-        if p.get("vial_mismatch"):
-            out.append("После подгонки нужна новая нарезка")
-        if f.get("size_mismatch") or self.size_mismatch(f):
+        fit = p.get("vial_fit")
+        if fit and fit["scaled"]:
+            out.append("Проекция подогнана под колбу")
+        elif fit and not fit["known"]:
+            out.append("Масштаб файла неизвестен. Проверю края")
+        if p.get("reference_revs") and not p.get("plan_revs"):
+            out.append(f"Без расчёта смолы. 100% = {p['reference_revs'] * 60 / f['rpm']:.1f} с")
+        if not fit and (f.get("size_mismatch") or self.size_mismatch(f)):
             out.append(f"кадры {f['width']}×{f['height']}, проектор {self.pw}×{self.ph}")
         if p.get("reversed"):
             out.append("кадры пойдут в обратном порядке")
@@ -2858,7 +3032,7 @@ class Printer:
             lo, hi = self.CONTROL_LIMITS["factor"]
             if not per_job and lo <= p["factor"] <= hi:
                 changes["factor"] = p["factor"]
-            if not f.get("plan_revs"):
+            if not p.get("reference_revs"):
                 changes["default_revs"] = p["revs"]
         previous_settings = {key: self.settings[key] for key in changes}
         try:
@@ -2879,7 +3053,8 @@ class Printer:
                         format=f.get("format", "video"), plan=f.get("plan") if isinstance(f.get("plan"), dict) else None,
                         resin=f.get("resin"), printer_profile_id=f.get("printer_profile_id"),
                         revision=f.get("revision"), setup=self.job_setup(), manual_rpm=rpm is not None,
-                        offset_px=self.offset_for(f), size_mismatch=self.size_mismatch(f))
+                        offset_px=0 if p.get("vial_fit") else self.offset_for(f),
+                        size_mismatch=not p.get("vial_fit") and self.size_mismatch(f))
         self.job_seq += 1
         self.job["seq"] = self.job_seq
         if received is not None:
@@ -2952,8 +3127,13 @@ class Printer:
 
     def job_setup(self):
         """Geometry used for a job, captured on start rather than on completion."""
-        return [self.pw, self.ph, self.settings["vial_px"], self.settings["offset_px"], self.motor_dir,
-                self.settings["profile"].get("motor_gear")]
+        setup = [self.pw, self.ph, self.settings["vial_px"], self.settings["offset_px"], self.motor_dir,
+                 self.settings["profile"].get("motor_gear")]
+        # Keep legacy uncalibrated history replayable. Reconfirm older prints
+        # whose effective geometry changes with the new calibrated playback.
+        if self.settings.get("calibrated"):
+            setup.append(True)
+        return setup
 
     def history_entry(self, j, engine):
         """One line of the print log: also what SpinSlicer reads back (GET /api/history) to tune the resin."""
@@ -2972,8 +3152,10 @@ class Printer:
                 "delay_s": j.get("delay_s"), "revision": j.get("revision"), "setup": j.get("setup"),
                 "manual_rpm": j.get("manual_rpm", False), "frames_per_rev": j.get("frames_per_rev"),
                 "factor": j["factor"], "exposure_pct": round(100 * (j["factor"] - 1), 2),
+                "effective_pct": j.get("effective_pct"), "reference_revs": j.get("reference_revs"),
                 "resin_id": j.get("resin_id"), "resin_factor": j.get("resin_factor", 1.0),
                 "plan_revs": j["plan_revs"], "tolerance_pct": j["tolerance_pct"],
+                "vial_fit": j.get("vial_fit"),
                 "plan": {k: plan[k] for k in keep if plan.get(k) is not None} or None,
                 "resin": j.get("resin"), "printer_profile_id": j.get("printer_profile_id"),
                 "printer_id": self.settings["printer_id"], "reversed": j.get("reversed", False),
@@ -2989,7 +3171,13 @@ class Printer:
             pct, code = self._result(verdict, number)
             if code:
                 return {"ok": False, "factor_pct": None, "code": code}
-            return {"ok": True, "factor_pct": pct}
+            if pct is None:
+                return {"ok": True, "factor_pct": None, "effective_pct": None, "base_pct": None}
+            # factor_pct is a signed delta consumed by older slicers. The
+            # screen and web panel need the absolute target for the next job.
+            base = self.settings["factor"]
+            return {"ok": True, "factor_pct": pct, "base_pct": round(100 * base, 2),
+                    "effective_pct": self.exposure_target(base, self.resin_factor(self.history[-1]))}
 
     def _result(self, verdict, number=None):
         if verdict not in ("under", "ok", "over"):
@@ -3002,6 +3190,14 @@ class Printer:
             return None, "already"
         if self.controls_busy():
             return None, "busy"
+        if h.get("format") == "video" and not h.get("plan_revs"):
+            # Unplanned standalone movies are controlled by turns and speed.
+            # Record the observation without changing unrelated .spin jobs.
+            try:
+                self.save_history(latest=dict(h, result=verdict))
+            except OSError:
+                return None, "store"
+            return None, None
         tol = h.get("tolerance_pct") or 5.0
         step = min(0.15, max(0.02, tol / 100.0))
         k = 1 + step if verdict == "under" else (1 - step if verdict == "over" else 1.0)
@@ -3091,7 +3287,7 @@ class Printer:
         with self.save_lock:
             left = (self.pw - vial) // 2 + offset
             bounds = (left, left + vial)
-            updates = {"offset_px": offset, "vial_px": vial, "calibrated": True}
+            updates = {"offset_px": offset, "vial_px": vial, "calibrated": True, "fit_mode": [self.pw, self.ph]}
             if 128 <= vial <= 3840 and 0 <= left and left + vial <= self.pw and abs(offset) <= 2000:
                 mode = [self.pw, self.ph]
                 newest = {"mode": mode, "left": left, "right": left + vial, "date": time.strftime("%d.%m %H:%M")}
@@ -3299,7 +3495,8 @@ class Printer:
             return 3
         if h["revision"] != f.get("revision"):
             return 2
-        if h["setup"] != self.job_setup() or h.get("resin_factor", 1) != self.resin_factor(f):
+        if (h["setup"] != self.job_setup() or h.get("resin_factor", 1) != self.resin_factor(f)
+                or h.get("reference_revs", h.get("plan_revs")) != self.exposure_reference(f)):
             return 4
         if not self.angle_mode or not self.RPM_RANGE[0] <= h["rpm"] <= self.max_rpm(f):
             return 5
@@ -3341,14 +3538,19 @@ class Printer:
                 return None
         elif not count or (sample != "peak" and not (type(sample) is int and 0 <= sample < min(count, FramePreview.LIMIT))):
             return None
-        key = (fid, revision, stamp)
         with self.lock:
             if self.controls_busy() or self.motor_requested or (obsolete and obsolete()):
                 return None
+            try:
+                fit = self.projection_fit(f)
+            except PrintError:
+                return None
+            mapped = fit if fit and fit["known"] else None
+            key = (fid, revision, stamp, mapped)
             if not self.preview or self.preview.key != key or self.preview.closed:
                 if self.preview:
                     self.preview.cancel()
-                self.preview = FramePreview(key, path, count)
+                self.preview = FramePreview(key, path, count, mapped)
             preview = self.preview
         gray = preview.scanlines(row, obsolete) if section else preview.read(sample, obsolete)
         current = self.lib.frame_source(fid, revision) if gray else None
@@ -3357,12 +3559,16 @@ class Printer:
         with self.lock:
             if self.preview is not preview or self.controls_busy() or self.motor_requested:
                 return None
-            # The film is in file order. For matching HDMI modes we can also
-            # show where it falls between the saved edges after centering.
+            try:
+                if self.projection_fit(f) != fit:
+                    return None  # calibration changed during decoding
+            except PrintError:
+                return None
             shift, left, right = 0, -1, -1
-            if self.pw and self.ph and self.angle_mode and (f.get("width"), f.get("height")) == (self.pw, self.ph):
+            if mapped or (self.pw and self.ph and self.angle_mode and
+                          (f.get("width"), f.get("height")) == (self.pw, self.ph)):
                 scale = min(preview.W / self.pw, preview.H / self.ph)
-                shift = round(self.offset_for(f) * scale)
+                shift = 0 if mapped else round(self.offset_for(f) * scale)
                 l, r = self._vial_bounds()
                 if self.settings["calibrated"] and 0 <= l < r <= self.pw:
                     margin = (preview.W - self.pw * scale) / 2
@@ -3397,7 +3603,7 @@ class Printer:
                 or self.controls_busy() or self.motor_requested):
             self.esp.send(f"VIEW {ticket} ERROR")
             return
-        fid, revision, _, _ = self.list_selection[i]
+        fid, revision = self.list_selection[i][:2]
         with self.view_lock:
             self.view_ticket = (fid, revision, ticket, sample, gen)
             if not self.view_running:
@@ -3475,7 +3681,8 @@ class Printer:
         for i, f in enumerate(files):
             if extended:
                 available = not (entries[i][1] if recent else f.get("error"))
-                self.list_selection.append((f["id"], f.get("revision"), self.job_setup(), self.resin_factor(f))
+                self.list_selection.append((f["id"], f.get("revision"), self.job_setup(), self.resin_factor(f),
+                                            s["factor"], s["default_revs"])
                                            if available else None)
             if recent:
                 h, reason, _ = entries[i]
@@ -3483,6 +3690,9 @@ class Printer:
                 if reason:
                     # An unavailable job still has a useful record. Never point it at a different file.
                     e.send(f"FL {i} 0 0 -1 -1 0 0 " + screen_name(h.get("file") or f["name"]))
+                    old_rf = h.get("resin_factor")
+                    if _num(old_rf) and 0.3 <= old_rf <= 3 and old_rf != 1:
+                        e.send(f"FL RESIN {i} {old_rf:.4f}")
                     continue
             error = f.get("error")
             if not error and not 0.00001 <= f["rpm"] < 100000:
@@ -3496,10 +3706,20 @@ class Printer:
                 e.send(f"FL {i} 0.00 {1 if f['source'] == 'usb' else 0} -1.00 -1.0 0.000 0 {why}")
                 continue
             name = screen_name(f["name"])
-            plan = (f["plan_revs"] * self.resin_factor(f)) if f.get("plan_revs") else -1
+            rf = self.resin_factor(f)
+            reference = self.exposure_reference(f)
+            plan = reference * rf if reference else -1
             # A compressed, single-line representation even for a large tolerance.
             tol = f.get("tolerance_pct") or -1
             tolerance = f"{tol:.1f}" if tol < 10000 else f"{min(tol, 1e30):.5g}"
+            try:
+                fit = self.projection_fit(f)
+            except PrintError as error:
+                if extended:
+                    self.list_selection[-1] = None
+                why = screen_text(str(error), 63)
+                e.send(f"FL {i} 0.00 {1 if f['source'] == 'usb' else 0} -1.00 -1.0 0.000 0 {why}")
+                continue
             try:
                 cadence = self.plan_for(f)["cadence_ok"]
             except PrintError:
@@ -3508,8 +3728,13 @@ class Printer:
                    f"{f['rev_s']:.3f} {int(cadence)} {name}")
             if self.angle_mode:
                 e.send(f"FL SPEED {i} {self.max_rpm(f):.4f}")
-            if self.vial_mismatch(f):
-                e.send(f"FL RESLICE {i}")
+            if plan > 0 and rf != 1:
+                # The FL plan already contains this factor. For display only.
+                e.send(f"FL RESIN {i} {rf:.4f}")
+            if reference and not f.get("plan_revs"):
+                e.send(f"FL BASE {i} {reference}")
+            if fit and (fit["scaled"] or not fit["known"]):
+                e.send(f"FL FIT {i} {1 if fit['scaled'] else 2}")
             if extended and self.frame_count(f):
                 e.send(f"FL VIEWS {i} {self.frame_count(f)}")
         e.send("FL EXPOSURE " + self.exposure_pct())
@@ -3552,9 +3777,10 @@ class Printer:
                 raise ValueError
         except ValueError:
             return "Проверь обороты, экспозицию и задержку"
-        fid, revision, setup, resin_factor = self.list_selection[index]
+        fid, revision, setup, resin_factor, base, turns = self.list_selection[index]
         with self.lock:
-            if setup != self.job_setup():
+            if (setup != self.job_setup() or base != self.settings["factor"]
+                    or turns != self.settings["default_revs"]):
                 return self.STALE_LIST
             err = self._start(fid, revs, pct / 100, delay, rpm, True, revision, resin_factor, received=received)
             if err is None:
@@ -3676,8 +3902,13 @@ class Printer:
             self.stop("с экрана принтера")
         elif p[0] == "RESULT" and (len(p) == 2 or (len(p) == 3 and p[2].isdecimal())):
             answer = self.submit_result(p[1], int(p[2]) if len(p) == 3 else None)
-            if answer["ok"]:
-                self.esp.send(f"MSG Экспозиция {100 + answer['factor_pct']:.0f}%")
+            if answer["ok"] and answer["effective_pct"] is None:
+                self.esp.send("MSG Оценка сохранена")
+            elif answer["ok"]:
+                def percent(value):
+                    return f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",") + "%"
+                base, target = percent(answer["base_pct"]), percent(answer["effective_pct"])
+                self.esp.send(f"MSG Цель {target} (общая {base})" if base != target else f"MSG Экспозиция {base}")
             elif answer["code"] == "store":
                 self.esp.send("RESULT ERROR" if len(p) == 3 else "MSG Оценка не сохранена")
         elif p[0] == "FIT":
@@ -4109,7 +4340,7 @@ class Printer:
         # The first argument of TURNS stays compatible with older screens.
         e = self.esp
         self.send_shape(j["id"])
-        turns = (f"TURNS {j['revs']} {j['time_s']:.2f} {100 * j['factor']:.2f} "
+        turns = (f"TURNS {j['revs']} {j['time_s']:.2f} {j.get('effective_pct') or 0:.2f} "
                  f"{j['delay_s']:.1f} {j.get('frames_per_rev') or 0} {j['rpm']:.4f}")
         for line in ("FILE " + screen_name(j["file"]), turns, f"RPM {j['rpm']:.4f}", "SPIN 1", "STATE PRINT"):
             self._check_running(j)
@@ -4308,7 +4539,9 @@ class Printer:
                 log("the video turns the other way than the motor: frames go backwards")
             # unpacks while the motor spins up
             video, path = self._open_job_video(j)
-            pr.load(path, frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0))
+            fit = j.get("vial_fit")
+            pr.load(path, frames, j["offset_px"], reverse=j.get("reversed"), phase_deg=j.get("phase", 0.0),
+                    **({"fit": fit} if fit else {}))
             self._announce_job(j)
             threading.Thread(target=self._feed_angles, args=(done, feed_lock), daemon=True).start()
             t0 = time.monotonic()
@@ -4331,6 +4564,10 @@ class Printer:
                         count = rest.partition(" ")[0]
                         if not count.isdecimal() or int(count) != frames:
                             raise PrintError(f"неполный оборот, кадров {count} из {frames}")
+                        if fit:
+                            fields = rest.split()
+                            if fields[1:3] != [str(fit["width"]), str(fit["height"])] or fields[-1] != "FIT":
+                                raise PrintError("Проигрыватель не подтвердил подгонку под колбу")
                         loaded["info"] = rest
                         log("frames ready:", rest)
                     elif w == "ERR":
