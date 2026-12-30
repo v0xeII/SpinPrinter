@@ -469,15 +469,21 @@ class PrintSafety(Tmp):
         p.board_cfg(1)
         self.prepare()
 
+        # Bound the simulated motor readings, not time.sleep: ffmpeg can sleep
+        # while preparing the thumbnail before the motor has even started.
+        end_of_turn = iter([-450])
+
         def pos():
             synced = any(line.startswith("SETANGLE ") for line in p.esp.sent)
-            return (-450 if synced else 0), p.job["rpm"], True, time.monotonic(), .001
+            angle = next(end_of_turn) if synced else 0
+            return angle, p.job["rpm"], True, time.monotonic(), .001
 
         p.esp.query_pos = pos
-        with mock.patch.object(server.time, "sleep", side_effect=lambda s: s and p.stop()):
-            p._run()
+        p._run()
         self.assertIn("SETANGLE -90.0000", p.esp.sent)
-        self.assertEqual(p.state, "done")
+        self.assertEqual(p.state, "done", p.msg)
+        self.assertEqual(p.motor_angle, -450)
+        self.assertIn("PROG 100 0", p.esp.sent)
 
 
 class Telemetry(unittest.TestCase):
