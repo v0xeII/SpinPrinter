@@ -258,6 +258,8 @@ void setup() {
   // a tone on the motor driver's pins)
   uint32_t freePins = buzzerPins(board);
   s.buzzPin = (buzz < 32 && (freePins & (1u << buzz))) ? buzz : -1;
+  bool listen = panelCanListen(board.step, freePins, s.buzzPin);
+  if (listen) freePins &= ~(1u << PANEL_SYNC_PIN);
   portal_board(board, s.buzzPin);
   buzzer_init();
   buzzer_pin(s.buzzPin);
@@ -266,7 +268,7 @@ void setup() {
   input_init(board);
   lines = xQueueCreate(48, sizeof(Line));
   txq = xQueueCreate(24, sizeof(Line));
-  haveScreen = display_init(board);
+  haveScreen = display_init(board, listen ? PANEL_SYNC_PIN : -1);
   if (haveScreen) {
     UiHal hal{hSend, hSpin, hBright, hSave, hRpm, hAngle, hCfg, hZero, hMove, boardSig, buzzer_play, buzzer_pin, freePins, motor_moving};
     hal.scanWifi = station_scan;
@@ -276,11 +278,10 @@ void setup() {
     hal.board = &board;
     ui_init(hal, s, millis());
   }
-  // SPI is write-only. Report the actual board settings and local PWM status, not panel detection.
-  snprintf(tftBoot, sizeof tftBoot, "TFT boot SCL=%u SDA=%u RES=%u DC=%u CS=%u BLK=%d SPI=%uMHz mode=%u brightness=%u%% PWM=%s",
+  snprintf(tftBoot, sizeof tftBoot, "TFT boot SCL=%u SDA=%u RES=%u DC=%u CS=%u BLK=%d SPI=%uMHz mode=%u brightness=%u%% PWM=%s sync=%s",
            board.tftScl, board.tftSda, board.tftRes, board.tftDc, board.tftCs,
            board.tftBlk == 255 ? -1 : board.tftBlk,
-           board.spiMhz, board.spiMode, s.bright, !haveScreen ? "off" : backlightOk ? "ok" : "failed");
+           board.spiMhz, board.spiMode, s.bright, !haveScreen ? "off" : backlightOk ? "ok" : "failed", display_sync_name());
   hSend(haveScreen ? USB_GREETING FW_VERSION " ili9341_240x320 320x240 encoder"
                    : USB_GREETING FW_VERSION " ili9341_240x320 320x240 encoder noscreen");
   hSend(tftBoot);
@@ -311,18 +312,16 @@ void loop() {
     pressed = true;
   }
 
-  // Frame pacing on an exact microsecond grid: every frame is the same distance apart, and the
-  // animation time is the planned frame time, so motion is perfectly even (millisecond pacing
-  // alternates 16 and 17 ms, which the eye sees as a slight shimmer).
-  //  * the UI asks for 60 fps, or 30 when the screen is completely still;
-  //  * if this board cannot draw a frame in time, it settles on a steady 30 fps instead of
-  //    stuttering between the two (and goes back to 60 when frames are cheap again).
+  // Full rate while moving, half rate when still or under sustained load.
+  // Use the physical refresh period when available, otherwise a 60 Hz timer.
   static uint64_t nextUs = 0;
   static int wantFps = 60, capFps = 60;
   static float workMs = 8;
+  const PanelClock& panel = display_clock();
+  uint32_t baseUs = panel.period ? panel.period : 16667u;
   uint64_t t = esp_timer_get_time();
   if (nextUs == 0) nextUs = t;
-  if (pressed && nextUs > t + 16667) nextUs = t;  // calm 30 fps: answer a key press right away
+  if (pressed && nextUs > t + baseUs) nextUs = t;
   if (t < nextUs) {
     uint32_t left = (uint32_t)(nextUs - t);
     if (left > 1500) {  // plenty of time: let the CPU sleep a tick
@@ -335,29 +334,37 @@ void loop() {
     taskYIELD();  // single-core C3: let serialTask run without burning a 1 ms tick
   }
   int fps = wantFps < capFps ? wantFps : capFps;
-  uint32_t period = 1000000u / fps;
+  uint32_t period = fps == 30 ? baseUs * 2 : baseUs;
   uint64_t frameT = nextUs;
-  if (t > nextUs + period) frameT = t;  // fell far behind (e.g. flash write): start a new grid
+  if (t > nextUs + 3000) frameT = t;
   nextUs = frameT + period;
 
   uint32_t t0 = micros();
   Canvas c(display_width(), display_height(), display_buffer());
-  static uint32_t bytes, pushTime;
+  static uint32_t bytes, pushTime, firstUs, startUs;
   static bool painted;
+  startUs = t0;
   painted = false;
-  bytes = pushTime = 0;
+  firstUs = bytes = pushTime = 0;
   wantFps = ui_frame(c, (uint32_t)(frameT / 1000), (frameT % 1000) / 1000.f, DISPLAY_ROWS, [](int y) {
     painted = true;
     uint32_t t = micros();
     bytes += display_push(y);
+    if (!firstUs && display_clock().waitUs) firstUs = t - startUs;
     pushTime += micros() - t;
   }, !display_refresh_due());
   if (!painted) return;  // only real draws count towards the 30/60 fps cap
   uint32_t t2 = micros();
-  workMs += ((t2 - t0) / 1000.f - workMs) * 0.05f;
-  // 60 needs the work done in 16.7 ms. The way back to 60 is close enough that a page slide
-  // (a short burst of heavy frames) does not leave a 320x240 screen stuck at 30 for good.
-  if (capFps == 60 && workMs > 18.f) capFps = 30;
-  else if (capFps == 30 && workMs < 15.f) capFps = 60;
+  // DMA and drawing overlap. Waiting for the scan boundary is idle time.
+  uint32_t busy = t2 - t0 - panel.waitUs;
+  uint32_t wire = bytes * 8 / board.spiMhz;
+  workMs += ((wire > busy ? wire : busy) / 1000.f - workMs) * 0.08f;
+  if (capFps == 60 && workMs > baseUs * .00105f) capFps = 30;
+  else if (capFps == 30 && workMs < baseUs * .00085f) capFps = 60;
+  if (panel.period && panel.waitUs && !panel.misses) {
+    uint32_t lead = firstUs + 1000;
+    if (lead > baseUs / 2) lead = baseUs / 2;
+    nextUs = esp_timer_get_time() + panel.nextDelay(t2, capFps == 30 || wantFps == 30, lead);
+  }
   ui_stats((t2 - t0) / 1000.f, bytes / 1024.f, (t2 - t0 - pushTime) / 1000.f, capFps);
 }

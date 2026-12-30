@@ -77,6 +77,7 @@ def main():
         "SAMPLE": contents(args.sample) if args.sample else "",
         "START_TAB": "web" if args.web_first else "lcd",
         "BASE_ID": html.escape(base[:7]), "PREVIEW_ID": html.escape(preview[:7]),
+        "BASE_HISTORY": str(b'"VIAL "' in (before / "firmware" / "board" / "ui.cpp").read_bytes()).lower(),
         "BASE_WASM": contents(modules[0]), "PREVIEW_WASM": contents(modules[1]),
         "WEB_DEMO": contents(ASSETS / "web.js"),
         "BASE_WEB": contents(before / "controller" / "web" / "index.html"),

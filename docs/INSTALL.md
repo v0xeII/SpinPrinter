@@ -159,12 +159,13 @@ and bring the fine lines into focus.
    Use **Back** to leave without saving. The web panel also accepts `Esc`.
    You can check [collimation and vial runout](../firmware/README.en.md#projector) on the printer.
    The **Projector** tab in the web panel includes fitting, exposure, warm-up and the optics profile.
-2. In SpinSlicer, open **Settings → Printer**, connect to the printer and load the updated
-   profile. If an older `.spin` file uses a different vial width, the printer shows a warning.
-   Slice the model again using the new width. An offset change alone needs no new slice.
-3. Check **Settings → Projector → Exposure**. At 100% the printer uses the plan adjusted for
-   the resin. The rotary encoder sets a value from 30% to 300%. The Raspberry Pi stores this
-   default for future jobs.
+2. In **SpinSlicer → Settings → Printer**, load the updated profile. In the default `angle`
+   mode, the Pi scales existing projections uniformly if the file records the source vial
+   width. Without it, the video must match the HDMI resolution and fit the saved edges at 1:1.
+   If a check fails, re-slice the model. Fit the edges again after changing HDMI resolution.
+3. Set **Settings → Projector → Exposure** to 30–300%. A `.spin` without a calculated dose
+   uses the default turns at the file's nominal speed as 100%. The default is five turns.
+   The printer applies your percentage and any resin adjustment once each.
 4. Send the job from SpinSlicer. Install the vial with resin and confirm the print on the
    printer. You can also transfer the `.spin` on a USB stick or upload it on the printer page.
 5. When starting a file under **Print**, check the turn count and light time. Exposure changes

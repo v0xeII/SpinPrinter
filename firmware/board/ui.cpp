@@ -18,6 +18,7 @@
 #include "config.h"
 #include "fonts.h"
 #include "lang.h"
+#include "menu_motion.h"
 #include "wifi_menu.h"
 #include "vial_fit.h"
 #include "projection_view.h"
@@ -25,6 +26,9 @@
 #include "spinny.h"
 #include "board.h"
 #include "buzzer.h"
+#ifdef ARDUINO
+#include "display.h"
+#endif
 
 // this board's wiring, as text. The Raspberry asks for it (PINS) and finds the same string inside a
 // firmware file: it only offers an update built for these very pins (a release built for the stock
@@ -128,8 +132,8 @@ static const int SLEEP_OPTS[] = {0, 1, 5, 15, 30};  // minutes; 0 = never
 
 struct PageView {
   int page = PG_MAIN, sel = 0;
-  Spring pill;
-  Ease scroll;
+  MenuAxis pill, scroll;
+  bool fresh = true;
 };
 
 // ================================================================ state
@@ -146,9 +150,10 @@ static float now = 0, last = 0, enterT = 0, fps = 60;
 static uint32_t bootMs = 0;
 static bool redraw = true;
 
-static PageView pv, oldPv;
+static PageView pv;
 static int stackPage[6], stackSel[6], depth = 0;
-static Ease nav;
+static float stackScroll[6];
+static float navStart = -1, nav = 1;
 static int navDir = 0;
 
 static bool editing = false;
@@ -248,7 +253,13 @@ void ui_station(const char* ssid, const char* address, bool web) {
 }
 
 // video list from the Pi
-struct FileEntry { char name[64]; float rpm; bool usb; float planRevs; float tol; float revS; bool cadOk; float maxRpm; bool reslice; int frames; };
+struct FileEntry {
+  char name[64];
+  float rpm, planRevs, tol, revS, maxRpm, resin;
+  int frames, baseTurns;
+  bool usb, cadOk, reslice;
+  uint8_t fit;
+};
 static const int MAX_FILES = 32;  // the controller sends at most this many
 static FileEntry files[MAX_FILES];
 static int nFiles = 0, nIncoming = 0, nTotal = 0;  // nTotal: all of the controller's files (it sends 32 at most)
@@ -805,10 +816,14 @@ static void moveSelection(int d) {
     // One detent up from the first selectable row reaches Back, even with 32 files.
     n = d < 0 ? pageCount(pv) - 1 : nextSel(pv, -1, 1);
     pv.pill.snap(rowPos(pv, n));
-    pv.scroll.v = pv.scroll.target = d < 0 ? fmx(0, pageHt(pv) - VISIBLE * ROW_H) : 0;
+    pv.scroll.snap(d < 0 ? fmx(0, pageHt(pv) - VISIBLE * ROW_H) : 0);
   }
-  if (n < 0) { pv.pill.vel += d * 140; B.kickY -= d * 6; return; }
+  if (n < 0) return;
   pv.sel = n;
+  if (pv.page == PG_MAIN) {
+    navStart = now;
+    navDir = 0;  // the new selection is immediately clickable
+  }
   B.kickY += d * 14;
 }
 
@@ -871,9 +886,9 @@ static void loadPage(int offset) {
 
 static void pushPage(int page) {
   backFocused = false;
-  oldPv = pv;
   stackPage[depth] = pv.page;
   stackSel[depth] = pv.sel;
+  stackScroll[depth] = pv.scroll.target;
   depth++;
   pv = PageView();
   pv.page = page;
@@ -882,7 +897,7 @@ static void pushPage(int page) {
     pv.sel = f < 0 ? 0 : f;
     pv.pill.snap(rowPos(pv, pv.sel));
   }
-  nav.v = 0; nav.target = 1; navDir = 1;
+  navStart = now; nav = 0; navDir = 1;
   if (page == PG_FILES) loadPage(0);
 }
 static void popPage() {
@@ -890,14 +905,13 @@ static void popPage() {
   if (pv.page == PG_FILES) listing = false;
   if (pv.page == PG_MOTOR) turnPending = false;
   backFocused = false;
-  oldPv = pv;
   depth--;
   pv = PageView();
   pv.page = stackPage[depth];
   pv.sel = stackSel[depth];
   pv.pill.snap(rowPos(pv, pv.sel));
-  pv.scroll.v = pv.scroll.target = pv.sel >= VISIBLE ? (pv.sel - VISIBLE + 1) * ROW_H : 0;
-  nav.v = 0; nav.target = 1; navDir = -1;
+  pv.scroll.snap(stackScroll[depth]);
+  navStart = now; nav = 0; navDir = -1;
 }
 
 static int indexOf(const int* a, int n, int v) {
@@ -1188,6 +1202,7 @@ void ui_init(const UiHal& hal, const Settings& s, uint32_t nowMs) {
   spS.snap(1.2f);
   B = Brain();
   screen = SC_BOOT;
+  navStart = -1; nav = 1; navDir = 0;
   backFocused = false;
   enterT = 0;
   H.brightness(S.bright);
@@ -1538,7 +1553,7 @@ void ui_key(Key k, uint32_t nowMs) {
     case SC_MENU: {
       // The new page already owns the dial. Guard only against a second press
       // activating a row before it becomes visible.
-      if (k == K_OK && (confirm.v > 0.15f || (nav.v < 0.6f && nav.target == 1))) break;
+      if (k == K_OK && (confirm.v > 0.15f || (navDir && now - navStart < .055f))) break;
       if (k == K_UP || k == K_DOWN) {
         moveSelection(k == K_DOWN ? 1 : -1);
       } else if (k == K_OK) {
@@ -1889,6 +1904,23 @@ void ui_line(const char* line, uint32_t nowMs) {
       char extra;
       if (paged && sscanf(a + 6, "%d %d%c", &i, &total, &extra) == 2 &&
           i >= 0 && i < nFiles && total > 0 && total <= 100000) files[i].frames = total;
+    } else if (!strncmp(a, "BASE ", 5)) {
+      int i, turns;
+      char extra;
+      if (sscanf(a + 5, "%d %d%c", &i, &turns, &extra) == 2 && i >= 0 && i < nFiles &&
+          turns >= 1 && turns <= MAX_TURNS) files[i].baseTurns = turns;
+    } else if (!strncmp(a, "RESIN ", 6)) {
+      // The Pi has already included this multiplier in planRevs.
+      int i;
+      float factor;
+      char extra;
+      if (sscanf(a + 6, "%d %f%c", &i, &factor, &extra) == 2 && i >= 0 && i < nFiles &&
+          factor >= .3f && factor <= 3.f) files[i].resin = factor;
+    } else if (!strncmp(a, "FIT ", 4)) {
+      int i, fit;
+      char extra;
+      if (sscanf(a + 4, "%d %d%c", &i, &fit, &extra) == 2 && i >= 0 && i < nFiles && (fit == 1 || fit == 2))
+        files[i].fit = fit;
     } else if (!strncmp(a, "RESLICE ", 8)) {
       int i;
       if (sscanf(a + 8, "%d", &i) == 1 && i >= 0 && i < nFiles) files[i].reslice = true;
@@ -2127,10 +2159,6 @@ static void fillTriangle(Canvas& c, const float* px, const float* py, float rr, 
   });
 }
 
-#ifdef ARDUINO
-#pragma GCC optimize("O2")
-#endif
-
 // ================================================================ logo + main page
 // The SpinSlicer icon, from the numbers in assets/spinslicer.svg (a 256-unit tile): a pink tile
 // with round corners, a dark vial seen from above, the "S" (a bitmap made by gen/make_logo.py)
@@ -2221,7 +2249,8 @@ static void drawHome(Canvas& c, const PageView& page, float dx, float a) {
   int x = 8 + (int)dx, w = L.W - 16;
   bool active = page.sel == 0;
   const uint16_t ink = active ? DARK : LIGHT;
-  c.fillRoundRect(x, 32, w, 80, 10, active ? ACT : PANEL, a);
+  int inset = (int)roundf(9 * (1 - nav));
+  c.fillRoundRect(x, 32, active ? w - inset : w, 80, 10, active ? ACT : PANEL, a);
   int tx = x + 16;
   c.text(F_LG, tx, 69, T(S_PRINT), ink, a);
   const int arrow = x + w - 21;
@@ -2246,7 +2275,7 @@ static void drawHome(Canvas& c, const PageView& page, float dx, float a) {
     int cy = 116 + h * (i - 1) + h / 2;
     bool selected = page.sel == i;
     ItemId item = itemAt(page, i);
-    if (selected) c.fillRoundRect(x, cy - h / 2 + 1, w, h - 2, 8, ACT, a);
+    if (selected) c.fillRoundRect(x, cy - h / 2 + 1, w - inset, h - 2, 8, ACT, a);
     else if (i > 1 && page.sel != i - 1) c.fillRect(x + 40, cy - h / 2, w - 55, 1, LINE, a);
     symbol(c, rowIcon(item), x + 11, cy, selected ? DARK : DIM, a);
     c.text(F_MD, x + 40, cy + 6, T(ITEM_NAME[item]), selected ? DARK : LIGHT, a);
@@ -2504,8 +2533,8 @@ static void editTarget(float& x, float& y, float& w, float& h) {
 
 static Str verdictName(int verdict);
 
-static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active) {
-  float e = active ? clampf(edit.v, 0, 1.15f) : 0;
+static void drawList(Canvas& c, PageView& p, float dx, float alpha) {
+  float e = clampf(edit.v, 0, 1.15f);
   float listA = alpha * clampf(1 - e * 1.6f, 0, 1);
   int clipB = listFooter(p) ? L.H - ROW_H : L.H;
   c.clip((int)LIST_X - 6, (int)LIST_CLIP, L.W, clipB);
@@ -2528,14 +2557,16 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
   }
   float py = listTop + p.pill.v - p.scroll.v;
   if (listA > 0.01f) {
-    float stretch = clampf(fabsf(p.pill.vel) * 0.012f, 0, 5);
     float height = p.page == PG_FILES && paged && p.sel < nFiles ? 43 : PILL_H;
-    c.fillRoundRect(LIST_X + dx, py - height / 2.f - stretch / 2, LIST_W, height + stretch, 7, ACT, listA);
+    // Reveal the highlighted row from the side the user entered from.
+    // Repaint just the highlight during entry, keeping the labels in place.
+    float inset = roundf(12.f * (1.f - nav));
+    c.fillRoundRect(LIST_X + dx + (navDir > 0 ? inset : 0), py - height / 2.f,
+                    LIST_W - inset, height, 7, ACT, listA * (.70f + .30f * nav));
     int n = pageCount(p);
-    for (int i = 0; i < n; i++) {
-      float ry = listTop + rowPos(p, i) - p.scroll.v;
-      if (ry < LIST_CLIP - 23 || ry > L.H + 23) continue;
-      float k = clampf(1 - fabsf(ry - py) / ROW_H, 0, 1);
+    // Keep the text crisp as the highlight crosses a label. Blending the
+    // whole row into grey loses contrast on both the panel and the highlight.
+    auto drawRow = [&](int i, int ry, float k, float listA) {
       ItemId it = itemAt(p, i);
       int ty = (int)(ry + ROW_TY);
       uint16_t vc = lerpColor(DIM, DARK, k);
@@ -2571,7 +2602,7 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
           if (!rec && (fe.rpm <= 0 || fe.reslice)) {
             fitText(F_SM, T(fe.rpm <= 0 ? S_ERROR : S_RESLICE), nm, sizeof nm, end - left);
             c.text(F_SM, left, ty + 9, nm, warn, listA);
-            continue;
+            return;
           }
           // Keep the date, duration and speed in consistent columns. Long
           // runs can take the spare space ahead of the source or verdict.
@@ -2600,12 +2631,12 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
           if (speedEnd > end) speedEnd = end;
           fitText(F_SM, speed, nm, sizeof nm, speedEnd - timeEnd - 8);
           c.textRight(F_SM, speedEnd, ty + 9, nm, vc, listA);
-          continue;
+          return;
         }
         int vw = Canvas::textWidth(F_SM, v);
         int bw = files[i].usb ? Canvas::textWidth(F_SM, T(S_USB)) + 12 : 0;
         fitText(*FR, files[i].name, nm, sizeof nm, (int)LIST_W - 2 * ROW_PAD - 8 - vw - bw);
-        c.text(*FR, (int)(LIST_X + ROW_PAD + dx + k * 2), ty, nm, lerpColor(ROWTXT, DARK, k), listA);
+        c.text(*FR, (int)(LIST_X + ROW_PAD + dx), ty, nm, lerpColor(ROWTXT, DARK, k), listA);
         int rx = (int)(LIST_X + LIST_W - ROW_PAD + dx);
         c.textRight(F_SM, rx, ty - 1, v, vc, listA);
         if (files[i].usb) {
@@ -2613,10 +2644,9 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
           c.fillRoundRect(bx, ty - 12, bw - 4, 15, 7.5f, k > 0.5f ? DARK : LINE, listA);
           c.text(F_SM, bx + 4, ty - 1, T(S_USB), k > 0.5f ? PINK : DIM, listA);
         }
-        continue;
+        return;
       }
       if (infoRow(it)) {  // System: a fact, a dim name and its value (as the old About screen)
-        if (ry - infoH() * 0.5f < LIST_CLIP) continue;
         char v[48], fv[48];
         itemValue(it, v, sizeof v);
         const char* nm = it == I_INF_VER ? "ESP32-C3" : T(ITEM_NAME[it]);
@@ -2629,9 +2659,9 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
         uint16_t col = offline ? WARN : it == I_INF_VER && fwVer[0] ? PINK : LIGHT;
         c.textRight(F_SM, rx, iy, fv, col, listA);
         c.fillRect(lx, (int)(ry + infoH() / 2.f - 1), rx - lx, 1, LINE, listA);
-        continue;
+        return;
       }
-      if (active && it == I_BACK && ry >= LIST_CLIP && ry < clipB) {
+      if (it == I_BACK && ry >= LIST_CLIP && ry < clipB) {
         int top = (int)fmx(LIST_CLIP, ry - ROW_H / 2);
         int bottom = (int)fmn(clipB, ry + ROW_H / 2);
         backTarget((int)(LIST_X + dx), top, (int)LIST_W, bottom - top);
@@ -2665,19 +2695,46 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       c.text(*FR, (int)(LIST_X + ROW_PAD + dx) + iconW, ty, label, lerpColor(base, DARK, k), listA);
       if (arrow) {
         symbol(c, SYM_OUT, (int)(LIST_X + LIST_W - ROW_PAD - 13 + dx), (int)ry, vc, listA);
-        continue;
+        return;
       }
       if (it == I_UPD && updState == UPD_CHECKING) {  // a turning dot: it is working
         float sx = LIST_X + LIST_W - ROW_PAD - 7 + dx, sy = ry, ang = now * 7;
         uint16_t col = lerpColor(PINK, DARK, k);
         c.ring(sx, sy, 6, 1.6f, lerpColor(FAINT, DARK, k * 0.6f), listA);
         c.fillCircle(sx + cosf(ang) * 6, sy + sinf(ang) * 6, 2.2f, col, listA);
-        continue;
+        return;
       }
       if ((it == I_ROT || it == I_CLICKS || it == I_SOUND) && v[0] &&
           strcmp(v, T(S_OFF))) vc = lerpColor(PINK, DARK, k);
       c.textRight(F_SM, (int)(LIST_X + LIST_W - ROW_PAD + dx), ty - 1, v, vc, listA);
+    };
+    const int pillTop = (int)roundf(py - height * .5f), pillEnd = pillTop + (int)height;
+    int clipX = (int)LIST_X - 6, clipTop = (int)LIST_CLIP;
+    float edgeY = listTop - ROW_H * .5f - p.scroll.v;
+    for (int i = 0; i < n; i++) {
+      int h = (int)rowHt(p, i), top = (int)roundf(edgeY);
+      edgeY += h;
+      int bottom = top + h, ry = top + h / 2;
+      if (top >= clipB || top >= c.bandEnd) break;
+      if (bottom <= clipTop || bottom <= c.bandY) continue;
+      float fade = clampf(fmn(ry - clipTop, clipB - ry) / (h * .43f), 0, 1);
+      if (fade <= 0) continue;
+      auto part = [&](int y0, int y1, float k) {
+        if (y0 < clipTop) y0 = clipTop;
+        if (y1 > clipB) y1 = clipB;
+        if (y0 >= y1 || y0 >= c.bandEnd || y1 <= c.bandY) return;
+        c.clip(clipX, y0, L.W, y1);
+        drawRow(i, ry, k, listA * fade);
+      };
+      // The outermost pixel of a centred row contains no glyphs.
+      if (pillTop <= top + 1 && pillEnd >= bottom - 1) part(top, bottom, 1);
+      else {
+        part(top, bottom < pillTop ? bottom : pillTop, 0);
+        part(top > pillTop ? top : pillTop, bottom < pillEnd ? bottom : pillEnd, 1);
+        part(top > pillEnd ? top : pillEnd, bottom, 0);
+      }
     }
+    c.clip(clipX, clipTop, L.W, clipB);
     float view = VISIBLE * ROW_H, all = pageHt(p);
     if (all > view + 0.5f) {  // scroll indicator
       float span = clipB - LIST_CLIP - 8;
@@ -2686,28 +2743,15 @@ static void drawList(Canvas& c, PageView& p, float dx, float alpha, bool active)
       c.fillRoundRect(L.W - 3 + dx, LIST_CLIP + 4 + (span - th) * frac, 2, th, 1, FAINT, listA);
     }
   }
-  if (active) {
-    float x, y, w, h;
-    editTarget(x, y, w, h);
-    drawEditCard(c, x + dx, y, w, h, alpha);
-  }
+  float x, y, w, h;
+  editTarget(x, y, w, h);
+  drawEditCard(c, x + dx, y, w, h, alpha);
   c.noClip();
 }
 
-static void drawPage(Canvas& c, PageView& p, float dx, float alpha, bool active) {
-  if (p.page == PG_MAIN) drawHome(c, p, dx, alpha);
-  else drawList(c, p, dx, alpha, active);
-}
-
 static void drawMenu(Canvas& c, float dx, float ca) {
-  if (nav.v < 0.999f && navDir != 0) {
-    float k = easeOut(nav.v);
-    float Wd = L.W * 0.62f;
-    drawPage(c, oldPv, dx - navDir * k * Wd, ca * (1 - k), false);
-    drawPage(c, pv, dx + navDir * (1 - k) * Wd, ca * k, true);
-  } else {
-    drawPage(c, pv, dx, ca, true);
-  }
+  if (pv.page == PG_MAIN) drawHome(c, pv, dx, ca);
+  else drawList(c, pv, dx, ca);
 }
 
 // Setup and fit use the same stationary focus. Only a value being edited is filled.
@@ -2820,12 +2864,20 @@ static void drawSetup(Canvas& c, float dx, float a) {
     else if (row == I_SU_FACTOR) {
       char pct[16];
       fmtExposure(pct, sizeof pct, 100 + su.factor);
-      // The footer shows light time at the selected speed. Only add the
-      // target if it differs and fits alongside the percentage.
-      bool showTarget = fabsf(diff) >= .05f;
-      if (showTarget) fmtDecimal(b, sizeof b, "%s%%   %s %.1f %s", pct, T(S_PLAN), (double)target, T(S_SEC));
-      if (!showTarget || Canvas::textWidth(F_SM, b) + Canvas::textWidth(F_MD, label) > w - 24)
-        snprintf(b, sizeof b, "%s%%", pct);
+      // The editable number stays the job's base setting. Show the combined
+      // target alongside it, and keep the actual light time in the footer.
+      if (f.resin > 0 && f.resin != 1) {
+        char total[16];
+        fmtExposure(total, sizeof total, (100 + su.factor) * f.resin);
+        snprintf(b, sizeof b, "%s%%   %s %s%%", pct, T(S_PLAN), total);
+        if (Canvas::textWidth(F_SM, b) + Canvas::textWidth(F_MD, label) > w - 24)
+          snprintf(b, sizeof b, "%s%% / %s%%", pct, total);
+      } else {
+        bool showTarget = fabsf(diff) >= .05f;
+        if (showTarget) fmtDecimal(b, sizeof b, "%s%%   %s %.1f %s", pct, T(S_PLAN), (double)target, T(S_SEC));
+        if (!showTarget || Canvas::textWidth(F_SM, b) + Canvas::textWidth(F_MD, label) > w - 24)
+          snprintf(b, sizeof b, "%s%%", pct);
+      }
     } else fmtDecimal(b, sizeof b, "%.*f %s", su.delay == floorf(su.delay) ? 0 : 1, (double)su.delay, T(S_SEC));
     const Font& value = Canvas::textWidth(F_MD, b) + Canvas::textWidth(F_MD, label) < w - 24 ? F_MD : F_SM;
     c.textRight(value, x + w - 9, baseline, b, active ? DARK : ((row == I_SU_RPM && over) || (row == I_SU_TURNS && tooMany) ? WARN : LIGHT), a);
@@ -2861,6 +2913,10 @@ static void drawSetup(Canvas& c, float dx, float a) {
   } else if (!f.cadOk && !speedFix) {
     snprintf(b, sizeof b, "%s", T(S_W_CADENCE));
     color = WARN;
+  } else if (f.baseTurns && fabsf(diff) < .05f) {
+    fmtDecimal(b, sizeof b, "100%% = %.1f %s", 60.0 * f.baseTurns / f.rpm, T(S_SEC));
+  } else if (f.fit && (target <= 0 || fabsf(diff) < 0.05f)) {
+    snprintf(b, sizeof b, "%s", T(f.fit == 1 ? S_AUTOFIT : S_ACTUAL_SIZE));
   } else if (target > 0) {
     if (fabsf(diff) < 0.05f) snprintf(b, sizeof b, "%s", T(S_DOSE_EXACT));
     else {
@@ -3059,8 +3115,10 @@ static void drawRecord(Canvas& c, int x, float a) {
   printData(c, x, w, 103, T(S_SU_TURNS), b, a);
   fmtDecimal(b, sizeof b, "%.2f %s", (double)h.rpm, T(S_RPM));
   printData(c, x, w, 128, T(S_SPEED), b, a);
-  fmtExposure(v, sizeof v, h.pct);
-  snprintf(b, sizeof b, "%s%%", v);
+  if (f.planRevs > 0 || f.resin > 0 || h.reason) {
+    fmtExposure(v, sizeof v, h.pct * (f.resin > 0 ? f.resin : 1.f));
+    snprintf(b, sizeof b, "%s%%", v);
+  } else strcpy(b, "—");
   printData(c, x, w, 153, T(S_SU_FACTOR), b, a);
   fmtDecimal(b, sizeof b, "%.1f %s", (double)h.delay, T(S_SEC));
   printData(c, x, w, 178, T(S_SU_DELAY), b, a);
@@ -3375,6 +3433,9 @@ static void drawPins(Canvas& c, int shift, float a) {
     {b.tftSda, "MOSI", screenColor}, {b.tftScl, "SCK", screenColor}, {b.tftBlk, "BL", screenColor},
     {b.joyX, "CLK", knobColor}, {b.joyY, "DT", knobColor}, {b.joySw, "SW", knobColor},
     {b.step, "STEP", driverColor}, {b.dir, "DIR", driverColor}, {b.en, "EN", driverColor},
+#ifdef ARDUINO
+    {display_clock().period ? PANEL_SYNC_PIN : -1, display_sync_name(), screenColor},
+#endif
     {S.buzzPin, "BUZZ", DIM}
   };
   c.fillRoundRect(cx - w / 2, y0, w, 8 * pitch, 10, PANEL, a);
@@ -3587,6 +3648,9 @@ static void think(float dt, bool visible, float s) {
 }
 
 // ================================================================ frame
+#ifdef ARDUINO
+#pragma GCC optimize("O2")
+#endif
 int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush)(int), bool canRetain) {
   if (c.W != L.W || c.H != L.H) { layout(c.W, c.H); redraw = true; }
   now = ((nowMs - bootMs) + subMs) / 1000.f;
@@ -3700,12 +3764,16 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
     pv.scroll.target = clampf(pv.scroll.target, 0, maxS);
   }
   pv.pill.target = top;
-  pv.pill.step(dt, 660, 45);  // softer spring: a little overshoot, no snapping
-  pv.scroll.step(dt, 19);
-  // Resolve subpixel rounding at rest so stepping and wrapping draw identical rows.
-  if (fabsf(pv.pill.v - top) < 0.01f && fabsf(pv.pill.vel) < 0.1f) pv.pill.snap(top);
-  if (fabsf(pv.scroll.v - pv.scroll.target) < 0.01f) pv.scroll.v = pv.scroll.target;
-  nav.step(dt, 16);
+  if (pv.fresh) {
+    // Both heights and the footer belong to the new page. Apply the saved
+    // position before its first draw, without a second vertical transition.
+    pv.scroll.snap(pv.scroll.target);
+    pv.fresh = false;
+  }
+  float decay = MenuAxis::damping(dt);
+  pv.pill.step(dt, decay);
+  pv.scroll.step(dt, decay);
+  nav = menuProgress(now - navStart);
   edit.step(dt, 540, 43);
   toast.step(dt, 300, 22);
   confirm.step(dt, 300, 24);
@@ -3761,12 +3829,12 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   if (SHOW_MASCOT) think(dt, sa > 0.5f, spS.v);
 #endif
 
-  float ce = easeOut((now - enterT) / 0.24f);
+  float ce = menuProgress(now - enterT);
   float currentRpm = H.motorRpm();
   // Reuse only a fully settled drawing. Input, fades, timeouts, automatic stops
   // and display recovery still run at the original rate, before this point.
   bool quietPage = (screen == SC_MENU && pv.page != PG_MOTOR && !listing && fitRequested < 0 &&
-                    (navDir == 0 || nav.v >= 0.999f) && pv.pill.v == top && pv.scroll.v == pv.scroll.target) ||
+                    nav == 1 && pv.pill.v == top && pv.scroll.v == pv.scroll.target) ||
                    screen == SC_PRINT || screen == SC_CONNECT || screen == SC_PINS || screen == SC_RECORD ||
                    screen == SC_SETUP || (screen == SC_FRAMES && film.state == ProjectionView::READY);
   bool settled = quietPage && !SHOW_MASCOT && now - lastInput > 1 && now - enterT > 1 && !editing &&
@@ -3798,7 +3866,8 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
   for (int y = 0; y < c.H; y += stripRows) {
     c.band(y, stripRows < c.H - y ? stripRows : c.H - y);
     c.clear(BG);
-    float dx = (1 - ce) * 26, ca = ce;
+    float dx = screen == SC_MENU ? 0 : roundf((1.f - ce) * 7.f);
+    float ca = screen == SC_MENU ? 1 : .72f + .28f * ce;
 
     // Spinny first: menus, cards and text are drawn over him
     if (B.food && sa > 0.01f) {  // the pellet
@@ -3835,7 +3904,7 @@ int ui_frame(Canvas& c, uint32_t nowMs, float subMs, int stripRows, void (*flush
       case SC_MENU:
         drawMenu(c, dx, ca);
         if (pv.page == PG_MOTOR && edit.v < 0.5f)
-          drawMotorBar(c, dx, ca * (navDir != 0 ? easeOut(nav.v) : 1) * clampf(1 - edit.v * 2.f, 0, 1));
+          drawMotorBar(c, dx, ca * clampf(1 - edit.v * 2.f, 0, 1));
         if (pv.page == PG_FILES && !paged && nTotal > nFiles && nFiles > 0) {  // the list stops at 32: say where the rest is
           char mb[64], mf[64];
           snprintf(mb, sizeof mb, T(S_MORE_FILES), nTotal - nFiles);

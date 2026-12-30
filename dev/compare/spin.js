@@ -213,26 +213,31 @@ class SpinFilm {
       try {action();} catch {error();}
     });
   }
-  async read(index) {
-    if (this.frames.has(index)) return this.frames.get(index);
+  async read(index,left,right) {
+    const saved=this.frames.get(index);
+    if (saved && saved.left===left && saved.right===right) return saved.gray;
     const {ctx,video,row} = this;
     await this.waitFor("seeked", () => { video.currentTime = (index+.3) / row.fps; });
-    const scale=Math.min(192/row.width,120/row.height);
-    const w=Math.round(scale*row.width), h=Math.round(scale*row.height);
+    const span=this.vial || right-left;
+    const scale=.15*(right-left)/span;
+    const source=Math.floor((row.width-span)/2)+this.offset;
     ctx.fillStyle="black";
     ctx.fillRect(0,0,192,120);
-    ctx.drawImage(video,Math.floor((192-w)/2),Math.floor((120-h)/2),w,h);
+    // Same pitch for both axes. Preserve spill in the preview for markEdges.
+    ctx.imageSmoothingQuality="high";
+    ctx.drawImage(video,.15*left-source*scale,60-row.height*scale/2,row.width*scale,row.height*scale);
     const rgba=ctx.getImageData(0,0,192,120).data;
     const gray=new Uint8Array(192*120);
     for(let i=0;i<gray.length;i++) {
       const j=4*i;
       gray[i]=(77*rgba[j]+150*rgba[j+1]+29*rgba[j+2]+128)>>8;
     }
-    this.frames.set(index,gray);
+    this.frames.set(index,{left,right,gray});
     return gray;
   }
   async frame(sample,left,right,current=()=>true,progress=()=>{}) {
-    const {views,frames_per_rev:total,width,height}=this.row;
+    const {views,frames_per_rev:total}=this.row;
+    requireSpin(left>=0 && right<=1280 && left<right);
     if(typeof sample==="object" && Number.isInteger(sample?.row)){
       const row=sample.row;
       requireSpin(row>=0 && row<120);
@@ -258,30 +263,15 @@ class SpinFilm {
     }
     requireSpin(Number.isInteger(sample) && sample>=0 && sample<views);
     const index=Math.floor(sample*total/views);
-    let gray=this.frames.get(index);
+    const saved=this.frames.get(index);
+    let gray=saved && saved.left===left && saved.right===right ? saved.gray : null;
     if(!gray) {
-      const work=this.queue.then(()=>current() && !this.abort.signal.aborted ? this.read(index) : null);
+      const work=this.queue.then(()=>current() && !this.abort.signal.aborted ? this.read(index,left,right) : null);
       this.queue=work.catch(()=>null);
       gray=await work;
     }
     requireSpin(gray && current());
-    const result={total,views,number:index+1,left:-1,right:-1,gray};
-    // The virtual projector is a 1280 by 800 display. As on the printer, don't
-    // show misleading edge marks for a different native resolution.
-    if(width===1280 && height===800 && left>=0 && right<=1280 && left<right){
-      const offset=left-Math.floor((width-(right-left))/2);
-      const shift=Math.round((offset-this.offset)*.15);
-      result.left=Math.round(left*.15);
-      result.right=Math.round(right*.15);
-      if(shift) {
-        const adjusted=new Uint8Array(192*120);
-        if(Math.abs(shift)<192) for(let y=0;y<120;y++) {
-          const i=y*192;
-          adjusted.set(gray.subarray(i+Math.max(0,-shift), i+192-Math.max(0,shift)),i+Math.max(0,shift));
-        }
-        result.gray=adjusted;
-      }
-    }
+    const result={total,views,number:index+1,left:Math.round(left*.15),right:Math.round(right*.15),gray};
     return markEdges(result);
   }
 }
@@ -313,13 +303,32 @@ async function openLocalPrint(file,revision) {
   try { picture=await makePicture(await get("preview.png","image/png",8*1024*1024)); } catch {}
   const name=file.name.replace(/[\x00-\x1f\x7f]/g," ");
   const warnings=Array.isArray(p.warnings)?p.warnings.filter(w=>typeof w==="string").slice(0,8).map(w=>w.slice(0,180)):[];
-  const offset=(v.offset_px??projector?.offset_px)?.[0]??0;
-  const vial=projector?.vial_width_px;
+  const baked=v.offset_px??projector?.offset_px??0;
+  const offset=Array.isArray(baked)?baked[0]:baked;
+  let vial=projector?.vial_width_px;
+  const extra=await get("slicer.json","application/json",8*1024*1024);
+  if(extra) {
+    let info;
+    try { info=JSON.parse(await extra.text()); } catch {}
+    const params=info?.slice_parameters;
+    if(params && Object.hasOwn(params,"output_res")) {
+      vial=params.output_res;
+      requireSpin(info.complete===true && info.frame_count===v.frames &&
+        (params.num_frames===undefined || params.num_frames===v.frames) &&
+        Array.isArray(info.frame_size) && info.frame_size.length===2 && info.frame_size[0]===vial &&
+        Number.isInteger(info.frame_size[1]) && info.frame_size[1]>0,
+        "Проверь профиль и пересчитай свет в SpinSlicer.");
+    }
+  }
+  const source=Math.floor((v.width-vial)/2)+offset;
+  requireSpin(vial==null ? v.width===1280 && v.height===800 :
+    Number.isInteger(vial) && vial>=20 && source>=0 && source+vial<=v.width,
+    "Проверь профиль и пересчитай свет в SpinSlicer.");
   const rpm=60*v.fps/turn;
   requireSpin(Number.isInteger(offset) && Math.abs(offset)<=v.width && rpm>=.001 && rpm<=10000);
   const row={name,id:"local/"+revision,revision,format:"spin",source:"usb",rpm,
     frames:v.frames,width:v.width,height:v.height,fps:v.fps,frames_per_rev:turn,rev_s:turn/v.fps,
-    revs:v.frames/turn,plan_revs:need??null,size:file.size,views:Math.min(36,turn),preview:!!picture,
+    revs:v.frames/turn,plan_revs:need??null,reference_revs:need||5,size:file.size,views:Math.min(36,turn),preview:!!picture,
     tolerance_pct:Number.isFinite(p.tolerance_pct)?p.tolerance_pct:null,
     resin:typeof meta.resin?.name==="string"?{name:meta.resin.name.slice(0,100)}:null, warnings,
     limit:Math.floor(Math.min(30,3600/turn)*10000+1e-9)/10000,

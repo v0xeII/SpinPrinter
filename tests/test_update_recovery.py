@@ -14,6 +14,10 @@ RIBBON = "9,8,6,7,5,-1,1,40,0,0,1,2,3,4,0,0,0,0,10,21"
 class UpdateRecovery(Tmp):
     def setUp(self):
         super().setUp()
+        # These fixtures exercise upgrades from the last 0.8 controller.
+        installed = mock.patch.object(server, "VERSION", "0.8.15")
+        installed.start()
+        self.addCleanup(installed.stop)
         self.p, self.stick = make_printer(self.tmp)
         self.esp = self.p.esp
         self.esp.version, self.esp.pins, self.esp.nvs = server.VERSION, STANDARD, True

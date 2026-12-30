@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include "dirty.h"
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 
@@ -20,6 +21,14 @@ static int W = 320, H = 240;
 static int pinDC = -1, pinBLK = -1;
 static const int CHUNK_PX = 2048;  // pixels per DMA transaction (4 KB)
 static spi_device_handle_t dev;
+static int syncPin = -1;
+static uint32_t writeHz;
+static bool readSpeed = false;
+static PanelClock panel;
+const PanelClock& display_clock() { return panel; }
+const char* display_sync_name() {
+  return panel.shift == PanelClock::OFF ? "timer" : panel.shift == PanelClock::TE ? "TE" : "SDO";
+}
 alignas(4) static uint16_t fbStatic[320 * DISPLAY_ROWS];
 static_assert(DISPLAY_ROWS % DIRTY_BAND == 0);
 // Staging: a ring of chunks the pixels are copied into (byte-swapped) on their way to the DMA.
@@ -75,6 +84,7 @@ static uint32_t queueTx(const void* data, int bytes, int dc) {
   spi_transaction_t& t = trs[trNext];
   trNext = (trNext + 1) % (int)(sizeof(trs) / sizeof(trs[0]));
   memset(&t, 0, sizeof t);
+  if (readSpeed) { t.override_freq_hz = writeHz; readSpeed = false; }
   t.length = bytes * 8;
   t.user = (void*)(intptr_t)dc;
   if (bytes <= 4) {
@@ -101,10 +111,108 @@ static void window(int x, int y, int w, int h) {
   queueTx(&RAMWR, 1, 0);  // memory write
 }
 
+// Optional feedback on a spare input. Never transmit on this pin. A module
+// without TE can report the same frame boundary via SDO and GET_SCANLINE.
+// Both polling transactions share CS. The next DMA window restores writeHz.
+#pragma GCC push_options
+#pragma GCC optimize("Os")
+static bool readScan(uint32_t& data) {
+  if (spi_device_acquire_bus(dev, portMAX_DELAY) != ESP_OK) return false;
+  spi_transaction_t t = {};
+  t.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_CS_KEEP_ACTIVE;
+  t.tx_data[0] = 0x45;
+  t.length = 8;
+  if (!readSpeed) t.override_freq_hz = 5000000;
+  readSpeed = true;
+  bool ok = spi_device_polling_transmit(dev, &t) == ESP_OK;
+  if (ok) {
+    t = {};
+    t.user = (void*)(intptr_t)1;
+    t.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
+    // Include a full dummy byte plus a possible turnaround clock. The
+    // detector discards any trailing bits after the two scanline bytes.
+    t.length = t.rxlength = 32;
+    ok = spi_device_polling_transmit(dev, &t) == ESP_OK;
+    data = (uint32_t)t.rx_data[0] << 24 | (uint32_t)t.rx_data[1] << 16 |
+           (uint32_t)t.rx_data[2] << 8 | t.rx_data[3];
+  }
+  spi_device_release_bus(dev);
+  return ok;
+}
+
+static void detectSync() {
+  if (syncPin < 0) return;
+  gpio_set_direction((gpio_num_t)syncPin, GPIO_MODE_INPUT);
+  gpio_pullup_en((gpio_num_t)syncPin);  // unwired or idle SDO reads high
+  uint8_t verticalOnly = 0;
+  cmdData(0x35, &verticalOnly, 1);
+  PanelEdges edges;
+  uint32_t start = micros();
+  int last = gpio_get_level((gpio_num_t)syncPin);
+  while (micros() - start < (edges.count ? 80000u : 25000u)) {
+    int high = gpio_get_level((gpio_num_t)syncPin);
+    if (high && !last && edges.edge(micros())) {
+      panel.shift = PanelClock::TE;
+      panel.period = edges.period;
+      return;
+    }
+    last = high;
+    delayMicroseconds(30);
+  }
+  cmd(0x34);  // no TE pulses, try the exposed SDO pad
+  const int shifts[] = {8, 15, 16, 7};  // eight, one, zero or nine dummy clocks
+  ScanProbe probes[sizeof shifts / sizeof shifts[0]];
+  start = micros();
+  int empty = 0;
+  while (micros() - start < 80000u) {
+    uint32_t data = 0;
+    if (!readScan(data)) return;
+    empty = (data == 0xffffffffu || !data) ? empty + 1 : 0;
+    if (empty >= 6) return;
+    for (size_t i = 0; i < sizeof shifts / sizeof shifts[0]; i++) {
+      if (probes[i].sample(panelScanLine(data, shifts[i]), micros())) {
+        panel.shift = shifts[i];
+        panel.period = probes[i].edges.period;
+        return;
+      }
+    }
+    delayMicroseconds(320);
+  }
+}
+
+// Wait only before the first changed rectangle, never between strips. Keep
+// interrupts enabled (encoder, motor and serial task) and bound a broken wire
+// to one refresh. Three misses switch the UI back to its timer.
+static void alignFrame() {
+  waitAll();
+  uint32_t start = micros();
+  bool seen = false;
+  int prev = -1;
+  while (micros() - start < panel.period + 1800u) {
+    if (panel.shift == PanelClock::TE) {
+      int high = gpio_get_level((gpio_num_t)syncPin);
+      if (high && prev == 0) { seen = true; break; }
+      prev = high;
+      delayMicroseconds(30);
+    } else {
+      uint32_t data = 0;
+      if (!readScan(data)) break;
+      int line = panelScanLine(data, panel.shift);
+      if (line > 399) break;
+      if (prev >= 285 && line < 16) { seen = true; break; }
+      prev = line;
+      if (line < 245) delay(1);
+      else delayMicroseconds(55);
+    }
+  }
+  panel.finish(seen, start, micros());
+}
+
 // ILI9341 orientation (MADCTL) per rotation 0..3; odd = landscape. MV swaps the axes, MX / MY mirror.
 static const uint8_t MAD_PANEL[4] = {0x40, 0x20, 0x80, 0xE0};
 
-bool display_init(const Board& b) {
+bool display_init(const Board& b, int feedbackPin) {
+  syncPin = feedbackPin;
   int rot = b.rotation & 3;
   W = (rot & 1) ? 320 : 240;
   H = (rot & 1) ? 240 : 320;
@@ -128,7 +236,7 @@ bool display_init(const Board& b) {
 
   spi_bus_config_t bus = {};
   bus.mosi_io_num = b.tftSda;
-  bus.miso_io_num = -1;
+  bus.miso_io_num = syncPin;
   bus.sclk_io_num = b.tftScl;
   bus.quadwp_io_num = -1;
   bus.quadhd_io_num = -1;
@@ -137,7 +245,7 @@ bool display_init(const Board& b) {
   if (err != ESP_OK) return fail("spi_bus_initialize", err);
 
   spi_device_interface_config_t dc = {};
-  dc.clock_speed_hz = b.spiMhz * 1000000;
+  dc.clock_speed_hz = writeHz = b.spiMhz * 1000000;
   dc.mode = b.spiMode;
   dc.spics_io_num = b.tftCs;
   dc.queue_size = sizeof(trs) / sizeof(trs[0]);
@@ -149,12 +257,12 @@ bool display_init(const Board& b) {
   uint8_t madctl = MAD_PANEL[rot] | (b.bgr ? 0x08 : 0x00);
   cmd(0x01);  // software reset
   delay(150);
-  // ILI9341 power, VCOM, frame rate and display function. Write-only SPI.
+  // ILI9341 power, VCOM, frame rate and display function.
   static const uint8_t init[][7] = {  // command, length, up to 5 data bytes
     {0xCF, 3, 0x00, 0xC1, 0x30}, {0xED, 4, 0x64, 0x03, 0x12, 0x81},
     {0xE8, 3, 0x85, 0x00, 0x78}, {0xCB, 5, 0x39, 0x2C, 0x00, 0x34, 0x02},
     {0xF7, 1, 0x20}, {0xEA, 2, 0, 0}, {0xC0, 1, 0x23}, {0xC1, 1, 0x10},
-    {0xC5, 2, 0x3E, 0x28}, {0xC7, 1, 0x86}, {0xB1, 2, 0, 0x18},
+    {0xC5, 2, 0x3E, 0x28}, {0xC7, 1, 0x86}, {0xB1, 2, 0, 0x1F},  // nominal 61 Hz, near the unwired timer
     {0xB6, 3, 0x08, 0x82, 0x27}, {0xF2, 1, 0}, {0x26, 1, 1}
   };
   for (const auto& r : init) cmdData(r[0], r + 2, r[1]);
@@ -177,8 +285,10 @@ bool display_init(const Board& b) {
   for (int y = 0; y < H; y += DISPLAY_ROWS) display_push(y);
   waitAll();
   cmd(0x29);  // display on
+  detectSync();
   return true;
 }
+#pragma GCC pop_options
 
 uint16_t* display_buffer() { return fbStatic; }
 int display_width() { return W; }
@@ -209,7 +319,7 @@ static uint32_t sendRect(const uint16_t* b, const DirtyRect& r, int top) {
     int rows = r.y + r.h - y < rowsPer ? r.y + r.h - y : rowsPer;
     int k = ringNext;
     ringNext = (ringNext + 1) % nRing;
-    while (doneSeq < ringSeq[k]) waitOne();  // this chunk is still being sent
+    while ((int32_t)(ringSeq[k] - doneSeq) > 0) waitOne();  // safe across queue counter rollover
     uint16_t* dst = ring[k];
     for (int j = 0; j < rows; j++) swapCopy(dst + j * r.w, b + (y + j) * W + r.x, r.w);
     ringSeq[k] = queueTx(dst, rows * r.w * 2, 1);
@@ -221,10 +331,19 @@ static BandRefresh refresh;
 bool display_refresh_due() { return refresh.due(); }
 
 uint32_t display_push(int top) {
+  static bool syncPending = false;
+  if (!top) {
+    panel.waitUs = 0;
+    syncPending = !first && panel.period;
+  }
   constexpr int MAXRECTS = 24;
   static DirtyRect rects[MAXRECTS];
   uint32_t* hashes = tileHash + dirtyTileCount(W, top);
   int n = dirtyTiles(fbStatic, W, DISPLAY_ROWS, hashes, rects, MAXRECTS);
+  if (syncPending && n) {
+    alignFrame();
+    syncPending = false;
+  }
   if (first) {
     rects[0] = {0, 0, W, DISPLAY_ROWS};
     n = 1;

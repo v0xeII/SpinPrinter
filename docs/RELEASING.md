@@ -34,7 +34,7 @@
 ```bash
 set -e
 git checkout main && git pull
-python3 dev/version.py 0.8.15         # пример номера следующего релиза
+python3 dev/version.py 0.9.0         # пример номера следующего релиза
 python3 firmware/tools/embed_web.py --check
 python3 -m unittest discover tests
 python3 dev/selftest.py
@@ -42,12 +42,12 @@ legacy=$(git ls-tree -r --name-only v0.8.10 | grep '/get[.]sh$')
 test -n "$legacy" && test ! -e "$legacy" || exit 1
 install -D -m 755 controller/get.sh "$legacy"
 git add "$legacy"
-git commit -am "Version 0.8.15"
-git tag v0.8.15
+git commit -am "Version 0.9.0"
+git tag v0.9.0
 git rm -- "$legacy"
 git commit -m "Keep the legacy update path only in the release tag"
 git push origin main
-git push origin v0.8.15
+git push origin v0.9.0
 ```
 
 Дальше всё делает CI (`.github/workflows/firmware.yml`):

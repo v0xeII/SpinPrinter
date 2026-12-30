@@ -26,6 +26,7 @@ static void hSend(const char* l) {
     pending.push_back("FL REC 0 14 29.12 2 6 3.8000 104 3 94.7 0 360 360");
     pending.push_back("FL 0 4.00 1 6.00 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
+    pending.push_back("FL FIT 0 1");
     pending.push_back("FL VIEWS 0 720");
     pending.push_back("FL REC 1 13 27.12 1 4 3.7400 90 2 64.2 1 358 360");
     pending.push_back("FL 1 0 0 -1 -1 0 0 Корпус 3.spin");
@@ -54,9 +55,11 @@ static void hSend(const char* l) {
     pending.push_back("FL BEGIN 3 0 3 5 1 3 0 101 0");
     pending.push_back("FL 0 4.00 1 6.40 4.0 15.000 1 Решётка.spin");
     pending.push_back("FL SPEED 0 10.0000");
+    pending.push_back("FL FIT 0 1");
     pending.push_back("FL VIEWS 0 720");
     pending.push_back("FL 1 4.00 0 5.35 6.0 15.000 1 lattice_cube_1280x800.mp4");
     pending.push_back("FL SPEED 1 10.0000");
+    pending.push_back("FL FIT 1 2");
     pending.push_back("FL 2 9.00 1 -1 -1 6.667 0 opencal_thinker_9rpm.mp4");
     pending.push_back("FL SPEED 2 10.0000");
     pending.push_back("FL EXPOSURE 100");
@@ -319,13 +322,13 @@ int main(int argc, char** argv) {
   key(K_OK, 1200);  // Система: the printer's facts + the buttons (the pill starts on "Проверить обновления")
   shot("system");
   key(K_OK, 300);  // -> EV UPDCHECK; the Raspberry answers from GitHub
-  line("UPD STEP Скачиваю прошивку 0.8.15…");
+  line("UPD STEP Скачиваю прошивку 0.9.1…");
   frames(600);
   shot("update_checking");
-  line("UPD AVAIL 0.8.15");
+  line("UPD AVAIL 0.9.1");
   frames(900);
   shot("update_avail");
-  key(K_OK, 700);  // Обновить до 0.8.15 -> Точно?
+  key(K_OK, 700);  // Обновить до 0.9.1 -> Точно?
   shot("confirm");
   key(K_OK, 300);  // -> EV UPDATE: first the board's firmware, then the Raspberry itself
   line("FWUP");

@@ -20,8 +20,10 @@ firmware/sim/shots
 firmware/sim/dirty_test
 firmware/sim/dial_test
 firmware/sim/step_clock_test
+firmware/sim/sync_test
 firmware/sim/setup_test
 projector/angle_test
+projector/fit_test
 projector/failure_test
 firmware/sim/spinny_test
 firmware/sim/*.ppm

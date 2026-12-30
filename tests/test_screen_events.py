@@ -289,7 +289,7 @@ class ScreenEvents(Tmp):
                 p.esp.sent.clear()
                 p.on_esp_event(event)
                 self.assertEqual(p.esp.sent, [reply])
-        self.assertEqual(submit("ok"), dict(ok=True, factor_pct=0.0))
+        self.assertEqual(submit("ok"), dict(ok=True, factor_pct=0.0, base_pct=100, effective_pct=100))
         self.assertEqual(submit("over")["code"], "already")
         self.assertEqual(p.settings["factor"], 1)
 

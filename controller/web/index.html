@@ -1044,11 +1044,13 @@ const I18N = {
     "contrastMin": "Укажи 0 или число от 1 до 10 000 000",
     "calculating": "Рассчитываю засветку…",
     "seconds": "с",
-    "resinFactor": "Множитель смолы",
+    "resinFactor": "Цель с учётом смолы",
     "exposure": "Засветка",
-    "exposureFeedback": "Экспозиция",
+    "exposureFeedback": "Общая экспозиция",
     "rpmLimit": "Предел для этого файла",
     "reslice": "Ширина проекции изменилась. Обнови профиль в SpinSlicer и нарежь модель заново.",
+    "autoFit": "Принтер подгонит проекции под колбу.",
+    "nativeFit": "В файле нет ширины колбы. Принтер проверит края в исходном масштабе.",
     "revs": "Оборотов в видео",
     "print": "Печать",
     "sIdle": "Готов к печати",
@@ -1074,7 +1076,7 @@ const I18N = {
     "uploading": "Загрузка",
     "turns": "Обороты",
     "tshort": "об.",
-    "factor": "Экспозиция, % от расчёта",
+    "factor": "Экспозиция, %",
     "warmup": "Прогрев, мин",
     "history": "Журнал",
     "how": "Как получилась деталь?",
@@ -1295,11 +1297,13 @@ const I18N = {
     "contrastMin": "Use 0 or a value from 1 to 10,000,000",
     "calculating": "Calculating exposure…",
     "seconds": "s",
-    "resinFactor": "Resin multiplier",
+    "resinFactor": "Target for this resin",
     "exposure": "Exposure",
-    "exposureFeedback": "Exposure",
+    "exposureFeedback": "Base exposure",
     "rpmLimit": "Speed limit for this file",
     "reslice": "Projection width changed. Refresh the SpinSlicer profile and slice the model again.",
+    "autoFit": "The printer will scale the projections to fit the vial.",
+    "nativeFit": "No vial width in this file. The printer will check the edges at the original scale.",
     "revs": "Revolutions in the video",
     "print": "Print",
     "sIdle": "Ready to print",
@@ -1325,7 +1329,7 @@ const I18N = {
     "uploading": "Uploading",
     "turns": "Turns",
     "tshort": "turns",
-    "factor": "Exposure, % of plan",
+    "factor": "Exposure, %",
     "warmup": "Warm-up, min",
     "history": "History",
     "how": "How did the print turn out?",
@@ -1824,7 +1828,11 @@ $("heroBtns").onclick=async e=>{
           render();loadFiles();
         }
         const msg={already:"feedbackAlready",stale:"feedbackStale",store:"feedbackStore",busy:"busy",invalid:"invalid"};
-        toast(r.ok?t("exposureFeedback")+" "+fixed(100+r.factor_pct)+"%":t(msg[r.code]||"failed"));
+        if(!r.ok) toast(t(msg[r.code]||"failed"));
+        else if(r.effective_pct!=null && r.effective_pct!==r.base_pct)
+          toast(t("resinFactor")+" "+fixed(r.effective_pct)+"% · "+t("exposureFeedback")+" "+fixed(r.base_pct)+"%");
+        else if(r.base_pct!=null) toast(t("exposureFeedback")+" "+fixed(r.base_pct)+"%");
+        else toast(t("saved"));
       }catch{toast(t("disconnected"));}
       finally{for(const item of group) item.disabled=false;}
     }
@@ -2041,7 +2049,7 @@ function renderHist(){
       <div class="t"><div class="when facts compact">${facts(date,"#"+e.n)}</div><span class="n" title="${esc(e.file)}">${esc(e.file)}</span></div>
       <div class="settings">
         <div class="facts">${facts(e.revs+" "+t("tshort"),fmtT(e.time_s),fixed(e.rpm)+" "+t("rpm"))}</div>
-        <span class="d facts">${facts(e.resin?.name,fixed(percent(e.factor*(e.resin_factor||1)))+"%")}</span>
+        <span class="d facts">${facts(e.resin?.name,e.effective_pct!==null && fixed(e.effective_pct??percent(e.factor*(e.resin_factor||1)))+"%")}</span>
         ${shown||late?`<span class="facts ${shown&&e.presented_frames<e.frames_per_rev?"w":"d"}">${facts(shown,late)}</span>`:""}</div>
       <span class="result ${verdict}">${t(verdict||"readOnly")}</span>
       ${reason?`<span class="unavailable">${t(reason)}</span>`:
@@ -2327,15 +2335,16 @@ function openSheet(n,h=null){
   $("shMeta").innerHTML=facts(f.resin?.name,f.frames+" "+t("frames"),fixed(f.fps)+" "+t("fps"));
   $("fromLog").textContent=h?t("fromLog")+" #"+h.n+"  "+dateLabel(h.t):"";
   setNumber($("shFactor"),percent(h?.factor??S.settings.factor??1));
-  $("shFactor").closest(".field").hidden=!f.plan_revs;
+  const automatic=!!(f.reference_revs||f.plan_revs);
+  $("shFactor").closest(".field").hidden=!automatic;
   setNumber($("delay"),h?.delay_s??S.settings.delay_s??3);
   setNumber($("revs"),f.revs||1);
   $("revs").closest(".field").hidden=f.format==="spin";
   setNumber($("shTurns"),h?.revs??S.settings.default_revs??1);
   setNumber($("shRpm"),h?.rpm??f.rpm);
   $("speedField").hidden=S.engine!=="angle"||!f.revision;
-  $("autoTurns").hidden=!f.plan_revs;
-  turnsManual=!!h||!f.plan_revs;
+  $("autoTurns").hidden=!automatic;
+  turnsManual=!!h||!automatic;
   speedManual=!!h;
   sheetTrigger=document.activeElement;
   document.querySelector(".wrap").inert=true;
@@ -2361,10 +2370,11 @@ function stopPlan(){
   clearTimeout(recalc);
   pendingPlan?.abort();pendingPlan=null;
 }
-function showTarget(f,factor,resinFactor=1){
-  const seconds=f.plan_revs*(60/f.rpm)*factor*resinFactor;
-  $("shPlan").innerHTML=f.plan_revs?
-    facts(t("planOf")+" "+sec(seconds),f.tolerance_pct&&t("tol")+" ±"+fixed(f.tolerance_pct)+"%"):esc(t("noPlan"));
+function showTarget(f,factor,resinFactor=1,reference=f.reference_revs||f.plan_revs){
+  const base=reference*60/f.rpm;
+  $("shPlan").innerHTML=reference?
+    facts(t("planOf")+" "+sec(base*factor*resinFactor),
+      f.plan_revs ? f.tolerance_pct&&t("tol")+" ±"+fixed(f.tolerance_pct)+"%" : "100% = "+sec(base)):esc(t("noPlan"));
 }
 function updatePlan(defer=false){
   stopPlan();
@@ -2373,7 +2383,7 @@ function updatePlan(defer=false){
   $("autoRpm").setAttribute("aria-pressed",!speedManual);
   const version=planVersion, f=original;
   if(staleFile()) return;
-  if(!f || (f.plan_revs && !$("shFactor").validity.valid) ||
+  if(!f || ((f.reference_revs||f.plan_revs) && !$("shFactor").validity.valid) ||
      (turnsManual && !$("shTurns").validity.valid) || (speedManual && !$("shRpm").validity.valid) ||
      (f.format!=="spin" && !$("revs").validity.valid)){
     const bad=[$("shRpm"),$("shTurns"),$("shFactor"),$("revs")].find(el=>!el.validity.valid && el.offsetWidth);
@@ -2401,10 +2411,11 @@ async function calculate(version,f,body){
       throw new Error(t("stale"));
     if(speedManual && (!p.plan_id || Math.abs(p.rpm-body.rpm)>1e-6)) throw new Error(t("stale"));
     if(restored && (restored.revision!==p.revision || JSON.stringify(restored.setup)!==JSON.stringify(p.setup) ||
+      ("reference_revs" in restored && restored.reference_revs!==p.reference_revs) ||
       (restored.resin_factor??1)!==(p.resin_factor??1))) throw new Error(t("changedSetup"));
     // The target includes both the per-job percentage and the current resin
     // multiplier. The rounded whole turns determine the actual light time.
-    showTarget(f,p.factor??body.factor,p.resin_factor??1);
+    showTarget(f,p.factor??body.factor,p.resin_factor??1,p.reference_revs);
     if(!turnsManual) setNumber($("shTurns"),p.revs);
     if(!speedManual) setNumber($("shRpm"),Number(p.rpm.toFixed(4)));
     let html=`<div class="section-head"><b>${t("exposure")}</b><b>${sec(p.time_s)}</b></div>`;
@@ -2413,7 +2424,9 @@ async function calculate(version,f,body){
       offset!=null && Math.abs(offset)<.05 && t("validPlan"))+'</div>';
     if(offset!=null && Math.abs(offset)>=.05)
       html+='<div class="d">'+t(offset>0?"above":"below").replace("{n}",fixed(Math.abs(offset),1))+"</div>";
-    if(p.plan_revs && p.resin_factor && p.resin_factor!==1) html+=t("resinFactor")+" "+fixed(percent(p.resin_factor))+"%";
+    if((p.reference_revs||p.plan_revs) && p.resin_factor && p.resin_factor!==1)
+      html+='<div class="d">'+t("resinFactor")+" "+fixed(percent(p.factor))+"% × "+fixed(p.resin_factor,4)+
+        " = "+fixed(p.effective_pct??percent(p.factor*p.resin_factor))+"%</div>";
     const warn=msg=>{html+='<span class="w">'+esc(msg)+'</span>';};
     const delta=Math.abs(p.dose_dev_pct||0), tolerance=p.tolerance_pct||5;
     if(delta>tolerance) warn(t("planLimit"));
@@ -2422,7 +2435,9 @@ async function calculate(version,f,body){
     if(p.rpm<1 || p.rpm>30) warn(t("autoLimit"));
     else if(tooFast) warn(t("rpmLimit")+" "+fixed(p.max_rpm)+" "+t("rpm"));
     else if(!p.cadence_ok) warn(t("cadence"));
-    if(p.vial_mismatch) warn(t("reslice"));
+    if(p.vial_fit?.scaled) html+='<div class="d">'+t("autoFit")+'</div>';
+    else if(p.vial_fit?.known===false) warn(t("nativeFit"));
+    else if(p.vial_mismatch) warn(t("reslice"));
     if(p.reversed) warn(t("reversedLong"));
     if(p.other_printer) warn(t("otherPrinter"));
     (p.warnings||[]).forEach(warn);

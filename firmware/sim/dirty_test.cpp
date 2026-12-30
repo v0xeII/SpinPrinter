@@ -75,6 +75,14 @@ static int run(int W, int H, int home, bool tiles, unsigned seed) {
 }
 
 int main() {
+  // Two pixels toggling bit 31 on consecutive rows used to cancel on the C3.
+  alignas(4) uint16_t tile[DIRTY_BAND * DIRTY_TILE_W] = {};
+  uint32_t hash = 0;
+  DirtyRect r;
+  dirtyTiles(tile, DIRTY_TILE_W, DIRTY_BAND, &hash, &r, 1);
+  tile[1] = tile[DIRTY_TILE_W + 1] = 0x8000;
+  if (dirtyTiles(tile, DIRTY_TILE_W, DIRTY_BAND, &hash, &r, 1) != 1) return 1;
+  if (dirtyTiles(tile, DIRTY_TILE_W, DIRTY_BAND, &hash, &r, 1) != 0) return 1;
   int fail = 0;
   for (int home = 0; home < HOME_COUNT; home++)
     for (int tiles = 0; tiles < 2; tiles++) fail |= run(320, 240, home, tiles, 7 + 240 + home);

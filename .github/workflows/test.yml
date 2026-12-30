@@ -20,15 +20,17 @@ jobs:
         run: |
           make -C projector
           make -C projector NO_SDL=1 clean player && make -C projector clean player
-          make -C projector angle_test failure_test
+          make -C projector angle_test failure_test fit_test
           projector/angle_test
+          projector/fit_test
           projector/failure_test
-          make -C firmware/sim virtual_esp web_test dial_test step_clock_test setup_test
+          make -C firmware/sim virtual_esp web_test dial_test step_clock_test sync_test setup_test
       - name: Firmware tests (encoder, step clock, print, alignment, Wi-Fi and USB)
         run: |
           make -C firmware/sim pin_test link_test
           firmware/sim/dial_test
           firmware/sim/step_clock_test
+          firmware/sim/sync_test
           firmware/sim/setup_test
           make -C firmware/sim dirty_test idle_test
           firmware/sim/dirty_test
